@@ -27,7 +27,43 @@ public final class OliviaDbSystem implements AutoCloseable {
         return open(dir, true);
     }
 
+    /**
+     * A system bound to the DL/I server at {@code address} ({@code host:port}, the native protocol over
+     * TLS; or {@code unix:/path}): its programs' calls run in the server (client mode, C ABI 14).
+     * {@link OliviaDbSystem#open} does the same when {@code OLIVIADB_DLI_SERVER} is set.
+     */
+    public static OliviaDbSystem connect(String address, ConnectOptions options) {
+        long h = Native.connect(address, options.json());
+        if (h == 0) {
+            throw new IllegalStateException("oliviadb_connect: " + Native.lastError());
+        }
+        return new OliviaDbSystem(h);
+    }
+
+    /** Whether this system is bound to a DL/I server (client mode). */
+    public boolean isRemote() {
+        return Native.isRemote(handle) == 1;
+    }
+
+    /**
+     * Client mode, after a {@link DliException.LostException}: connect again (the same session) and
+     * say whether the last commit point asked for committed.
+     */
+    public boolean outcome() {
+        int rc = Native.outcome(handle);
+        if (rc == -5) {
+            throw new DliException.LostException("outcome: " + Native.lastError());
+        }
+        if (rc < 0) {
+            throw new IllegalStateException("outcome: " + Native.lastError());
+        }
+        return rc == 1;
+    }
+
     static void check(int rc, String what) {
+        if (rc == -5) {
+            throw new DliException.LostException(what + ": " + Native.lastError());
+        }
         if (rc != 0) {
             throw new IllegalStateException(what + ": " + Native.lastError());
         }

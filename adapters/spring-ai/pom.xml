@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-spring-ai</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <name>OliviaDB for Spring AI</name>
   <description>Spring AI ChatMemoryRepository and VectorStore backed by OliviaDB (built against Spring AI 2.1.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -15,7 +15,7 @@
     <spring-ai.version>2.1.0</spring-ai.version>
   </properties>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.1.0</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.1.1</version></dependency>
     <dependency><groupId>org.springframework.ai</groupId><artifactId>spring-ai-model</artifactId><version>${spring-ai.version}</version></dependency>
     <dependency><groupId>org.springframework.ai</groupId><artifactId>spring-ai-vector-store</artifactId><version>${spring-ai.version}</version></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.13.4</version><scope>test</scope></dependency>

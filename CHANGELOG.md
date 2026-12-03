@@ -9,6 +9,18 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
+### Added
+- DL/I client mode (C ABI 14, OliviaDB 0.1.1): `OliviaDbSystem.connect` with `ConnectOptions`,
+  `isRemote`, `outcome`, `DliException.LostException`: a program's calls run in an
+  `oliviadb-server` that holds the store, beside other programs (the JNI library of the core
+  release 0.1.1).
+- A README for `oliviadb-client`.
+
+### Changed
+- The test server's certificates are end-entity certificates.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

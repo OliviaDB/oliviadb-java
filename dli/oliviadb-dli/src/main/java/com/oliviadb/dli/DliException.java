@@ -46,6 +46,17 @@ public class DliException extends RuntimeException {
         }
     }
 
+    /**
+     * Client mode (C ABI 14): the connection to the DL/I server ended during the call. The unit of work
+     * since the last commit point is backed out in the server; after a commit point, {@link
+     * OliviaDbSystem#outcome} says whether it committed.
+     */
+    public static class LostException extends DliException {
+        public LostException(String m) {
+            super(new DliStatus("  "), m);
+        }
+    }
+
     /** A call still waited for another program's lock after the configured retries. */
     public static class LockWaitException extends DliException {
         public LockWaitException(String m) {

@@ -22,6 +22,13 @@ public final class Native {
 
     public static native long open(String dir, int sync);
 
+    /** C ABI 14: a system bound to a DL/I server (oliviadb_connect); options a JSON object. */
+    public static native long connect(String address, String options);
+
+    public static native int isRemote(long sys);
+
+    public static native int outcome(long sys);
+
     public static native void close(long sys);
 
     public static native int define(long sys, String source);

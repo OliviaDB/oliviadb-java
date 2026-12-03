@@ -1386,7 +1386,7 @@ public final class NativeClient implements AutoCloseable {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.1.0" : v;
+        return v == null ? "0.1.1" : v;
     }
 
     /**

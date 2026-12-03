@@ -16,6 +16,23 @@ try (OliviaDbSystem sys = OliviaDbSystem.open(Path.of("store"))) {
 }
 ```
 
+## Through a server (client mode)
+
+With OliviaDB 0.1.1 (C ABI 14) a program can run its calls in an `oliviadb-server` that holds the
+store, beside other programs and network clients, isolated from them by the server's locks:
+
+```java
+ConnectOptions o = new ConnectOptions().key(apiKey).caFile("ca.pem");
+try (OliviaDbSystem sys = OliviaDbSystem.connect("dli.example.com:7655", o)) {  // or "unix:/path"
+    sys.loadLibrary(Path.of("dli"));                       // checked against the server's library
+    // schedule and call as above; a lost connection throws DliException.LostException,
+    // then sys.outcome() says whether the last commit point committed
+}
+```
+
+`OliviaDbSystem.open` binds to a server too when `OLIVIADB_DLI_SERVER` is set. See
+<https://docs.olivia-db.com/> ("DL/I programs").
+
 ## Licence
 
 The Java code is Apache-2.0. The jar also contains the native library `liboliviadb_dli_jni`

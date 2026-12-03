@@ -106,6 +106,9 @@ public final class DliProgram implements AutoCloseable {
             if (rc == -2) {
                 throw new DliException.DliAbendException(Native.abendCode(handle));
             }
+            if (rc == -5) {
+                throw new DliException.LostException("call: " + Native.lastError());
+            }
             if (rc == -1) {
                 throw new IllegalStateException("call: " + Native.lastError());
             }
