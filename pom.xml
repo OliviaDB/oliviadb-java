@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Builds every module of this repository in order (the client first: the adapters use it). -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.olivia-db</groupId>
+  <artifactId>oliviadb-java-build</artifactId>
+  <version>0.1.0</version>
+  <packaging>pom</packaging>
+  <name>OliviaDB for Java (all modules)</name>
+  <modules>
+    <module>oliviadb-client</module>
+    <module>adapters/langchain4j</module>
+    <module>adapters/spring-ai</module>
+    <module>dli</module>
+  </modules>
+  <!-- Formatting (Spotless, palantir-java-format) and Checkstyle (checkstyle.xml) over every
+       module's sources, run on this aggregator alone: mvn -N spotless:check checkstyle:check. -->
+  <build>
+    <plugins>
+      <!-- The build runs on JDK 21 (the style tools need it; the code targets release 17):
+           the validate phase of this aggregator, the reactor's first, fails on any other. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.7.0</version>
+        <inherited>false</inherited>
+        <executions>
+          <execution>
+            <id>jdk-21</id>
+            <phase>validate</phase>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[21,22)</version>
+                  <message>This build runs on JDK 21 (check.sh selects one: tools/jdk21.sh).</message>
+                </requireJavaVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>com.diffplug.spotless</groupId>
+        <artifactId>spotless-maven-plugin</artifactId>
+        <version>3.12.0</version>
+        <inherited>false</inherited>
+        <configuration>
+          <java>
+            <includes>
+              <include>**/src/**/*.java</include>
+            </includes>
+            <excludes>
+              <exclude>**/target/**</exclude>
+            </excludes>
+            <palantirJavaFormat>
+              <version>2.103.0</version>
+            </palantirJavaFormat>
+            <removeUnusedImports/>
+            <licenseHeader>
+              <content>// SPDX-License-Identifier: Apache-2.0</content>
+            </licenseHeader>
+          </java>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-checkstyle-plugin</artifactId>
+        <version>3.6.0</version>
+        <inherited>false</inherited>
+        <configuration>
+          <configLocation>checkstyle.xml</configLocation>
+          <consoleOutput>true</consoleOutput>
+          <violationSeverity>warning</violationSeverity>
+          <sourceDirectories>
+            <sourceDirectory>${project.basedir}</sourceDirectory>
+          </sourceDirectories>
+          <includes>**/src/**/*.java</includes>
+          <excludes>**/target/**</excludes>
+          <includeTestSourceDirectory>false</includeTestSourceDirectory>
+        </configuration>
+        <dependencies>
+          <dependency>
+            <groupId>com.puppycrawl.tools</groupId>
+            <artifactId>checkstyle</artifactId>
+            <version>14.5.0</version>
+          </dependency>
+        </dependencies>
+      </plugin>
+    </plugins>
+  </build>
+</project>

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.client;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+/** Against a real oliviadb-server named by OLIVIADB_SERVER_URL, OLIVIADB_API_KEY, OLIVIADB_ADMIN_KEY. */
+@EnabledIfEnvironmentVariable(named = "OLIVIADB_SERVER_URL", matches = ".+")
+class OliviaDbClientTest {
+    static OliviaDbClient client(String key) {
+        return OliviaDbClient.builder(URI.create(System.getenv("OLIVIADB_SERVER_URL")))
+                .apiKey(key)
+                .build();
+    }
+
+    @Test
+    void rememberRecallExpandPath() {
+        OliviaDbClient oliviadb = client(System.getenv("OLIVIADB_API_KEY"));
+        oliviadb.remember(
+                "java", "Ann works at Acme.", "java-1", List.of("Ann"), List.of(new Fact("Ann", "employer", "Acme")));
+        RecallResult r = oliviadb.recall("Where does Ann work?", 300);
+        assertTrue(r.text().contains("Acme"), r.text());
+        assertTrue(oliviadb.expand(r.pack(), r.items().get(0).ref()).has("text"));
+        assertEquals(
+                "Acme",
+                oliviadb.path("ENTITY=Ann").path("facts").get(0).path("value").asText());
+    }
+
+    @Test
+    void bigTransactionTimes() {
+        OliviaDbClient oliviadb = client(System.getenv("OLIVIADB_API_KEY"));
+        JsonNode w = oliviadb.remember(
+                "java",
+                "Kai works at Initech.",
+                "java-big",
+                List.of("Kai"),
+                List.of(new Fact("Kai", "employer", "Initech")));
+        // Above 2^53 the server sends a decimal string; asLong() reads it exactly.
+        assertTrue(w.path("wts").isTextual(), w.toString());
+        long wts = w.path("wts").asLong();
+        assertTrue(wts > (1L << 53) - 1);
+        for (Object minTs : List.of(wts, w.path("wts").asText())) {
+            assertTrue(oliviadb.recall(Map.of("query", "Where does Kai work?", "budget", 300, "min_ts", minTs))
+                    .text()
+                    .contains("Initech"));
+        }
+    }
+
+    @Test
+    void stateUpdateCountsConcurrentIncrements() throws Exception {
+        List<String> ns = List.of("java-tally", Long.toString(System.nanoTime()));
+        List<Map<String, ?>> inc = List.of(Map.of("op", "inc", "path", "/n", "by", 1));
+        Thread[] ts = new Thread[4];
+        for (int i = 0; i < ts.length; i++) {
+            ts[i] = new Thread(() -> {
+                OliviaDbClient c = client(System.getenv("OLIVIADB_API_KEY"));
+                for (int k = 0; k < 10; k++) {
+                    c.stateUpdate(ns, "count", inc);
+                }
+            });
+            ts[i].start();
+        }
+        for (Thread t : ts) {
+            t.join();
+        }
+        JsonNode r = client(System.getenv("OLIVIADB_API_KEY"))
+                .stateUpdate(ns, "count", List.of(Map.of("op", "inc", "path", "/n", "by", 0)));
+        assertEquals(40, r.path("value").path("n").asInt(), r.toString());
+    }
+
+    @Test
+    void errorsAreProblems() {
+        OliviaDbException e =
+                assertThrows(OliviaDbException.class, () -> client("wrong").recall("x", 100));
+        assertEquals(401, e.status());
+        assertFalse(e.retryable());
+        // A key without the admin profile is refused an admin route (when the server was
+        // given one: a server with a single key, as a Docker image, has none).
+        if (!System.getenv("OLIVIADB_API_KEY").equals(System.getenv("OLIVIADB_ADMIN_KEY"))) {
+            OliviaDbException f = assertThrows(
+                    OliviaDbException.class,
+                    () -> client(System.getenv("OLIVIADB_API_KEY")).exportSubject("Ann"));
+            assertEquals(403, f.status());
+        }
+    }
+
+    @Test
+    void watchEvents() throws Exception {
+        OliviaDbClient oliviadb = client(System.getenv("OLIVIADB_API_KEY"));
+        String id = oliviadb.watchEntities(List.of("Yan"));
+        CompletableFuture<WatchEvent> first = new CompletableFuture<>();
+        Thread t = new Thread(() -> oliviadb.events(id, null, ev -> {
+            first.complete(ev);
+            return false;
+        }));
+        t.setDaemon(true);
+        t.start();
+        oliviadb.remember(
+                "java", "Yan lives in Perm.", "java-w", List.of("Yan"), List.of(new Fact("Yan", "city", "Perm")));
+        assertEquals("0", first.get(10, TimeUnit.SECONDS).id());
+    }
+
+    @Test
+    void erasureNeedsConfirmation() {
+        OliviaDbClient admin = client(System.getenv("OLIVIADB_ADMIN_KEY"));
+        JsonNode r = admin.eraseSubject("Nobody", null);
+        assertFalse(r.path("input_required")
+                .path("confirm")
+                .path("params")
+                .path("url")
+                .asText()
+                .isEmpty());
+        OliviaDbException e = assertThrows(
+                OliviaDbException.class,
+                () -> admin.eraseSubject("Nobody", r.path("request_state").asText()));
+        assertEquals(403, e.status());
+    }
+}

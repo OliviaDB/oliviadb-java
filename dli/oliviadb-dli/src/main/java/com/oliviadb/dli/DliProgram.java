@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.dli;
+
+import com.oliviadb.dli.jni.Native;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * A scheduled program (a PSB) and its PCBs. Used by one thread at a time, as a region.
+ * {@link #close()} ends it normally (commit); {@link #abort()} discards its work.
+ */
+public final class DliProgram implements AutoCloseable {
+    final OliviaDbSystem sys;
+    final long handle;
+    final Runtime rt;
+    private final List<Pcb> pcbs = new ArrayList<>();
+    private boolean ended;
+    /** How often a call that waits for another program's lock is retried, and the pause. */
+    int waitRetries = 1000;
+
+    long waitMillis = 5;
+
+    /** Retries and pause for calls that wait for another program's lock. */
+    public DliProgram lockWait(int retries, long millis) {
+        this.waitRetries = retries;
+        this.waitMillis = millis;
+        return this;
+    }
+
+    final String psb;
+
+    DliProgram(OliviaDbSystem sys, long handle, Runtime rt, String psb) {
+        this.psb = psb;
+        this.sys = sys;
+        this.handle = handle;
+        this.rt = rt;
+        int n = Native.pcbCount(handle);
+        for (int i = 0; i < n; i++) {
+            byte[] mask = new byte[Native.maskLen(handle, i)];
+            Native.maskInit(handle, i, mask);
+            pcbs.add(new Pcb(this, i, mask));
+        }
+    }
+
+    public Runtime runtime() {
+        return rt;
+    }
+
+    /** The I/O PCB. */
+    public Pcb ioPcb() {
+        return pcbs.get(0);
+    }
+
+    /** Database PCB n (1-based, in PSB order). */
+    public Pcb pcb(int n) {
+        return pcbs.get(n);
+    }
+
+    public int pcbCount() {
+        return pcbs.size() - 1;
+    }
+
+    public String psb() {
+        return psb;
+    }
+
+    int call(int pcb, byte[] func, byte[] mask, byte[][] args) {
+        CallObserver obs = sys.observer;
+        if (obs == null) {
+            return callWaiting(pcb, func, mask, args, null);
+        }
+        long t0 = System.nanoTime();
+        int[] waits = {0};
+        String st = "  ";
+        try {
+            int rc = callWaiting(pcb, func, mask, args, waits);
+            st = rc == 0 ? "  " : "" + (char) ((rc >> 8) & 0xFF) + (char) (rc & 0xFF);
+            return rc;
+        } catch (DliException.DliAbendException e) {
+            st = "AB";
+            throw e;
+        } catch (DliException.LockWaitException e) {
+            st = "WT";
+            throw e;
+        } finally {
+            String db = pcb == 0 ? "IOPCB" : pcbs.get(pcb).dbdName();
+            obs.call(psb, db, new String(func, rt.charset).trim(), st, System.nanoTime() - t0, waits[0]);
+        }
+    }
+
+    private int callWaiting(int pcb, byte[] func, byte[] mask, byte[][] args, int[] waits) {
+        for (int k = 0; ; k++) {
+            int rc = Native.call(handle, pcb, func, mask, args);
+            if (rc == -3 && k < waitRetries) {
+                if (waits != null) {
+                    waits[0]++;
+                }
+                try {
+                    Thread.sleep(waitMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                continue;
+            }
+            if (rc == -2) {
+                throw new DliException.DliAbendException(Native.abendCode(handle));
+            }
+            if (rc == -1) {
+                throw new IllegalStateException("call: " + Native.lastError());
+            }
+            if (rc == -3) {
+                throw new DliException.LockWaitException(
+                        "call: still waiting for a lock after " + waitRetries + " retries");
+            }
+            return rc;
+        }
+    }
+
+    /** A sync point: commit, release locks, positions reset (as after SYNC). */
+    public void sync() {
+        OliviaDbSystem.check(Native.sync(handle), "sync");
+    }
+
+    /** Back out the unit of work, release locks, reset positions; the program stays scheduled. */
+    public void backout() {
+        OliviaDbSystem.check(Native.backout(handle), "backout");
+    }
+
+    /** Whether the program has ended (normally or abnormally). */
+    public boolean isEnded() {
+        return ended;
+    }
+
+    /** The system the program was scheduled from. */
+    public OliviaDbSystem system() {
+        return sys;
+    }
+
+    /** The program's name for its layout bindings (default: the PSB name). */
+    public DliProgram programName(String name) {
+        OliviaDbSystem.check(Native.setProgramName(handle, name), "program name");
+        return this;
+    }
+
+    /**
+     * The layout (a local number of the registry, 0: none) and variant (1-based index into
+     * the layout's variants, -1: none) that the next call's writes of {@code segment} record
+     * with the stored version.
+     */
+    public void writeLayout(String segment, int layout, int variant) {
+        OliviaDbSystem.check(Native.setWriteLayout(handle, segment, layout, variant), "write layout");
+    }
+
+    /** End abnormally: discard the unit of work. */
+    public void abort() {
+        if (!ended) {
+            ended = true;
+            Native.abort(handle);
+        }
+    }
+
+    /** End normally: commit. */
+    @Override
+    public void close() {
+        if (!ended) {
+            ended = true;
+            OliviaDbSystem.check(Native.terminate(handle), "terminate");
+        }
+    }
+}

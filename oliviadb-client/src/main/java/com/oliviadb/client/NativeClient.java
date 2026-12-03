@@ -1,0 +1,1875 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.client;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.TreeMap;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLSocketFactory;
+
+/**
+ * Client of OliviaDB's native protocol ({@code native-protocol.md} of the specification
+ * repository): one long-lived connection (TCP, TLS or a Unix socket) carrying many requests at
+ * once. Reads are answered as <b>rows</b>: each node's stored key component and value bytes,
+ * described by type descriptors the connection receives once; a field is decoded only when it
+ * is read ({@link Node#str}, {@link Node#integer}, {@link Node#decimal}, ...). Writes are
+ * acknowledged with the HTTP API's JSON answer; agent memory and state stay on HTTP
+ * ({@link OliviaDbClient}).
+ *
+ * <pre>{@code
+ * NativeClient.TlsOptions tls = new NativeClient.TlsOptions().caFile(Path.of("oliviadb-ca.pem"));
+ * try (NativeClient db = NativeClient.connectTls("localhost", 7655, tls, "token", apiKey)) {
+ *     NativeClient.Rows rows = db.get("Customer/C1", Map.of("tree", "true"));
+ *     for (NativeClient.Node n : rows.nodes()) {
+ *         NativeClient.Field f = n.desc().field("amount");
+ *         if (f != null) System.out.println(n.desc().typeName() + " " + n.decimal(f));
+ *     }
+ * }
+ * }</pre>
+ *
+ * {@link Rows#toJson} gives a result as the HTTP API's JSON answer (for debugging and the
+ * contract tests, which compare the two). Failures throw {@link OliviaDbException} (an error
+ * frame: the HTTP status and problem document) or {@link NativeProtocolException}.
+ */
+public final class NativeClient implements AutoCloseable {
+    private static final int HEADER = 10;
+    private static final int MORE = 0x02;
+
+    private static final int HELLO = 0x01;
+    private static final int READY = 0x02;
+    private static final int AUTH = 0x03;
+    private static final int AUTH_OK = 0x04;
+    private static final int REQUEST = 0x10;
+    private static final int DESCRIBE = 0x11;
+    private static final int ROWS = 0x12;
+    private static final int JSON = 0x13;
+    private static final int ERROR = 0x14;
+    private static final int CHANGE = 0x15;
+    private static final int END = 0x16;
+    private static final int UNDESCRIBE = 0x17;
+    private static final int CANCEL = 0x20;
+
+    private static final JsonNodeFactory F = JsonNodeFactory.instance;
+
+    /** A frame the server sent that this client cannot read (a protocol error). */
+    public static final class NativeProtocolException extends RuntimeException {
+        NativeProtocolException(String m) {
+            super(m);
+        }
+    }
+
+    // ---- body fields (spec section 2: big-endian integers, LEB128 varints) ----
+
+    static final class Rd {
+        final byte[] b;
+        int p;
+        final int end;
+
+        Rd(byte[] b, int p, int end) {
+            this.b = b;
+            this.p = p;
+            this.end = end;
+        }
+
+        Rd(byte[] b) {
+            this(b, 0, b.length);
+        }
+
+        int take(int n) {
+            if (n < 0 || p + n > end) {
+                throw new NativeProtocolException("a frame shorter than its fields");
+            }
+            int at = p;
+            p += n;
+            return at;
+        }
+
+        int u8() {
+            return b[take(1)] & 0xFF;
+        }
+
+        int u16() {
+            int at = take(2);
+            return ((b[at] & 0xFF) << 8) | (b[at + 1] & 0xFF);
+        }
+
+        long u32() {
+            int at = take(4);
+            return ByteBuffer.wrap(b, at, 4).getInt() & 0xFFFFFFFFL;
+        }
+
+        long u64() {
+            int at = take(8);
+            return ByteBuffer.wrap(b, at, 8).getLong();
+        }
+
+        long varint() {
+            long v = 0;
+            for (int i = 0; i < 10; i++) {
+                int x = u8();
+                v |= ((long) (x & 0x7F)) << (7 * i);
+                if ((x & 0x80) == 0) {
+                    return v;
+                }
+            }
+            throw new NativeProtocolException("a varint longer than 10 bytes");
+        }
+
+        /** A length-prefixed field: its offset; its length is {@code p - offset} after. */
+        int lp() {
+            long n = varint();
+            if (n > Integer.MAX_VALUE) {
+                throw new NativeProtocolException("a frame shorter than its fields");
+            }
+            return take((int) n);
+        }
+
+        byte[] lpBytes() {
+            int at = lp();
+            byte[] o = new byte[p - at];
+            System.arraycopy(b, at, o, 0, o.length);
+            return o;
+        }
+
+        String str() {
+            int at = lp();
+            return utf8(b, at, p - at);
+        }
+
+        boolean done() {
+            return p == end;
+        }
+    }
+
+    static String utf8(byte[] b, int off, int len) {
+        try {
+            return StandardCharsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(b, off, len))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            throw new NativeProtocolException("a string that is not UTF-8");
+        }
+    }
+
+    static void putVarint(java.io.ByteArrayOutputStream o, long v) {
+        while (Long.compareUnsigned(v, 0x80) >= 0) {
+            o.write((int) (v & 0x7F) | 0x80);
+            v >>>= 7;
+        }
+        o.write((int) v);
+    }
+
+    static void putLp(java.io.ByteArrayOutputStream o, byte[] b) {
+        putVarint(o, b.length);
+        o.write(b, 0, b.length);
+    }
+
+    static byte[] frame(int op, int stream, byte[] body) {
+        ByteBuffer f = ByteBuffer.allocate(HEADER + body.length);
+        f.putInt(HEADER - 4 + body.length)
+                .put((byte) op)
+                .put((byte) 0)
+                .putInt(stream)
+                .put(body);
+        return f.array();
+    }
+
+    // ---- types ----
+
+    /** The kind of a logical type of a field or key part ({@code schema.md} 4.1). */
+    public enum Kind {
+        STRING,
+        BYTES,
+        INT,
+        DECIMAL,
+        DATE,
+        TIMESTAMP,
+        BOOL,
+        FLOAT64,
+        ENUM,
+        TEXT,
+        REF
+    }
+
+    /** A logical type. */
+    public static final class Type {
+        public final Kind kind;
+        /** BYTES: the length. */
+        public final int length;
+        /** INT: signed. */
+        public final boolean signed;
+        /** DECIMAL: the scale. */
+        public final int scale;
+        /** ENUM: members, (name, stored value). */
+        public final List<String[]> members;
+
+        Type(Kind kind, int length, boolean signed, int scale, List<String[]> members) {
+            this.kind = kind;
+            this.length = length;
+            this.signed = signed;
+            this.scale = scale;
+            this.members = members;
+        }
+
+        static Type of(Kind k) {
+            return new Type(k, 0, false, 0, List.of());
+        }
+    }
+
+    static Type parseType(String t) {
+        try {
+            if (t.startsWith("string(")) {
+                return Type.of(Kind.STRING);
+            } else if (t.startsWith("bytes(") && t.endsWith(")")) {
+                return new Type(Kind.BYTES, Integer.parseInt(t.substring(6, t.length() - 1)), false, 0, List.of());
+            } else if (t.startsWith("decimal(") && t.endsWith(")")) {
+                String[] p = t.substring(8, t.length() - 1).split(",");
+                return new Type(Kind.DECIMAL, 0, true, p.length > 1 ? Integer.parseInt(p[1].trim()) : 0, List.of());
+            } else if (t.startsWith("int")) {
+                return new Type(Kind.INT, 0, true, 0, List.of());
+            } else if (t.startsWith("uint")) {
+                return new Type(Kind.INT, 0, false, 0, List.of());
+            }
+            switch (t) {
+                case "date":
+                    return Type.of(Kind.DATE);
+                case "timestamp":
+                    return Type.of(Kind.TIMESTAMP);
+                case "bool":
+                    return Type.of(Kind.BOOL);
+                case "float64":
+                    return Type.of(Kind.FLOAT64);
+                case "text":
+                    return Type.of(Kind.TEXT);
+                default:
+                    JsonNode v = OliviaDbClient.JSON.readTree(t);
+                    if (v != null && v.path("enum").isArray()) {
+                        List<String[]> m = new ArrayList<>();
+                        for (JsonNode x : v.path("enum")) {
+                            m.add(new String[] {
+                                x.path("name").asText(""), x.path("value").asText("")
+                            });
+                        }
+                        return new Type(Kind.ENUM, 0, false, 0, m);
+                    } else if (v != null && v.has("ref")) {
+                        return Type.of(Kind.REF);
+                    }
+            }
+        } catch (IOException | RuntimeException e) {
+            // reported below
+        }
+        throw new NativeProtocolException("type " + t);
+    }
+
+    /** A field of a descriptor: where it lies in a node's data and whether the caller sees it. */
+    public static final class Field {
+        public final long number;
+        public final String name;
+        public final Type type;
+        /** In the tail ({@code offset} is then the index among the tail fields). */
+        public final boolean tail;
+
+        public final int offset;
+        public final int length;
+        public final int scale;
+        /** 0 hidden, 1 shown, 2 masked (spec section 5). */
+        public final int shown;
+        /** A variant case's discriminator and values, when the field belongs to one. */
+        final Long caseDisc;
+
+        final List<String> caseValues;
+
+        Field(
+                long number,
+                String name,
+                Type type,
+                boolean tail,
+                int offset,
+                int length,
+                int scale,
+                int shown,
+                Long caseDisc,
+                List<String> caseValues) {
+            this.number = number;
+            this.name = name;
+            this.type = type;
+            this.tail = tail;
+            this.offset = offset;
+            this.length = length;
+            this.scale = scale;
+            this.shown = shown;
+            this.caseDisc = caseDisc;
+            this.caseValues = caseValues;
+        }
+
+        Field at(int off) {
+            return new Field(number, name, type, tail, off, length, scale, shown, caseDisc, caseValues);
+        }
+
+        Field inCase(long d, List<String> vals) {
+            return new Field(number, name, type, tail, offset, length, scale, shown, d, vals);
+        }
+    }
+
+    /** A key part of a descriptor. */
+    public static final class KeyPart {
+        public final String name;
+        public final Type type;
+        public final boolean descending;
+
+        KeyPart(String name, Type type, boolean descending) {
+            this.name = name;
+            this.type = type;
+            this.descending = descending;
+        }
+    }
+
+    /** A type descriptor (spec section 5). */
+    public static final class Desc {
+        public final String layout;
+        public final String typePath;
+        final int bucket;
+        final boolean ordinal;
+        public final List<KeyPart> key;
+        final int fixed;
+        public final List<Field> fields;
+        final List<Map.Entry<Field, byte[]>> defaults;
+        final Map<Integer, String> children;
+        /** Fixed string(n) fields outside variant cases, by offset: {offset, n} (spec 6.3). */
+        final int[][] strs;
+
+        Desc(
+                String layout,
+                String typePath,
+                int bucket,
+                boolean ordinal,
+                List<KeyPart> key,
+                int fixed,
+                List<Field> fields,
+                List<Map.Entry<Field, byte[]>> defaults,
+                Map<Integer, String> children) {
+            this.layout = layout;
+            this.typePath = typePath;
+            this.bucket = bucket;
+            this.ordinal = ordinal;
+            this.key = key;
+            this.fixed = fixed;
+            this.fields = fields;
+            this.defaults = defaults;
+            this.children = children;
+            this.strs = fields.stream()
+                    .filter(f -> f.caseDisc == null && !f.tail && f.type.kind == Kind.STRING)
+                    .map(f -> new int[] {f.offset, f.length})
+                    .sorted((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]))
+                    .toArray(int[][]::new);
+        }
+
+        /** The node type's name (the last segment of its type path). */
+        public String typeName() {
+            return typePath.substring(typePath.lastIndexOf('/') + 1);
+        }
+
+        /** The aggregate's name. */
+        public String aggregate() {
+            int i = typePath.indexOf('/');
+            return i < 0 ? typePath : typePath.substring(0, i);
+        }
+
+        /** A field by name (null: none), to read it from nodes of this descriptor. */
+        public Field field(String name) {
+            for (Field f : fields) {
+                if (f.name.equals(name)) {
+                    return f;
+                }
+            }
+            return null;
+        }
+    }
+
+    static Field readField(Rd r) {
+        long number = r.varint();
+        String name = r.str();
+        Type t = parseType(r.str());
+        boolean tail = r.u8() == 1;
+        int offset = (int) r.varint();
+        int length = (int) r.varint();
+        int scale = r.u8();
+        int shown = r.u8();
+        return new Field(number, name, t, tail, offset, length, scale, shown, null, null);
+    }
+
+    static Map.Entry<Long, Desc> describe(byte[] body) {
+        Rd r = new Rd(body);
+        long id = r.varint();
+        StringBuilder layout = new StringBuilder("sha256:");
+        int h = r.take(32);
+        for (int i = 0; i < 32; i++) {
+            layout.append(String.format("%02x", body[h + i] & 0xFF));
+        }
+        r.str();
+        String typePath = r.str();
+        r.u16();
+        int bucket = r.u8();
+        boolean ordinal = r.u8() == 1;
+        List<KeyPart> key = new ArrayList<>();
+        for (long i = r.varint(); i > 0; i--) {
+            String n = r.str();
+            Type t = parseType(r.str());
+            boolean desc = r.u8() == 1;
+            String coll = r.str();
+            if (!coll.isEmpty() && !"binary".equals(coll)) {
+                throw new NativeProtocolException(
+                        "key collation " + coll + ": this client reads binary collations only");
+            }
+            key.add(new KeyPart(n, t, desc));
+        }
+        int fixed = (int) r.varint();
+        List<Field> fields = new ArrayList<>();
+        for (long i = r.varint(); i > 0; i--) {
+            fields.add(readField(r));
+        }
+        for (long i = r.varint(); i > 0; i--) {
+            long d = r.varint();
+            List<String> vals = new ArrayList<>();
+            for (long j = r.varint(); j > 0; j--) {
+                vals.add(r.str());
+            }
+            for (long j = r.varint(); j > 0; j--) {
+                fields.add(readField(r).inCase(d, vals));
+            }
+        }
+        List<Map.Entry<Field, byte[]>> defaults = new ArrayList<>();
+        for (long i = r.varint(); i > 0; i--) {
+            Field f = readField(r);
+            defaults.add(Map.entry(f, r.lpBytes()));
+        }
+        Map<Integer, String> children = new HashMap<>();
+        for (long i = r.varint(); i > 0; i--) {
+            int c = r.u16();
+            children.put(c, r.str());
+        }
+        return Map.entry(
+                id, new Desc(layout.toString(), typePath, bucket, ordinal, key, fixed, fields, defaults, children));
+    }
+
+    // ---- values ----
+
+    static BigInteger beInt(byte[] b, int off, int len, boolean signed) {
+        if (len == 0) {
+            return BigInteger.ZERO;
+        }
+        byte[] x = new byte[len];
+        System.arraycopy(b, off, x, 0, len);
+        return signed ? new BigInteger(x) : new BigInteger(1, x);
+    }
+
+    /** A packed decimal's unscaled value; null when the bytes are not packed decimal. */
+    static BigInteger packed(byte[] b, int off, int len) {
+        BigInteger v = BigInteger.ZERO;
+        for (int i = 0; i < len; i++) {
+            int x = b[off + i] & 0xFF;
+            int hi = x >> 4;
+            int lo = x & 15;
+            if (hi > 9) {
+                return null;
+            }
+            v = v.multiply(BigInteger.TEN).add(BigInteger.valueOf(hi));
+            if (i + 1 < len) {
+                if (lo > 9) {
+                    return null;
+                }
+                v = v.multiply(BigInteger.TEN).add(BigInteger.valueOf(lo));
+            } else {
+                switch (lo) {
+                    case 0xC:
+                    case 0xF:
+                    case 0xA:
+                    case 0xE:
+                        return v;
+                    case 0xD:
+                    case 0xB:
+                        return v.negate();
+                    default:
+                        return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** A decimal's text with {@code scale} digits after the point. */
+    public static String decimalText(BigInteger unscaled, int scale) {
+        String digits = unscaled.abs().toString();
+        String body;
+        if (scale == 0) {
+            body = digits;
+        } else {
+            StringBuilder d = new StringBuilder(digits);
+            while (d.length() < scale + 1) {
+                d.insert(0, '0');
+            }
+            body = d.substring(0, d.length() - scale) + "." + d.substring(d.length() - scale);
+        }
+        return unscaled.signum() < 0 ? "-" + body : body;
+    }
+
+    /** {@code YYYY-MM-DD} of days since 1970-01-01. */
+    public static String dateText(long days) {
+        LocalDate d = LocalDate.ofEpochDay(days);
+        return String.format("%04d-%02d-%02d", d.getYear(), d.getMonthValue(), d.getDayOfMonth());
+    }
+
+    /** {@code YYYY-MM-DDTHH:MM:SS.ffffffZ} of microseconds since the epoch. */
+    public static String timestampText(long us) {
+        long days = Math.floorDiv(us, 86_400_000_000L);
+        long rem = Math.floorMod(us, 86_400_000_000L);
+        return String.format(
+                "%sT%02d:%02d:%02d.%06dZ",
+                dateText(days), rem / 3_600_000_000L, rem / 60_000_000L % 60, rem / 1_000_000L % 60, rem % 1_000_000L);
+    }
+
+    static JsonNode intJson(BigInteger v) {
+        if (v.abs().compareTo(BigInteger.ONE.shiftLeft(53)) >= 0) {
+            return F.textNode(v.toString());
+        }
+        // The node kind Jackson gives the same number when it parses the HTTP answer.
+        long x = v.longValue();
+        return x == (int) x ? F.numberNode((int) x) : F.numberNode(x);
+    }
+
+    static String hex(byte[] b, int off, int len) {
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < len; i++) {
+            s.append(String.format("%02x", b[off + i] & 0xFF));
+        }
+        return s.toString();
+    }
+
+    static JsonNode doubleJson(double x) {
+        return Double.isFinite(x) ? F.numberNode(x) : F.nullNode();
+    }
+
+    // ---- nodes ----
+
+    /** One node of a result: its bytes are those of the frame it came in. */
+    public static final class Node {
+        final Desc desc;
+        public final int depth;
+        final byte[] buf;
+        /** The node's own key component, as stored ({@code path-keys.md}). */
+        final int keyOff;
+
+        final int keyLen;
+        /** The value as received: layout bytes, with the fixed strings trimmed. */
+        final int dataOff;
+
+        final int dataLen;
+        /** Per fixed string: {layout offset, n, offset in data, trimmed length}; empty: as is. */
+        final int[][] trim;
+
+        final List<Map.Entry<Long, String>> masks;
+        /** The granted child listings (a tree read), by type name; null: not given. */
+        public final List<String> lists;
+        /** LOOKUP: the indexed node's path. */
+        public final String hit;
+        /** SEARCH: the parent path. */
+        public final String parent;
+        /** SEARCH: the score. */
+        public final Float score;
+
+        Node(
+                Desc desc,
+                int depth,
+                byte[] buf,
+                int keyOff,
+                int keyLen,
+                int dataOff,
+                int dataLen,
+                int[][] trim,
+                List<Map.Entry<Long, String>> masks,
+                List<String> lists,
+                String hit,
+                String parent,
+                Float score) {
+            this.desc = desc;
+            this.depth = depth;
+            this.buf = buf;
+            this.keyOff = keyOff;
+            this.keyLen = keyLen;
+            this.dataOff = dataOff;
+            this.dataLen = dataLen;
+            this.trim = trim;
+            this.masks = masks;
+            this.lists = lists;
+            this.hit = hit;
+            this.parent = parent;
+            this.score = score;
+        }
+
+        public Desc desc() {
+            return desc;
+        }
+
+        /** The key component's bytes. */
+        public byte[] key() {
+            byte[] k = new byte[keyLen];
+            System.arraycopy(buf, keyOff, k, 0, keyLen);
+            return k;
+        }
+
+        /** {offset in buf, length} of a layout range, or null. */
+        private int[] span(int off, int len) {
+            if (trim.length == 0) {
+                return off + len <= dataLen ? new int[] {dataOff + off, len} : null;
+            }
+            for (int[] t : trim) {
+                if (t[0] == off && t[1] == len) {
+                    return t[2] + t[3] <= dataLen ? new int[] {dataOff + t[2], t[3]} : null;
+                }
+            }
+            Integer at = wireAt(off);
+            return at != null && at + len <= dataLen ? new int[] {dataOff + at, len} : null;
+        }
+
+        /** The offset in the data of a layout offset outside the fixed strings. */
+        private Integer wireAt(int off) {
+            int at = off;
+            for (int[] t : trim) {
+                if (t[0] + t[1] <= off) {
+                    at = off - (t[0] + t[1]) + t[2] + t[3];
+                } else if (t[0] < off) {
+                    return null;
+                }
+            }
+            return at;
+        }
+
+        private List<int[]> tails() {
+            List<int[]> out = new ArrayList<>();
+            Integer s = wireAt(desc.fixed);
+            if (s == null) {
+                return out;
+            }
+            int p = s;
+            while (p < dataLen) {
+                long n = 0;
+                for (int i = 0; i < 10 && p < dataLen; i++) {
+                    int x = buf[dataOff + p] & 0xFF;
+                    p++;
+                    n |= ((long) (x & 0x7F)) << (7 * i);
+                    if ((x & 0x80) == 0) {
+                        break;
+                    }
+                }
+                int len = (int) Math.min(n, dataLen - p);
+                out.add(new int[] {dataOff + p, len});
+                p += (int) n;
+            }
+            return out;
+        }
+
+        private boolean present(Field f) {
+            if (f.caseDisc == null) {
+                return true;
+            }
+            for (Field x : desc.fields) {
+                if (x.number == f.caseDisc) {
+                    int[] s = span(x.offset, x.length);
+                    if (s == null) {
+                        return false;
+                    }
+                    String v;
+                    try {
+                        v = utf8(buf, s[0], s[1]);
+                    } catch (NativeProtocolException e) {
+                        return false;
+                    }
+                    return f.caseValues.contains(stripPad(v));
+                }
+            }
+            return false;
+        }
+
+        private int[] bytesOf(Field f) {
+            if (f.shown != 1 || !present(f)) {
+                return null;
+            }
+            if (f.tail) {
+                List<int[]> t = tails();
+                return f.offset < t.size() ? t.get(f.offset) : null;
+            }
+            return span(f.offset, f.length);
+        }
+
+        /**
+         * A string, text, enum member or reference field (fixed strings without their padding);
+         * a masked field's masked text. Null: hidden, or not in this node's variant case.
+         */
+        public String str(Field f) {
+            if (f.shown == 2) {
+                for (Map.Entry<Long, String> m : masks) {
+                    if (m.getKey() == f.number) {
+                        return m.getValue();
+                    }
+                }
+                return null;
+            }
+            int[] b = bytesOf(f);
+            if (b == null) {
+                return null;
+            }
+            String s;
+            try {
+                s = utf8(buf, b[0], b[1]);
+            } catch (NativeProtocolException e) {
+                return null;
+            }
+            return f.tail ? s : stripPad(s);
+        }
+
+        /** An integer field; null when hidden or not an integer. */
+        public BigInteger integer(Field f) {
+            if (f.type.kind != Kind.INT) {
+                return null;
+            }
+            int[] b = bytesOf(f);
+            return b == null ? null : beInt(buf, b[0], b[1], f.type.signed);
+        }
+
+        /** A decimal field; null when hidden, not a decimal, or not valid packed decimal. */
+        public BigDecimal decimal(Field f) {
+            if (f.type.kind != Kind.DECIMAL) {
+                return null;
+            }
+            int[] b = bytesOf(f);
+            BigInteger v = b == null ? null : packed(buf, b[0], b[1]);
+            return v == null ? null : new BigDecimal(v, f.type.scale);
+        }
+
+        /** A timestamp field: microseconds since 1970-01-01T00:00:00Z. */
+        public Long timestamp(Field f) {
+            if (f.type.kind != Kind.TIMESTAMP) {
+                return null;
+            }
+            int[] b = bytesOf(f);
+            return b == null ? null : beInt(buf, b[0], b[1], true).longValue();
+        }
+
+        /** A date field: days since 1970-01-01. */
+        public Long date(Field f) {
+            if (f.type.kind != Kind.DATE) {
+                return null;
+            }
+            int[] b = bytesOf(f);
+            return b == null ? null : beInt(buf, b[0], b[1], true).longValue();
+        }
+
+        /** A field's value as the HTTP API's JSON shows it; null when not shown. */
+        public JsonNode json(Field f) {
+            if (f.shown == 2) {
+                String s = str(f);
+                return s == null ? null : F.textNode(s);
+            }
+            int[] b = bytesOf(f);
+            if (b == null) {
+                return null;
+            }
+            switch (f.type.kind) {
+                case STRING:
+                case TEXT:
+                case REF: {
+                    String s = str(f);
+                    return s == null ? null : F.textNode(s);
+                }
+                case BYTES:
+                    return F.textNode(hex(buf, b[0], b[1]));
+                case INT:
+                    return intJson(beInt(buf, b[0], b[1], f.type.signed));
+                case DECIMAL: {
+                    BigInteger v = packed(buf, b[0], b[1]);
+                    return v == null ? null : F.textNode(decimalText(v, f.type.scale));
+                }
+                case DATE:
+                    return F.textNode(dateText(beInt(buf, b[0], b[1], true).longValue()));
+                case TIMESTAMP:
+                    return F.textNode(timestampText(beInt(buf, b[0], b[1], true).longValue()));
+                case BOOL:
+                    return F.booleanNode(b[1] > 0 && buf[b[0]] == 1);
+                case FLOAT64:
+                    if (b[1] != 8) {
+                        return null;
+                    }
+                    return doubleJson(ByteBuffer.wrap(buf, b[0], 8).getDouble());
+                case ENUM: {
+                    String s;
+                    try {
+                        s = stripPad(utf8(buf, b[0], b[1]));
+                    } catch (NativeProtocolException e) {
+                        return null;
+                    }
+                    for (String[] m : f.type.members) {
+                        if (m[1].equals(s)) {
+                            return F.textNode(m[0]);
+                        }
+                    }
+                    return F.textNode(s);
+                }
+                default:
+                    return null;
+            }
+        }
+
+        /** The node's key parts, decoded from its component ({@code path-keys.md}, format 2). */
+        public List<Object> keyParts() {
+            int[] p = {keyOff + 2 + desc.bucket};
+            List<Object> out = new ArrayList<>();
+            for (KeyPart k : desc.key) {
+                out.add(keyPart(buf, keyOff + keyLen, p, k.type, k.descending));
+            }
+            return out;
+        }
+
+        /** The ordinal of a twin, as hexadecimal ({@code ~} in paths); null: none. */
+        public String ordinal() {
+            if (!desc.ordinal) {
+                return null;
+            }
+            int[] p = {keyOff + 2 + desc.bucket};
+            for (KeyPart k : desc.key) {
+                keyPart(buf, keyOff + keyLen, p, k.type, k.descending);
+            }
+            int end = keyOff + keyLen - 1;
+            return p[0] <= end ? hex(buf, p[0], end - p[0]) : null;
+        }
+
+        /** The node's level as a path segment ({@code key,key~ordinal}, percent-encoded). */
+        public String segment() {
+            List<Object> parts = keyParts();
+            List<String> s = new ArrayList<>();
+            for (int i = 0; i < parts.size(); i++) {
+                s.add(pct(keyText(desc.key.get(i).type, parts.get(i))));
+            }
+            String seg = String.join(",", s);
+            String o = ordinal();
+            return o == null ? seg : seg + "~" + o;
+        }
+
+        private ObjectNode keyJson() {
+            ObjectNode m = F.objectNode();
+            List<Object> parts = keyParts();
+            for (int i = 0; i < parts.size(); i++) {
+                m.set(desc.key.get(i).name, keyValueJson(desc.key.get(i).type, parts.get(i)));
+            }
+            String o = ordinal();
+            if (o != null) {
+                m.put("~", o);
+            }
+            return m;
+        }
+
+        /** The node as the HTTP API's JSON shows it, under {@code parent} ("" for a root). */
+        public ObjectNode toJson(String parent, boolean defaults) {
+            ObjectNode fields = F.objectNode();
+            for (Field f : desc.fields) {
+                JsonNode v = json(f);
+                if (v != null) {
+                    fields.set(f.name, v);
+                }
+            }
+            if (defaults) {
+                for (Map.Entry<Field, byte[]> d : desc.defaults) {
+                    Field f = d.getKey();
+                    byte[] b = d.getValue();
+                    if (f.shown == 1) {
+                        JsonNode v;
+                        if (f.tail) {
+                            v = F.textNode("");
+                        } else {
+                            Node n = new Node(
+                                    desc, 0, b, 0, 0, 0, b.length, new int[0][], List.of(), null, null, null, null);
+                            v = n.json(f.at(0));
+                            if (v == null) {
+                                v = F.nullNode();
+                            }
+                        }
+                        fields.set(f.name, v);
+                    } else if (f.shown == 2) {
+                        fields.put(f.name, new String(b, StandardCharsets.UTF_8));
+                    }
+                }
+            }
+            String seg = segment();
+            String path = parent.isEmpty() ? desc.aggregate() + "/" + seg : parent + "/" + desc.typeName() + "/" + seg;
+            ObjectNode v = F.objectNode();
+            v.set("fields", fields);
+            v.set("key", keyJson());
+            v.put("layout", desc.layout);
+            v.put("path", path);
+            v.put("type", desc.typeName());
+            return v;
+        }
+    }
+
+    static String stripPad(String s) {
+        int e = s.length();
+        while (e > 0 && s.charAt(e - 1) == ' ') {
+            e--;
+        }
+        return s.substring(0, e);
+    }
+
+    static String pct(String s) {
+        StringBuilder o = new StringBuilder();
+        for (byte c : s.getBytes(StandardCharsets.UTF_8)) {
+            int x = c & 0xFF;
+            if ((x >= '0' && x <= '9') || (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || "-._:".indexOf(x) >= 0) {
+                o.append((char) x);
+            } else {
+                o.append(String.format("%%%02X", x));
+            }
+        }
+        return o.toString();
+    }
+
+    static JsonNode keyValueJson(Type t, Object v) {
+        if (t.kind == Kind.ENUM && v instanceof String) {
+            for (String[] m : t.members) {
+                if (m[1].equals(v)) {
+                    return F.textNode(m[0]);
+                }
+            }
+            return F.textNode((String) v);
+        }
+        if (v instanceof BigInteger) {
+            BigInteger i = (BigInteger) v;
+            switch (t.kind) {
+                case DECIMAL:
+                    return F.textNode(decimalText(i, t.scale));
+                case DATE:
+                    return F.textNode(dateText(i.longValue()));
+                case TIMESTAMP:
+                    return F.textNode(timestampText(i.longValue()));
+                default:
+                    return intJson(i);
+            }
+        }
+        if (v instanceof Double) {
+            return doubleJson((Double) v);
+        }
+        if (v instanceof Boolean) {
+            return F.booleanNode((Boolean) v);
+        }
+        if (v instanceof byte[]) {
+            byte[] b = (byte[]) v;
+            return F.textNode(hex(b, 0, b.length));
+        }
+        return F.textNode(String.valueOf(v));
+    }
+
+    static String keyText(Type t, Object v) {
+        JsonNode j = keyValueJson(t, v);
+        return j.isTextual() ? j.asText() : j.toString();
+    }
+
+    /**
+     * One key part from a component ({@code path-keys.md}, format 2, "Part encodings"): a
+     * BigInteger (integers, decimals unscaled, dates, timestamps), Double, Boolean, byte[] or
+     * String.
+     */
+    static Object keyPart(byte[] b, int end, int[] p, Type t, boolean desc) {
+        java.util.function.IntUnaryOperator by = i -> {
+            if (i >= end) {
+                throw new NativeProtocolException("a key part shorter than its encoding");
+            }
+            return desc ? ~b[i] & 0xFF : b[i] & 0xFF;
+        };
+        switch (t.kind) {
+            case INT:
+            case DECIMAL:
+            case DATE:
+            case TIMESTAMP: {
+                int h = by.applyAsInt(p[0]);
+                int n = h >= 0x80 ? h - 0x80 : 0x80 - h;
+                byte[] m = new byte[n];
+                for (int i = 0; i < n; i++) {
+                    int x = by.applyAsInt(p[0] + 1 + i);
+                    m[i] = (byte) (h >= 0x80 ? x : ~x);
+                }
+                p[0] += 1 + n;
+                BigInteger v = new BigInteger(1, m);
+                return h >= 0x80 ? v : v.negate();
+            }
+            case FLOAT64: {
+                long k = 0;
+                for (int i = 0; i < 8; i++) {
+                    k = (k << 8) | by.applyAsInt(p[0] + i);
+                }
+                p[0] += 8;
+                return Double.longBitsToDouble((k >>> 63) == 1 ? k & ~(1L << 63) : ~k);
+            }
+            case BOOL: {
+                int x = by.applyAsInt(p[0]);
+                p[0] += 1;
+                return x != 0;
+            }
+            case BYTES: {
+                byte[] v = new byte[t.length];
+                for (int i = 0; i < t.length; i++) {
+                    v[i] = (byte) by.applyAsInt(p[0] + i);
+                }
+                p[0] += t.length;
+                return v;
+            }
+            case STRING:
+            case TEXT:
+            case ENUM: {
+                // Escaped (0x00 as 0x00 0xFF), ended by 0x00 0x01.
+                java.io.ByteArrayOutputStream v = new java.io.ByteArrayOutputStream();
+                while (true) {
+                    int x = by.applyAsInt(p[0]);
+                    if (x == 0) {
+                        int y = by.applyAsInt(p[0] + 1);
+                        p[0] += 2;
+                        if (y == 0x01) {
+                            break;
+                        }
+                        v.write(0);
+                    } else {
+                        v.write(x);
+                        p[0] += 1;
+                    }
+                }
+                byte[] s = v.toByteArray();
+                return utf8(s, 0, s.length);
+            }
+            default:
+                throw new NativeProtocolException("a reference as a key part");
+        }
+    }
+
+    /** An entry of a result: a node, or (LOOKUP) a record whose root the profile does not show. */
+    public static final class Entry {
+        /** The node; null for a path-only entry. */
+        public final Node node;
+        /** A path-only entry: the record's path and the indexed node's. */
+        public final String path;
+
+        public final String hitPath;
+
+        Entry(Node node, String path, String hitPath) {
+            this.node = node;
+            this.path = path;
+            this.hitPath = hitPath;
+        }
+    }
+
+    static Entry entry(Rd r, Map<Long, Desc> descs) {
+        long id = r.varint();
+        if (id == 0) {
+            return new Entry(null, r.str(), r.str());
+        }
+        Desc desc = descs.get(id);
+        if (desc == null) {
+            throw new NativeProtocolException("descriptor " + id + " not held (protocol error P10)");
+        }
+        int depth = (int) r.varint();
+        int ko = r.lp();
+        int kl = r.p - ko;
+        int dof = r.lp();
+        int dl = r.p - dof;
+        int[][] trim = trimmed(desc, r.b, dof, dl);
+        int nf = r.u8();
+        List<String> lists = null;
+        if ((nf & 1) != 0) {
+            lists = new ArrayList<>();
+            for (long n = r.varint(); n > 0; n--) {
+                lists.add(desc.children.getOrDefault(r.u16(), ""));
+            }
+        }
+        List<Map.Entry<Long, String>> masks = new ArrayList<>();
+        if ((nf & 2) != 0) {
+            for (long n = r.varint(); n > 0; n--) {
+                long f = r.varint();
+                masks.add(Map.entry(f, r.str()));
+            }
+        }
+        String parent = (nf & 4) != 0 ? r.str() : null;
+        Float score = (nf & 8) != 0 ? Float.intBitsToFloat((int) r.u32()) : null;
+        String hit = (nf & 16) != 0 ? r.str() : null;
+        return new Entry(
+                new Node(desc, depth, r.b, ko, kl, dof, dl, trim, masks, lists, hit, parent, score), null, null);
+    }
+
+    /** Where a value's trimmed fixed strings are (spec section 6.3). */
+    static int[][] trimmed(Desc desc, byte[] b, int off, int len) {
+        int[][] out = new int[desc.strs.length][];
+        int p = 0;
+        int end = 0;
+        for (int i = 0; i < desc.strs.length; i++) {
+            int o = desc.strs[i][0];
+            int n = desc.strs[i][1];
+            p += o - end;
+            long k = 0;
+            int j = 0;
+            while (true) {
+                if (p >= len) {
+                    throw new NativeProtocolException("a value that ends before a fixed string (protocol error P13)");
+                }
+                int x = b[off + p] & 0xFF;
+                p++;
+                k |= ((long) (x & 0x7F)) << (7 * j);
+                j++;
+                if ((x & 0x80) == 0) {
+                    break;
+                }
+                if (j == 10) {
+                    throw new NativeProtocolException("a varint longer than 10 bytes (protocol error P13)");
+                }
+            }
+            if (k > n) {
+                throw new NativeProtocolException("a trimmed length above the field's (protocol error P13)");
+            }
+            if (p + k > len) {
+                throw new NativeProtocolException("a value that ends inside a fixed string (protocol error P13)");
+            }
+            out[i] = new int[] {o, n, p, (int) k};
+            p += (int) k;
+            end = o + n;
+        }
+        if (len < p + Math.max(0, desc.fixed - end)) {
+            throw new NativeProtocolException("a value that ends inside the fixed area (protocol error P13)");
+        }
+        return out;
+    }
+
+    // ---- results ----
+
+    /** A read's answer: its frames as received, nodes read from them on demand. */
+    public static final class Rows {
+        final List<byte[]> frames = new ArrayList<>();
+        final List<Map<Long, Desc>> frameDescs = new ArrayList<>();
+        /** The version read at; null: not given. */
+        public Long version;
+        /** A listing page's {@code after} for the next page. */
+        public String next;
+        /** The path of the depth-0 nodes' parent. */
+        public String base = "";
+        /** Asynchronous indexes: applied through this version, and whether caught up. */
+        public Long appliedThrough;
+
+        public Boolean caughtUp;
+        public Long tokens;
+
+        /** {offset where the nodes start, flags}, and the head's fields into this object. */
+        int head(byte[] b, boolean last) {
+            Rd r = new Rd(b);
+            int f = r.u8();
+            Long v = (f & 1) != 0 ? r.u64() : null;
+            String n = (f & 2) != 0 ? r.str() : null;
+            String base = (f & 4) != 0 ? r.str() : null;
+            Long a = null;
+            Boolean c = null;
+            if ((f & 8) != 0) {
+                a = r.u64();
+                c = r.u8() == 1;
+            }
+            Long t = (f & 16) != 0 ? r.u64() : null;
+            if (base != null) {
+                this.base = base;
+            }
+            if (last) {
+                version = v;
+                next = n;
+                appliedThrough = a;
+                caughtUp = c;
+                tokens = t;
+            }
+            return r.p;
+        }
+
+        /** Every entry (node, or LOOKUP's path-only entry) in order. */
+        public List<Entry> entries() {
+            List<Entry> out = new ArrayList<>();
+            for (int i = 0; i < frames.size(); i++) {
+                byte[] b = frames.get(i);
+                Rd r = new Rd(b);
+                r.p = skipHead(b);
+                while (!r.done()) {
+                    out.add(entry(r, frameDescs.get(i)));
+                }
+            }
+            return out;
+        }
+
+        private static int skipHead(byte[] b) {
+            Rd r = new Rd(b);
+            int f = r.u8();
+            if ((f & 1) != 0) {
+                r.take(8);
+            }
+            if ((f & 2) != 0) {
+                r.lp();
+            }
+            if ((f & 4) != 0) {
+                r.lp();
+            }
+            if ((f & 8) != 0) {
+                r.take(9);
+            }
+            if ((f & 16) != 0) {
+                r.take(8);
+            }
+            return r.p;
+        }
+
+        /** The nodes, in order (pre-order for a tree). */
+        public List<Node> nodes() {
+            List<Node> out = new ArrayList<>();
+            for (Entry e : entries()) {
+                if (e.node != null) {
+                    out.add(e.node);
+                }
+            }
+            return out;
+        }
+
+        /** The answer as the HTTP API's JSON for a GET of a node ({@code listing} false) or a listing. */
+        public JsonNode toJson(boolean listing) {
+            List<String> paths = new ArrayList<>();
+            List<ObjectNode> stack = new ArrayList<>();
+            List<String> stackType = new ArrayList<>();
+            ArrayNode tops = F.arrayNode();
+            for (Node n : nodes()) {
+                String parent = n.depth == 0 ? (n.parent != null ? n.parent : base) : paths.get(n.depth - 1);
+                ObjectNode v = n.toJson(parent, true);
+                while (paths.size() > n.depth) {
+                    paths.remove(paths.size() - 1);
+                }
+                paths.add(v.path("path").asText(""));
+                while (stack.size() > n.depth) {
+                    attach(stack, stackType, tops);
+                }
+                if (n.lists != null && !n.lists.isEmpty()) {
+                    ObjectNode c = F.objectNode();
+                    for (String t : n.lists) {
+                        c.set(t, F.arrayNode());
+                    }
+                    v.set("children", c);
+                }
+                stack.add(v);
+                stackType.add(n.desc.typeName());
+            }
+            while (!stack.isEmpty()) {
+                attach(stack, stackType, tops);
+            }
+            JsonNode ver = version == null ? F.nullNode() : intJson(new BigInteger(Long.toUnsignedString(version)));
+            if (listing) {
+                ObjectNode o = F.objectNode();
+                o.set("next", next == null ? F.nullNode() : F.textNode(next));
+                o.set("nodes", tops);
+                o.set("version", ver);
+                return o;
+            }
+            if (tops.isEmpty()) {
+                throw new NativeProtocolException("a node read without its node");
+            }
+            ObjectNode v = (ObjectNode) tops.get(tops.size() - 1);
+            v.set("version", ver);
+            return v;
+        }
+
+        private static void attach(List<ObjectNode> stack, List<String> types, ArrayNode tops) {
+            ObjectNode done = stack.remove(stack.size() - 1);
+            String tn = types.remove(types.size() - 1);
+            if (stack.isEmpty()) {
+                tops.add(done);
+                return;
+            }
+            ObjectNode p = stack.get(stack.size() - 1);
+            ObjectNode ch = p.has("children") ? (ObjectNode) p.get("children") : p.putObject("children");
+            ArrayNode a = ch.has(tn) ? (ArrayNode) ch.get(tn) : ch.putArray(tn);
+            a.add(done);
+        }
+    }
+
+    // ---- the connection ----
+
+    private static final class Received {
+        final int op;
+        final int flags;
+        final byte[] body;
+        final Map<Long, Desc> descs;
+        final String closed;
+
+        Received(int op, int flags, byte[] body, Map<Long, Desc> descs, String closed) {
+            this.op = op;
+            this.flags = flags;
+            this.body = body;
+            this.descs = descs;
+            this.closed = closed;
+        }
+    }
+
+    private final OutputStream out;
+    private final AutoCloseable conn;
+    private final Map<Integer, BlockingQueue<Received>> streams = new ConcurrentHashMap<>();
+    private final AtomicInteger nextStream = new AtomicInteger(3);
+    private volatile String closedWhy;
+
+    private NativeClient(InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential)
+            throws IOException {
+        this.out = out;
+        this.conn = conn;
+        // HELLO and AUTH together (spec section 3), then READY and AUTH_OK.
+        java.io.ByteArrayOutputStream hello = new java.io.ByteArrayOutputStream();
+        hello.write(new byte[] {0, 1, 0, 1});
+        putVarint(hello, 1);
+        putLp(hello, "client".getBytes(StandardCharsets.UTF_8));
+        putLp(hello, ("oliviadb-java " + version()).getBytes(StandardCharsets.UTF_8));
+        java.io.ByteArrayOutputStream auth = new java.io.ByteArrayOutputStream();
+        putLp(auth, scheme.getBytes(StandardCharsets.UTF_8));
+        putLp(auth, credential.getBytes(StandardCharsets.UTF_8));
+        java.io.ByteArrayOutputStream both = new java.io.ByteArrayOutputStream();
+        both.write(frame(HELLO, 1, hello.toByteArray()));
+        both.write(frame(AUTH, 1, auth.toByteArray()));
+        out.write(both.toByteArray());
+        out.flush();
+        for (int want : new int[] {READY, AUTH_OK}) {
+            byte[][] f = readFrame(in);
+            if (f == null) {
+                throw new IOException("closed during the handshake");
+            }
+            int o = f[0][0] & 0xFF;
+            if (o == ERROR) {
+                throw problem(f[1], 4);
+            }
+            if (o != want) {
+                throw new NativeProtocolException(String.format("opcode 0x%02x in the handshake", o));
+            }
+        }
+        Thread t = new Thread(() -> readLoop(in), "oliviadb-native-reader");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String version() {
+        String v = NativeClient.class.getPackage().getImplementationVersion();
+        return v == null ? "0.1.0" : v;
+    }
+
+    /**
+     * Connects over plain TCP (the server serves plain text on loopback only, unless configured
+     * otherwise) and authenticates with {@code scheme} ({@code token} or {@code bearer}) and the
+     * credential the HTTP {@code Authorization} header would carry.
+     */
+    public static NativeClient connectTcp(String host, int port, String scheme, String credential) {
+        try {
+            Socket s = new Socket();
+            s.connect(new InetSocketAddress(host, port));
+            s.setTcpNoDelay(true);
+            return new NativeClient(s.getInputStream(), s.getOutputStream(), s, scheme, credential);
+        } catch (IOException e) {
+            throw new UncheckedIOException(host + ":" + port + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** TLS settings of {@link #connectTls(String, int, TlsOptions, String, String)}. */
+    public static final class TlsOptions {
+        java.nio.file.Path caFile;
+        String serverName;
+
+        /** Trust the certificates of this PEM file instead of the JDK's trusted roots. */
+        public TlsOptions caFile(java.nio.file.Path pem) {
+            this.caFile = pem;
+            return this;
+        }
+
+        /** The name to verify in the server's certificate, when it is not the host connected to. */
+        public TlsOptions serverName(String name) {
+            this.serverName = name;
+            return this;
+        }
+
+        SSLSocketFactory factory() throws java.security.GeneralSecurityException, IOException {
+            if (caFile == null) {
+                return (SSLSocketFactory) SSLSocketFactory.getDefault();
+            }
+            java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            ks.load(null, null);
+            int i = 0;
+            try (java.io.InputStream in = java.nio.file.Files.newInputStream(caFile)) {
+                for (java.security.cert.Certificate c : java.security.cert.CertificateFactory.getInstance("X.509")
+                        .generateCertificates(in)) {
+                    ks.setCertificateEntry("ca" + i++, c);
+                }
+            }
+            if (i == 0) {
+                throw new IOException(caFile + ": no certificate");
+            }
+            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(
+                    javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init(ks);
+            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, tmf.getTrustManagers(), null);
+            return ctx.getSocketFactory();
+        }
+    }
+
+    /**
+     * Connects over TLS (spec {@code native-protocol.md} section 1): TLS from the first byte,
+     * ALPN {@code oliviadb/1} offered and required, the certificate chain verified against the
+     * JDK's trusted roots or {@code tls}'s CA file, and the server name ({@code tls}'s, else
+     * {@code host}) verified against the certificate. Then authenticates as {@link #connectTcp}.
+     */
+    public static NativeClient connectTls(String host, int port, TlsOptions tls, String scheme, String credential) {
+        try {
+            return connectTls(host, port, tls.factory(), tls.serverName, scheme, credential);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalArgumentException("TLS: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Connects over TLS with the given socket factory (for instance an SSLContext's), with the
+     * same ALPN and name checks as {@link #connectTls(String, int, TlsOptions, String, String)};
+     * {@code serverName} null: {@code host}.
+     */
+    public static NativeClient connectTls(
+            String host, int port, SSLSocketFactory factory, String serverName, String scheme, String credential) {
+        String name = serverName == null ? host : serverName;
+        Socket plain = new Socket();
+        try {
+            plain.connect(new InetSocketAddress(host, port));
+            plain.setTcpNoDelay(true);
+            javax.net.ssl.SSLSocket s = (javax.net.ssl.SSLSocket) factory.createSocket(plain, name, port, true);
+            javax.net.ssl.SSLParameters p = s.getSSLParameters();
+            p.setEndpointIdentificationAlgorithm("HTTPS");
+            p.setApplicationProtocols(new String[] {"oliviadb/1"});
+            s.setSSLParameters(p);
+            try {
+                s.startHandshake();
+            } catch (IOException e) {
+                s.close();
+                throw new UncheckedIOException(host + ":" + port + ": TLS handshake: " + e.getMessage(), e);
+            }
+            if (!"oliviadb/1".equals(s.getApplicationProtocol())) {
+                String got = s.getApplicationProtocol();
+                s.close();
+                throw new UncheckedIOException(new IOException(host + ":" + port + ": the server selected ALPN "
+                        + (got == null || got.isEmpty() ? "none" : got) + ", not oliviadb/1"));
+            }
+            return new NativeClient(s.getInputStream(), s.getOutputStream(), s, scheme, credential);
+        } catch (IOException e) {
+            try {
+                plain.close();
+            } catch (IOException ignored) {
+                // the connection failed already
+            }
+            throw new UncheckedIOException(host + ":" + port + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** Connects over a Unix socket. */
+    public static NativeClient connectUnix(String path, String scheme, String credential) {
+        try {
+            SocketChannel c = SocketChannel.open(StandardProtocolFamily.UNIX);
+            c.connect(UnixDomainSocketAddress.of(path));
+            return new NativeClient(Channels.newInputStream(c), Channels.newOutputStream(c), c, scheme, credential);
+        } catch (IOException e) {
+            throw new UncheckedIOException(path + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** One frame: {{opcode, flags}, stream id followed by the body}; null at the end. */
+    private static byte[][] readFrame(InputStream in) throws IOException {
+        byte[] h = in.readNBytes(4);
+        if (h.length == 0) {
+            return null;
+        }
+        if (h.length < 4) {
+            throw new IOException("the connection ended inside a frame");
+        }
+        int len = ByteBuffer.wrap(h).getInt();
+        if (len < 6) {
+            throw new IOException("a frame shorter than its header");
+        }
+        byte[] f = in.readNBytes(len);
+        if (f.length < len) {
+            throw new IOException("the connection ended inside a frame");
+        }
+        byte[] rest = new byte[len - 2];
+        System.arraycopy(f, 2, rest, 0, rest.length);
+        return new byte[][] {{f[0], f[1]}, rest};
+    }
+
+    /** The reader: frames to their streams, descriptors kept in arrival order. */
+    private void readLoop(InputStream in) {
+        Map<Long, Desc> descs = Collections.emptyMap();
+        String why;
+        try {
+            while (true) {
+                byte[][] f = readFrame(in);
+                if (f == null) {
+                    why = "the server closed the connection";
+                    break;
+                }
+                int o = f[0][0] & 0xFF;
+                int flags = f[0][1] & 0xFF;
+                int stream = ByteBuffer.wrap(f[1], 0, 4).getInt();
+                byte[] body = new byte[f[1].length - 4];
+                System.arraycopy(f[1], 4, body, 0, body.length);
+                if (o == DESCRIBE) {
+                    Map.Entry<Long, Desc> d = describe(body);
+                    Map<Long, Desc> m = new HashMap<>(descs);
+                    m.put(d.getKey(), d.getValue());
+                    descs = Collections.unmodifiableMap(m);
+                } else if (o == UNDESCRIBE) {
+                    Map<Long, Desc> m = new HashMap<>(descs);
+                    m.remove(new Rd(body).varint());
+                    descs = Collections.unmodifiableMap(m);
+                } else {
+                    BlockingQueue<Received> q = streams.get(stream);
+                    if (q != null) {
+                        q.add(new Received(o, flags, body, descs, null));
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            why = String.valueOf(e.getMessage());
+        }
+        closedWhy = why;
+        for (BlockingQueue<Received> q : streams.values()) {
+            q.add(new Received(-1, 0, null, null, why));
+        }
+    }
+
+    private int send(int route, String path, Map<String, String> params, byte[] body, BlockingQueue<Received> q) {
+        int s = nextStream.getAndAdd(2);
+        streams.put(s, q);
+        if (closedWhy != null) {
+            q.add(new Received(-1, 0, null, null, closedWhy));
+            return s;
+        }
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        b.write(route);
+        putLp(b, path.getBytes(StandardCharsets.UTF_8));
+        TreeMap<String, String> m = new TreeMap<>(params);
+        putVarint(b, m.size());
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            putLp(b, e.getKey().getBytes(StandardCharsets.UTF_8));
+            putLp(b, e.getValue().getBytes(StandardCharsets.UTF_8));
+        }
+        putLp(b, body);
+        try {
+            synchronized (out) {
+                out.write(frame(REQUEST, s, b.toByteArray()));
+                out.flush();
+            }
+        } catch (IOException e) {
+            streams.remove(s);
+            throw new UncheckedIOException(e);
+        }
+        return s;
+    }
+
+    private static Received take(BlockingQueue<Received> q) {
+        try {
+            return q.take();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Rows rows(int route, String path, Map<String, String> params, byte[] body) {
+        BlockingQueue<Received> q = new LinkedBlockingQueue<>();
+        int s = send(route, path, params, body, q);
+        try {
+            Rows rows = new Rows();
+            while (true) {
+                Received r = take(q);
+                if (r.closed != null) {
+                    throw new UncheckedIOException(new IOException(r.closed));
+                } else if (r.op == ROWS) {
+                    boolean last = (r.flags & MORE) == 0;
+                    rows.head(r.body, last);
+                    rows.frames.add(r.body);
+                    rows.frameDescs.add(r.descs);
+                    if (last) {
+                        return rows;
+                    }
+                } else if (r.op == ERROR) {
+                    throw problem(r.body, 0);
+                } else {
+                    throw new NativeProtocolException(String.format("opcode 0x%02x in a result", r.op));
+                }
+            }
+        } finally {
+            streams.remove(s);
+        }
+    }
+
+    /** {@code GET /v1/aggregates/{path}} (a node, {@code tree=true} with {@code each}, or a listing page). */
+    public Rows get(String path, Map<String, String> params) {
+        return rows(0x01, path, params, new byte[0]);
+    }
+
+    /** {@code GET /v1/lookup/{index}}. */
+    public Rows lookup(String index, Map<String, String> params) {
+        return rows(0x02, index, params, new byte[0]);
+    }
+
+    /** {@code POST /v1/search/{aggregate}} with the HTTP body. */
+    public Rows search(String aggregate, JsonNode body) {
+        return rows(0x03, aggregate, Map.of(), body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** A write's acknowledgement: the HTTP route's status and JSON answer. */
+    public static final class Ack {
+        public final int status;
+        public final JsonNode body;
+
+        Ack(int status, JsonNode body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    private Ack json(int route, String path, Map<String, String> params, JsonNode body) {
+        BlockingQueue<Received> q = new LinkedBlockingQueue<>();
+        int s = send(route, path, params, body.toString().getBytes(StandardCharsets.UTF_8), q);
+        try {
+            Received r = take(q);
+            if (r.closed != null) {
+                throw new UncheckedIOException(new IOException(r.closed));
+            } else if (r.op == JSON) {
+                Rd d = new Rd(r.body);
+                int st = d.u16();
+                int at = d.lp();
+                try {
+                    return new Ack(st, OliviaDbClient.JSON.readTree(r.body, at, d.p - at));
+                } catch (IOException e) {
+                    throw new NativeProtocolException(e.getMessage());
+                }
+            } else if (r.op == ERROR) {
+                throw problem(r.body, 0);
+            }
+            throw new NativeProtocolException(String.format("opcode 0x%02x for a write", r.op));
+        } finally {
+            streams.remove(s);
+        }
+    }
+
+    /** {@code POST /v1/txn}: the HTTP route's status and answer. */
+    public Ack txn(JsonNode body) {
+        return json(0x04, "", Map.of(), body);
+    }
+
+    /** {@code POST}, {@code PATCH} or {@code DELETE /v1/aggregates/{path}}. */
+    public Ack write(String method, String path, JsonNode body) {
+        return json(0x05, path, Map.of("method", method), body);
+    }
+
+    private void cancel(int stream) {
+        try {
+            synchronized (out) {
+                out.write(frame(CANCEL, 0, ByteBuffer.allocate(4).putInt(stream).array()));
+                out.flush();
+            }
+        } catch (IOException e) {
+            // the connection is gone; nothing to cancel
+        }
+    }
+
+    /**
+     * The change stream of native aggregates under {@code paths}, from a position ({@code start},
+     * {@code now} or a record's), until the returned {@link Changes} is closed.
+     */
+    public Changes changes(List<String> paths, String from) {
+        BlockingQueue<Received> q = new LinkedBlockingQueue<>();
+        int s = send(0x06, "", Map.of("path", String.join(" ", paths), "from", from), new byte[0], q);
+        return new Changes(this, s, q);
+    }
+
+    /** A change stream ({@code CHANGES}): its records as they come. */
+    public static final class Changes implements Iterator<Change>, AutoCloseable {
+        private final NativeClient conn;
+        private final int stream;
+        private final BlockingQueue<Received> q;
+        private Change pending;
+        private boolean ended;
+
+        Changes(NativeClient conn, int stream, BlockingQueue<Received> q) {
+            this.conn = conn;
+            this.stream = stream;
+            this.q = q;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (pending != null) {
+                return true;
+            }
+            if (ended) {
+                return false;
+            }
+            Received r = take(q);
+            if (r.closed != null) {
+                ended = true;
+                throw new UncheckedIOException(new IOException(r.closed));
+            } else if (r.op == CHANGE) {
+                pending = new Change(r.body, r.descs);
+                return true;
+            } else if (r.op == END) {
+                ended = true;
+                return false;
+            } else if (r.op == ERROR) {
+                ended = true;
+                throw problem(r.body, 0);
+            }
+            ended = true;
+            throw new NativeProtocolException(String.format("opcode 0x%02x in a change stream", r.op));
+        }
+
+        @Override
+        public Change next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            Change c = pending;
+            pending = null;
+            return c;
+        }
+
+        @Override
+        public void close() {
+            conn.cancel(stream);
+            conn.streams.remove(stream);
+        }
+    }
+
+    /** One change record. */
+    public static final class Change {
+        private final byte[] body;
+        private final Map<Long, Desc> descs;
+
+        Change(byte[] body, Map<Long, Desc> descs) {
+            this.body = body;
+            this.descs = descs;
+        }
+
+        /** The record as the HTTP change stream's JSON object. */
+        public ObjectNode toJson() {
+            Rd r = new Rd(body);
+            int cflags = r.u8();
+            String position = r.str();
+            long version = r.u64();
+            String op;
+            switch (r.u8()) {
+                case 1:
+                    op = "insert";
+                    break;
+                case 2:
+                    op = "replace";
+                    break;
+                case 3:
+                    op = "delete";
+                    break;
+                default:
+                    throw new NativeProtocolException("change op");
+            }
+            int at = r.take(16);
+            String id = hex(body, at, 16);
+            String parent = r.str();
+            ObjectNode last = null;
+            Desc lastDesc = null;
+            ObjectNode rec = F.objectNode();
+            List<Object[]> sides = new ArrayList<>();
+            for (int bit : new int[] {1, 2}) {
+                if ((cflags & bit) != 0) {
+                    Entry e = entry(r, descs);
+                    if (e.node == null) {
+                        throw new NativeProtocolException("an entry in a change");
+                    }
+                    last = e.node.toJson(parent, false);
+                    lastDesc = e.node.desc;
+                    sides.add(new Object[] {bit, last});
+                }
+            }
+            if (last == null) {
+                throw new NativeProtocolException("a change without a node");
+            }
+            rec.put("key", id);
+            rec.put("position", position);
+            rec.put("collection", lastDesc.aggregate());
+            rec.set("path", last.get("path"));
+            rec.put("type", lastDesc.typeName());
+            rec.set("node_key", last.get("key"));
+            rec.put("op", op);
+            rec.set("version", intJson(new BigInteger(Long.toUnsignedString(version))));
+            rec.set("layout", last.get("layout"));
+            for (Object[] s : sides) {
+                rec.set((Integer) s[0] == 1 ? "before" : "after", ((ObjectNode) s[1]).get("fields"));
+            }
+            return rec;
+        }
+    }
+
+    static OliviaDbException problem(byte[] body, int skip) {
+        Rd r = new Rd(body);
+        r.p = skip;
+        int st = r.u16();
+        int at = r.lp();
+        JsonNode p;
+        try {
+            p = OliviaDbClient.JSON.readTree(body, at, r.p - at);
+        } catch (IOException e) {
+            throw new NativeProtocolException(e.getMessage());
+        }
+        int status = p.path("status").asInt(0);
+        return new OliviaDbException(status == 0 ? st : status, p);
+    }
+
+    @Override
+    public void close() {
+        try {
+            conn.close();
+        } catch (Exception e) {
+            // closing a closed connection
+        }
+    }
+}

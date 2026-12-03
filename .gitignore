@@ -1,0 +1,3 @@
+target/
+# The JNI libraries the jar of dli/oliviadb-dli carries (check.sh, the release job)
+dli/oliviadb-dli/natives/

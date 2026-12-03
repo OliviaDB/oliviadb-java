@@ -1,0 +1,382 @@
+{
+  "calls": [
+    {
+      "funcs": [
+        "GU"
+      ],
+      "io": [
+        "CUST-REC",
+        0
+      ],
+      "line": 23,
+      "paragraph": "A100-READ-CUST",
+      "program": "CUSTRD",
+      "segment": "CUST"
+    },
+    {
+      "funcs": [
+        "GN"
+      ],
+      "io": [
+        "ACCT-AREA",
+        4
+      ],
+      "line": 35,
+      "paragraph": "A200-READ-ACCT",
+      "program": "CUSTRD",
+      "segment": "ACCT"
+    },
+    {
+      "funcs": [
+        "GHU"
+      ],
+      "io": [
+        "ACCT-AREA",
+        4
+      ],
+      "line": 20,
+      "paragraph": "B100-CLOSE",
+      "program": "CUSTUPD",
+      "segment": "ACCT"
+    },
+    {
+      "funcs": [
+        "REPL"
+      ],
+      "io": [
+        "ACCT-AREA",
+        4
+      ],
+      "line": 22,
+      "paragraph": "B100-CLOSE",
+      "program": "CUSTUPD",
+      "segment": "ACCT"
+    },
+    {
+      "funcs": [
+        "ISRT"
+      ],
+      "io": [
+        "CUST-REC",
+        0
+      ],
+      "line": 25,
+      "paragraph": "B200-ADD",
+      "program": "CUSTUPD",
+      "segment": "CUST"
+    }
+  ],
+  "databases": [
+    {
+      "dbd": "CUSTDB",
+      "segments": [
+        {
+          "bytes": 44,
+          "fields": [
+            {
+              "len": 6,
+              "name": "CUSTNO",
+              "offset": 0,
+              "seq": true,
+              "type": "C"
+            },
+            {
+              "len": 1,
+              "name": "CTYPE",
+              "offset": 6,
+              "seq": null,
+              "type": "C"
+            },
+            {
+              "len": 12,
+              "name": "CDETAIL",
+              "offset": 27,
+              "seq": null,
+              "type": "C"
+            }
+          ],
+          "key": "CUSTNO",
+          "min_bytes": null,
+          "name": "CUST",
+          "parent": null
+        },
+        {
+          "bytes": 8,
+          "fields": [
+            {
+              "len": 4,
+              "name": "ACCTNO",
+              "offset": 0,
+              "seq": true,
+              "type": "C"
+            }
+          ],
+          "key": "ACCTNO",
+          "min_bytes": null,
+          "name": "ACCT",
+          "parent": "CUST"
+        }
+      ]
+    }
+  ],
+  "failed": [],
+  "missing_members": [],
+  "notes": [],
+  "programs": 2,
+  "segments": [
+    {
+      "dbd": "CUSTDB",
+      "discriminators": [],
+      "fields": [
+        {
+          "cond": null,
+          "description": "PIC X(4); ACCT-AREA of copybook ACCTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [],
+          "len": 4,
+          "name": "ACCT-NO",
+          "offset": 0,
+          "when": null
+        },
+        {
+          "cond": null,
+          "description": "PIC X; ACCT-AREA of copybook ACCTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [
+            [
+              "O",
+              "ACCT-OPEN"
+            ],
+            [
+              "C",
+              "ACCT-CLOSED"
+            ],
+            [
+              "F",
+              "ACCT-FROZEN"
+            ]
+          ],
+          "len": 1,
+          "name": "ACCT-STATUS",
+          "offset": 4,
+          "when": null
+        },
+        {
+          "cond": null,
+          "description": "PIC S9(5) COMP-3; ACCT-AREA of copybook ACCTREC",
+          "enc": "Packed { scale: 0, signed: true }",
+          "encoding": {
+            "scale": 0,
+            "signed": true,
+            "type": "packed"
+          },
+          "labels": [],
+          "len": 3,
+          "name": "ACCT-LIMIT",
+          "offset": 5,
+          "when": null
+        }
+      ],
+      "read_by": [
+        "CUSTRD",
+        "CUSTUPD"
+      ],
+      "segment": "ACCT",
+      "source": "program CUSTRD, record ACCT-AREA, copybook ACCTREC",
+      "written_by": [
+        "CUSTUPD"
+      ]
+    },
+    {
+      "dbd": "CUSTDB",
+      "discriminators": [
+        {
+          "evidence": 2,
+          "field": "CUST-TYPE",
+          "values": [
+            "P"
+          ],
+          "variant": "CUST-PERSON"
+        },
+        {
+          "evidence": 2,
+          "field": "CUST-TYPE",
+          "values": [
+            "C"
+          ],
+          "variant": "CUST-COMPANY"
+        }
+      ],
+      "fields": [
+        {
+          "cond": null,
+          "description": "PIC X(6); CUST-REC of copybook CUSTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [],
+          "len": 6,
+          "name": "CUST-NO",
+          "offset": 0,
+          "when": null
+        },
+        {
+          "cond": null,
+          "description": "PIC X; CUST-REC of copybook CUSTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [
+            [
+              "P",
+              "CUST-IS-PERSON"
+            ],
+            [
+              "C",
+              "CUST-IS-COMPANY"
+            ]
+          ],
+          "len": 1,
+          "name": "CUST-TYPE",
+          "offset": 6,
+          "when": null
+        },
+        {
+          "cond": null,
+          "description": "PIC X(20); CUST-REC of copybook CUSTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [],
+          "len": 20,
+          "name": "CUST-NAME",
+          "offset": 7,
+          "when": null
+        },
+        {
+          "cond": null,
+          "description": "PIC X(12); CUST-REC of copybook CUSTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [],
+          "len": 12,
+          "name": "CUST-DETAIL",
+          "offset": 27,
+          "when": null
+        },
+        {
+          "cond": "CUST-TYPE in [\"P\"]",
+          "description": "PIC 9(8); CUST-REC of copybook CUSTREC",
+          "enc": "Zoned { scale: 0, signed: false }",
+          "encoding": {
+            "scale": 0,
+            "signed": false,
+            "type": "zoned"
+          },
+          "labels": [],
+          "len": 8,
+          "name": "CUST-BIRTH",
+          "offset": 27,
+          "when": {
+            "field": "CUST-TYPE",
+            "values": [
+              "P"
+            ]
+          }
+        },
+        {
+          "cond": "CUST-TYPE in [\"P\"]",
+          "description": "PIC X; CUST-REC of copybook CUSTREC",
+          "enc": "Char",
+          "encoding": {
+            "type": "char"
+          },
+          "labels": [],
+          "len": 1,
+          "name": "CUST-GENDER",
+          "offset": 35,
+          "when": {
+            "field": "CUST-TYPE",
+            "values": [
+              "P"
+            ]
+          }
+        },
+        {
+          "cond": "CUST-TYPE in [\"C\"]",
+          "description": "PIC S9(9) COMP-3; CUST-REC of copybook CUSTREC",
+          "enc": "Packed { scale: 0, signed: true }",
+          "encoding": {
+            "scale": 0,
+            "signed": true,
+            "type": "packed"
+          },
+          "labels": [],
+          "len": 5,
+          "name": "CUST-REGNO",
+          "offset": 27,
+          "when": {
+            "field": "CUST-TYPE",
+            "values": [
+              "C"
+            ]
+          }
+        },
+        {
+          "cond": "CUST-TYPE in [\"C\"]",
+          "description": "PIC S9(4) BINARY; CUST-REC of copybook CUSTREC",
+          "enc": "Binary { scale: 0, signed: true }",
+          "encoding": {
+            "scale": 0,
+            "signed": true,
+            "type": "binary"
+          },
+          "labels": [],
+          "len": 2,
+          "name": "CUST-STAFF",
+          "offset": 32,
+          "when": {
+            "field": "CUST-TYPE",
+            "values": [
+              "C"
+            ]
+          }
+        },
+        {
+          "cond": null,
+          "description": "PIC S9(7)V99 COMP-3; CUST-REC of copybook CUSTREC",
+          "enc": "Packed { scale: 2, signed: true }",
+          "encoding": {
+            "scale": 2,
+            "signed": true,
+            "type": "packed"
+          },
+          "labels": [],
+          "len": 5,
+          "name": "CUST-BAL",
+          "offset": 39,
+          "when": null
+        }
+      ],
+      "read_by": [
+        "CUSTRD"
+      ],
+      "segment": "CUST",
+      "source": "program CUSTRD, record CUST-REC, copybook CUSTREC",
+      "written_by": [
+        "CUSTUPD"
+      ]
+    }
+  ]
+}

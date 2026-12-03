@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+# Every check of a pull request and of main. check.sh runs against the core image the core
+# repository publishes on GHCR (the server) and its native image (liboliviadb_dli_jni and
+# oliviadb-sql-server, built for linux-x86_64), both read with GITHUB_TOKEN once the package
+# grants this repository access; vars.OLIVIADB_IMAGE and vars.OLIVIADB_NATIVE_IMAGE override.
+# The reference-run tests need OLIVIADB_IMS_REF and are skipped here.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OLIVIADB_IMAGE: ${{ vars.OLIVIADB_IMAGE || 'ghcr.io/oliviadb/oliviadb:main' }}
+  OLIVIADB_NATIVE_IMAGE: ${{ vars.OLIVIADB_NATIVE_IMAGE || 'ghcr.io/oliviadb/oliviadb:main-native' }}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Native DL/I library and SQL server from the core's native image
+        run: |
+          id=$(docker create "$OLIVIADB_NATIVE_IMAGE" /none)
+          docker cp "$id:/oliviadb" "$RUNNER_TEMP/native"
+          docker rm "$id" >/dev/null
+          echo "OLIVIADB_JNI_LIB=$RUNNER_TEMP/native/lib/liboliviadb_dli_jni.so" >> "$GITHUB_ENV"
+          echo "OLIVIADB_SQL_SERVER=$RUNNER_TEMP/native/bin/oliviadb-sql-server" >> "$GITHUB_ENV"
+      - run: ./check.sh
+
+
+  typos:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+
+  workflows:
+    # The workflows themselves: actionlint (syntax, expressions, shell) and zizmor (security).
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: ${{ !github.event.repository.private }}
+
+  dco:
+    # Every commit of a pull request is signed off (Developer Certificate of Origin).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign-off of every commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "::error::commit $c has no Signed-off-by line (git commit -s)"; bad=1
+            fi
+          done
+          exit $bad
+

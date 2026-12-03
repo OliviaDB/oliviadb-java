@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.dli;
+
+/** A DL/I call that did not succeed, with its status code. Subclasses for the common ones. */
+public class DliException extends RuntimeException {
+    private final DliStatus status;
+
+    public DliException(DliStatus status, String message) {
+        super(message);
+        this.status = status;
+    }
+
+    public DliStatus status() {
+        return status;
+    }
+
+    /** The exception for a status: GE, GB, II and others. */
+    public static DliException of(DliStatus st, String what) {
+        String m = what + ": status " + st.code();
+        return switch (st.code()) {
+            case "GE" -> new SegmentNotFoundException(st, m);
+            case "GB" -> new EndOfDatabaseException(st, m);
+            case "II" -> new DuplicateSegmentException(st, m);
+            default -> new DliException(st, m);
+        };
+    }
+
+    /** GE: the segment asked for does not exist. */
+    public static class SegmentNotFoundException extends DliException {
+        public SegmentNotFoundException(DliStatus s, String m) {
+            super(s, m);
+        }
+    }
+
+    /** GB: the end of the database was reached. */
+    public static class EndOfDatabaseException extends DliException {
+        public EndOfDatabaseException(DliStatus s, String m) {
+            super(s, m);
+        }
+    }
+
+    /** II: a segment with this key exists. */
+    public static class DuplicateSegmentException extends DliException {
+        public DuplicateSegmentException(DliStatus s, String m) {
+            super(s, m);
+        }
+    }
+
+    /** A call still waited for another program's lock after the configured retries. */
+    public static class LockWaitException extends DliException {
+        public LockWaitException(String m) {
+            super(new DliStatus("  "), m);
+        }
+    }
+
+    /** The program ended abnormally (U0778 after ROLL, U0777 as a deadlock victim). */
+    public static class DliAbendException extends DliException {
+        private final String abend;
+
+        public DliAbendException(String abend) {
+            super(new DliStatus("  "), "the program ended abnormally: " + abend);
+            this.abend = abend;
+        }
+
+        public String abend() {
+            return abend;
+        }
+    }
+}

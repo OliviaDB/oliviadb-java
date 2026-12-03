@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.client;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Stream;
+import javax.net.ssl.SSLContext;
+
+/**
+ * Client for OliviaDB's network API (spec/oliviadb-api.openapi.json): agent memory and layer-1
+ * reads over HTTPS, on {@link java.net.http.HttpClient} (JDK 17+).
+ *
+ * <pre>{@code
+ * OliviaDbClient oliviadb = OliviaDbClient.builder(URI.create("https://oliviadb.example:8443")).token(accessToken).build();
+ * oliviadb.remember("t1", "Ann works at Acme.", "s1", List.of("Ann"), List.of(new Fact("Ann", "employer", "Acme")));
+ * RecallResult r = oliviadb.recall("Where does Ann work?", 500);
+ * }</pre>
+ *
+ * Arguments and results are those of the MCP tools of the same name; failures throw
+ * {@link OliviaDbException}, retried when the server marks them retryable.
+ */
+public final class OliviaDbClient {
+    private final java.util.List<URI> bases;
+    private volatile int cur;
+    private final String auth;
+    private final HttpClient http;
+    private final int retries;
+    private final String traceparent;
+    private final Duration timeout;
+    static final ObjectMapper JSON = new ObjectMapper();
+
+    private OliviaDbClient(Builder b) {
+        this.bases = b.bases.stream()
+                .map(u -> URI.create(u.toString().replaceAll("/+$", "")))
+                .toList();
+        this.auth = b.token != null ? "Bearer " + b.token : "Token " + b.apiKey;
+        HttpClient.Builder hb = HttpClient.newBuilder().connectTimeout(b.timeout);
+        if (b.ssl != null) {
+            hb.sslContext(b.ssl);
+        }
+        this.http = hb.build();
+        this.retries = b.retries;
+        this.traceparent = b.traceparent;
+        this.timeout = b.timeout;
+    }
+
+    public static Builder builder(URI base) {
+        return new Builder(java.util.List.of(base));
+    }
+
+    /**
+     * Every node of a high-availability pair: a refused connection or a retryable 503 moves
+     * the client to the node the answer names as primary ({@code oliviadb-primary}), else to the
+     * next one.
+     */
+    public static Builder builder(java.util.List<URI> nodes) {
+        if (nodes.isEmpty()) {
+            throw new IllegalArgumentException("no base URL");
+        }
+        return new Builder(nodes);
+    }
+
+    public static final class Builder {
+        private final java.util.List<URI> bases;
+        private String token;
+        private String apiKey;
+        private SSLContext ssl;
+        private int retries = 3;
+        private String traceparent;
+        private Duration timeout = Duration.ofSeconds(30);
+
+        private Builder(java.util.List<URI> bases) {
+            this.bases = java.util.List.copyOf(Objects.requireNonNull(bases));
+        }
+
+        /** An OAuth access token for this server. */
+        public Builder token(String t) {
+            this.token = t;
+            return this;
+        }
+        /** An API key (development, Mem0-style clients). */
+        public Builder apiKey(String k) {
+            this.apiKey = k;
+            return this;
+        }
+
+        public Builder sslContext(SSLContext c) {
+            this.ssl = c;
+            return this;
+        }
+
+        public Builder retries(int n) {
+            this.retries = n;
+            return this;
+        }
+
+        public Builder traceparent(String t) {
+            this.traceparent = t;
+            return this;
+        }
+
+        public Builder timeout(Duration d) {
+            this.timeout = d;
+            return this;
+        }
+
+        public OliviaDbClient build() {
+            if ((token == null) == (apiKey == null)) {
+                throw new IllegalArgumentException("give either token or apiKey");
+            }
+            return new OliviaDbClient(this);
+        }
+    }
+
+    // ---- transport ---------------------------------------------------------------
+
+    private HttpRequest.Builder req(String path) {
+        HttpRequest.Builder r = HttpRequest.newBuilder(URI.create(bases.get(cur) + path))
+                .header("authorization", auth)
+                .header("accept", "application/json");
+        if (traceparent != null) {
+            r.header("traceparent", traceparent);
+        }
+        return r;
+    }
+
+    private JsonNode send(String method, String path, Object body) {
+        String b;
+        try {
+            b = body == null ? null : JSON.writeValueAsString(body);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        int n = bases.size();
+        // With several nodes every one gets its turn before the retries run out.
+        int budget = retries * n;
+        for (int attempt = 0; ; ) {
+            HttpRequest.Builder r = req(path).timeout(timeout);
+            if (b != null) {
+                r.header("content-type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(b));
+            } else {
+                r.method(method, HttpRequest.BodyPublishers.noBody());
+            }
+            HttpResponse<String> resp;
+            try {
+                resp = http.send(r.build(), HttpResponse.BodyHandlers.ofString());
+            } catch (IOException e) {
+                // A node that is down: the next one (only when there is another).
+                if (n == 1 || attempt >= budget) {
+                    throw new UncheckedIOException(e);
+                }
+                attempt++;
+                next(null);
+                if (attempt % n == 0) {
+                    pause(200L * attempt);
+                }
+                continue;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            JsonNode v = parse(resp.body());
+            if (resp.statusCode() < 400) {
+                return v;
+            }
+            OliviaDbException ex = new OliviaDbException(resp.statusCode(), v);
+            if (ex.retryable() && attempt < budget) {
+                attempt++;
+                next(resp.headers().firstValue("oliviadb-primary").orElse(null));
+                // A move to another node is tried at once; the same node after its Retry-After.
+                if (n == 1 || attempt % n == 0) {
+                    long s = resp.headers().firstValueAsLong("retry-after").orElse(1);
+                    pause(1000L * s * Math.max(1, attempt / n));
+                }
+                continue;
+            }
+            throw ex;
+        }
+    }
+
+    private void next(String primary) {
+        if (primary != null) {
+            URI p = URI.create(primary.replaceAll("/+$", ""));
+            int i = bases.indexOf(p);
+            if (i >= 0) {
+                cur = i;
+                return;
+            }
+        }
+        cur = (cur + 1) % bases.size();
+    }
+
+    private static void pause(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static JsonNode parse(String s) {
+        if (s == null || s.isEmpty()) {
+            return JSON.createObjectNode();
+        }
+        try {
+            return JSON.readTree(s);
+        } catch (IOException e) {
+            ObjectNode p = JSON.createObjectNode();
+            p.put("type", "about:blank").put("detail", s).put("retryable", false);
+            return p;
+        }
+    }
+
+    private static ObjectNode args(Object... kv) {
+        ObjectNode o = JSON.createObjectNode();
+        for (int i = 0; i < kv.length; i += 2) {
+            if (kv[i + 1] != null) {
+                o.set((String) kv[i], JSON.valueToTree(kv[i + 1]));
+            }
+        }
+        return o;
+    }
+
+    /** Call a route with arguments given as a map (any tool argument the server takes). */
+    public JsonNode post(String path, Map<String, ?> arguments) {
+        return send("POST", path, arguments);
+    }
+
+    // ---- memory ------------------------------------------------------------------
+
+    /** Write an episode and its facts; idempotent per stepId. */
+    public JsonNode remember(String thread, String text, String stepId, List<String> entities, List<Fact> facts) {
+        return send(
+                "POST",
+                "/v1/memory/remember",
+                args("thread", thread, "text", text, "step_id", stepId, "entities", entities, "facts", facts));
+    }
+
+    public RecallResult recall(String query, int budget) {
+        return recall(Map.of("query", query, "budget", budget));
+    }
+
+    /** Recall with any of the tool's arguments (thread, valid_at, known_at, min_ts, already). Times
+     * above 2^53 - 1 come back as decimal strings ({@code JsonNode.asLong()} reads them
+     * exactly); arguments take a long or that string. */
+    public RecallResult recall(Map<String, ?> arguments) {
+        return JSON.convertValue(send("POST", "/v1/memory/recall", arguments), RecallResult.class);
+    }
+
+    public JsonNode expand(String pack, String ref) {
+        return send("POST", "/v1/memory/expand", args("pack", pack, "ref", ref));
+    }
+
+    public JsonNode feedback(String pack, List<String> usedRefs, String answer, String outcome) {
+        return send(
+                "POST",
+                "/v1/memory/feedback",
+                args("pack", pack, "used_refs", usedRefs, "answer", answer, "outcome", outcome));
+    }
+
+    public JsonNode assertFact(String entity, String attr, String value, String evidence, Long expectedVersion) {
+        return send(
+                "POST",
+                "/v1/memory/facts",
+                args(
+                        "entity",
+                        entity,
+                        "attr",
+                        attr,
+                        "value",
+                        value,
+                        "evidence",
+                        evidence,
+                        "expected_version",
+                        expectedVersion));
+    }
+
+    public JsonNode retract(long factId, String reason) {
+        return send("POST", "/v1/memory/facts/retract", args("fact_id", factId, "reason", reason));
+    }
+
+    public JsonNode consolidate(Integer coolAfterDays) {
+        return send("POST", "/v1/memory/consolidate", args("cool_after_days", coolAfterDays));
+    }
+
+    public JsonNode exportSubject(String entity) {
+        return send("POST", "/v1/admin/subjects/export", args("entity", entity));
+    }
+
+    /** First call: {input_required, request_state}; after the confirmation, call again with requestState. */
+    public JsonNode eraseSubject(String entity, String requestState) {
+        return send("POST", "/v1/admin/subjects/erase", args("entity", entity, "request_state", requestState));
+    }
+
+    // ---- paths and layer 1 -----------------------------------------------------------
+
+    public JsonNode path(String p) {
+        return send("GET", "/v1/path?p=" + URLEncoder.encode(p, StandardCharsets.UTF_8), null);
+    }
+
+    public JsonNode catalog() {
+        return send("GET", "/v1/data/catalog", null);
+    }
+
+    public JsonNode dataRecall(String query, int budget, String collection) {
+        return send("POST", "/v1/data/recall", args("query", query, "budget", budget, "collection", collection));
+    }
+
+    // ---- agent state (namespaced documents) ------------------------------------------
+
+    /** Write a document; returns its version. expectedVersion 0: only if absent. */
+    public long statePut(List<String> namespace, String key, Object value, Long ttlMs, Long expectedVersion) {
+        return send(
+                        "POST",
+                        "/v1/state/put",
+                        args(
+                                "namespace",
+                                namespace,
+                                "key",
+                                key,
+                                "value",
+                                value,
+                                "ttl_ms",
+                                ttlMs,
+                                "expected_version",
+                                expectedVersion))
+                .path("version")
+                .asLong();
+    }
+
+    /** Write a document with any of the tool's arguments (index, vector, visibility, ...). */
+    public long statePut(Map<String, ?> arguments) {
+        return send("POST", "/v1/state/put", arguments).path("version").asLong();
+    }
+
+    /**
+     * Change one document atomically (an optimistic transaction on the server, retried on
+     * conflict): operations {@code {"op": "inc", "path": "/n", "by": 1}}, {@code set},
+     * {@code remove}, {@code merge}. Returns {@code {"value", "version", "attempts", "pessimistic"}}.
+     */
+    public JsonNode stateUpdate(List<String> namespace, String key, List<Map<String, ?>> ops) {
+        return send("POST", "/v1/state/update", args("namespace", namespace, "key", key, "ops", ops));
+    }
+
+    /** Add a document under a fresh increasing key; returns the key. */
+    public String stateAppend(List<String> namespace, Object value) {
+        return send("POST", "/v1/state/append", args("namespace", namespace, "value", value))
+                .path("key")
+                .asText();
+    }
+
+    /** The document, or null. */
+    public JsonNode stateGet(List<String> namespace, String key) {
+        try {
+            return send("POST", "/v1/state/get", args("namespace", namespace, "key", key));
+        } catch (OliviaDbException e) {
+            if (e.status() == 404) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    public long stateDelete(List<String> namespace, String key, boolean prefix) {
+        return send(
+                        "POST",
+                        "/v1/state/delete",
+                        args("namespace", namespace, "key", key, "prefix", prefix ? Boolean.TRUE : null))
+                .path("deleted")
+                .asLong();
+    }
+
+    public JsonNode stateList(List<String> namespace, String after, int limit, boolean reverse) {
+        return send(
+                        "POST",
+                        "/v1/state/list",
+                        args(
+                                "namespace",
+                                namespace,
+                                "after",
+                                after,
+                                "limit",
+                                limit,
+                                "reverse",
+                                reverse ? Boolean.TRUE : null))
+                .path("items");
+    }
+
+    public JsonNode stateNamespaces(List<String> prefix, Integer maxDepth, int limit) {
+        return send("POST", "/v1/state/namespaces", args("prefix", prefix, "max_depth", maxDepth, "limit", limit))
+                .path("namespaces");
+    }
+
+    /** Search with any of the tool's arguments (namespace_prefix, query, vector, filter, limit, offset). */
+    public JsonNode stateSearch(Map<String, ?> arguments) {
+        return send("POST", "/v1/state/search", arguments).path("items");
+    }
+
+    // ---- watches -----------------------------------------------------------------
+
+    public String watchEntities(List<String> entities) {
+        return send("POST", "/v1/watches", args("entities", entities))
+                .path("id")
+                .asText();
+    }
+
+    public String watchPaths(List<String> paths) {
+        return send("POST", "/v1/watches", args("paths", paths)).path("id").asText();
+    }
+
+    public JsonNode watchRead(String id) {
+        return send("GET", "/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
+    }
+
+    /**
+     * Server-sent events of a watch, delivered to {@code onEvent} on the calling thread until
+     * it returns false or the stream ends.
+     */
+    public void events(String id, String lastEventId, java.util.function.Predicate<WatchEvent> onEvent) {
+        HttpRequest.Builder r = req("/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/events")
+                .header("accept", "text/event-stream")
+                .GET();
+        if (lastEventId != null) {
+            r.header("last-event-id", lastEventId);
+        }
+        HttpResponse<Stream<String>> resp;
+        try {
+            resp = http.send(r.build(), HttpResponse.BodyHandlers.ofLines());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        try (Stream<String> lines = resp.body()) {
+            if (resp.statusCode() >= 400) {
+                throw new OliviaDbException(resp.statusCode(), parse(String.join("\n", lines.toList())));
+            }
+            String eid = null;
+            List<String> data = new ArrayList<>();
+            Iterator<String> it = lines.iterator();
+            while (it.hasNext()) {
+                String line = it.next();
+                if (line.isEmpty()) {
+                    if (!data.isEmpty()
+                            && !onEvent.test(new WatchEvent(eid == null ? "" : eid, parse(String.join("\n", data))))) {
+                        return;
+                    }
+                    eid = null;
+                    data.clear();
+                } else if (line.startsWith("id:")) {
+                    eid = line.substring(3).trim();
+                } else if (line.startsWith("data:")) {
+                    data.add(line.substring(5).trim());
+                }
+            }
+        }
+    }
+}

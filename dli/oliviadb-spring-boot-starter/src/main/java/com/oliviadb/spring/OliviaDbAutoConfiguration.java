@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.spring;
+
+import com.oliviadb.dli.OliviaDbSystem;
+import com.oliviadb.dli.Runtime;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Comparator;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.transaction.PlatformTransactionManager;
+
+/**
+ * Beans for {@code oliviadb.data-dir}: the {@link OliviaDbSystem} with the DBD/PSB library and HALDB
+ * settings, a {@link DliTemplate}, an {@link OliviaDbTransactionManager}, a health indicator
+ * (with spring-boot-health) and call metrics (with Micrometer and a registry).
+ */
+@AutoConfiguration
+@ConditionalOnProperty(prefix = "oliviadb", name = "data-dir")
+@EnableConfigurationProperties(OliviaDbProperties.class)
+public class OliviaDbAutoConfiguration {
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public OliviaDbSystem oliviaDbSystem(OliviaDbProperties p) throws IOException {
+        OliviaDbSystem sys = OliviaDbSystem.open(Path.of(p.getDataDir()), p.isSync());
+        try {
+            var res = new PathMatchingResourcePatternResolver();
+            String base = p.getLibrary().endsWith("/") ? p.getLibrary() : p.getLibrary() + "/";
+            for (String ext : new String[] {"dbd", "psb"}) {
+                Resource[] rs = res.getResources(base + "*." + ext);
+                Arrays.sort(rs, Comparator.comparing(Resource::getFilename));
+                for (Resource r : rs) {
+                    sys.define(r.getContentAsString(StandardCharsets.UTF_8));
+                }
+            }
+            if (p.getPartitions() != null) {
+                sys.definePartitions(p.getPartitions(), runtime(p));
+            }
+            if (p.getHaldbControl() != null) {
+                sys.haldbControl(p.getHaldbControl());
+            }
+            if (p.isOnline()) {
+                sys.online(true);
+            }
+        } catch (IOException | RuntimeException e) {
+            sys.close();
+            throw e;
+        }
+        return sys;
+    }
+
+    static Runtime runtime(OliviaDbProperties p) {
+        return Runtime.valueOf(p.getRuntime().toUpperCase());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public DliTemplate dliTemplate(OliviaDbSystem sys, OliviaDbProperties p) {
+        return new DliTemplate(sys, runtime(p), p);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(PlatformTransactionManager.class)
+    public OliviaDbTransactionManager transactionManager(OliviaDbSystem sys) {
+        return new OliviaDbTransactionManager(sys);
+    }
+
+    @Bean
+    public DliExceptionTranslator dliExceptionTranslator() {
+        return new DliExceptionTranslator();
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.health.contributor.HealthIndicator")
+    static class Health {
+        @Bean
+        @ConditionalOnMissingBean(name = "oliviaDbHealthIndicator")
+        OliviaDbHealthIndicator oliviaDbHealthIndicator(OliviaDbProperties p) {
+            return new OliviaDbHealthIndicator(p.getDataDir());
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(MeterRegistry.class)
+    static class Metrics {
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        OliviaDbMetrics oliviaDbMetrics(MeterRegistry reg, ObjectProvider<OliviaDbSystem> sys) {
+            OliviaDbMetrics m = new OliviaDbMetrics(reg);
+            sys.ifAvailable(s -> s.observe(m));
+            return m;
+        }
+    }
+}
