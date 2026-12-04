@@ -226,6 +226,52 @@ class NativeClientTest {
         }
     }
 
+    /**
+     * spec/schema.md 6.2: under txn scope cross (profile sdk of tools/sdk.olv) one txn writes two
+     * shelves, all or none; the typed layer's {@code Db.txn} sends exactly this.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "OLIVIADB_NATIVE_ADDR", matches = ".+")
+    void oneTransactionWritesTwoRecords() throws Exception {
+        try (NativeClient n = connect()) {
+            long pid = ProcessHandle.current().pid();
+            String a = "Shelf/x" + pid;
+            String b = "Shelf/y" + pid;
+            for (String s : List.of(a, b)) {
+                http("POST", "/v1/aggregates/" + s, fields("label", "Cross", "count", 1));
+            }
+            NativeClient.Ack w = n.txn(OliviaDbClient.JSON.readTree("{\"ops\": ["
+                    + "{\"op\": \"update\", \"path\": \"" + a + "\", \"add\": {\"count\": -1}},"
+                    + "{\"op\": \"update\", \"path\": \"" + b + "\", \"add\": {\"count\": 1}}]}"));
+            assertEquals(200, w.status);
+            assertEquals(
+                    0,
+                    http("GET", "/v1/aggregates/" + a, null)
+                            .path("fields")
+                            .path("count")
+                            .asInt());
+            assertEquals(
+                    2,
+                    http("GET", "/v1/aggregates/" + b, null)
+                            .path("fields")
+                            .path("count")
+                            .asInt());
+            // The second shelf has no such book (404): the first shelf is not changed either.
+            var bad = OliviaDbClient.JSON.readTree("{\"ops\": ["
+                    + "{\"op\": \"update\", \"path\": \"" + a + "\", \"add\": {\"count\": 5}},"
+                    + "{\"op\": \"update\", \"path\": \"" + b
+                    + "/Book/0000000000000\", \"fields\": {\"price\": \"1\"}}]}");
+            OliviaDbException e = assertThrows(OliviaDbException.class, () -> n.txn(bad));
+            assertEquals(404, e.status());
+            assertEquals(
+                    0,
+                    http("GET", "/v1/aggregates/" + a, null)
+                            .path("fields")
+                            .path("count")
+                            .asInt());
+        }
+    }
+
     /** Spec native-protocol.md section 6.3: fixed strings arrive trimmed; the rest follows them. */
     @Test
     void trimmedFixedStringsReadAsTheirText() {
