@@ -1,3 +1,5 @@
 target/
 # The JNI libraries the jar of dli/oliviadb-dli carries (check.sh, the release job)
 dli/oliviadb-dli/natives/
+# Jazzer working corpus (JAZZER_FUZZ=1 runs); the inputs worth keeping go to src/test/resources.
+.cifuzz-corpus/

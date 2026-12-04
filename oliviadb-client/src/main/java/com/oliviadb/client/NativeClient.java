@@ -21,8 +21,8 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -128,7 +128,7 @@ public final class NativeClient implements AutoCloseable {
         }
 
         int take(int n) {
-            if (n < 0 || p + n > end) {
+            if (n < 0 || n > end - p) {
                 throw new NativeProtocolException("a frame shorter than its fields");
             }
             int at = p;
@@ -594,8 +594,22 @@ public final class NativeClient implements AutoCloseable {
 
     /** {@code YYYY-MM-DD} of days since 1970-01-01. */
     public static String dateText(long days) {
-        LocalDate d = LocalDate.ofEpochDay(days);
-        return String.format("%04d-%02d-%02d", d.getYear(), d.getMonthValue(), d.getDayOfMonth());
+        // The proleptic Gregorian calendar for any day (H. Hinnant, "chrono-Compatible Low-Level
+        // Date Algorithms", civil_from_days, as the other clients compute it): LocalDate stops at
+        // the years -999999999 and 999999999 and would throw on a value the server may send.
+        if (days > Long.MAX_VALUE - 719_468) {
+            throw new NativeProtocolException("a date of " + days + " days after 1970-01-01 is out of range");
+        }
+        long z = days + 719_468;
+        long era = Math.floorDiv(z, 146_097);
+        long doe = z - era * 146_097;
+        long yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        long mp = (5 * doy + 2) / 153;
+        long d = doy - (153 * mp + 2) / 5 + 1;
+        long m = mp < 10 ? mp + 3 : mp - 9;
+        long y = yoe + era * 400 + (m <= 2 ? 1 : 0);
+        return String.format("%04d-%02d-%02d", y, m, d);
     }
 
     /** {@code YYYY-MM-DDTHH:MM:SS.ffffffZ} of microseconds since the epoch. */
@@ -698,8 +712,12 @@ public final class NativeClient implements AutoCloseable {
 
         /** {offset in buf, length} of a layout range, or null. */
         private int[] span(int off, int len) {
+            // Offsets and lengths come from the descriptor: negative or past the data is no span.
+            if (off < 0 || len < 0) {
+                return null;
+            }
             if (trim.length == 0) {
-                return off + len <= dataLen ? new int[] {dataOff + off, len} : null;
+                return (long) off + len <= dataLen ? new int[] {dataOff + off, len} : null;
             }
             for (int[] t : trim) {
                 if (t[0] == off && t[1] == len) {
@@ -707,7 +725,7 @@ public final class NativeClient implements AutoCloseable {
                 }
             }
             Integer at = wireAt(off);
-            return at != null && at + len <= dataLen ? new int[] {dataOff + at, len} : null;
+            return at != null && at >= 0 && (long) at + len <= dataLen ? new int[] {dataOff + at, len} : null;
         }
 
         /** The offset in the data of a layout offset outside the fixed strings. */
@@ -740,9 +758,14 @@ public final class NativeClient implements AutoCloseable {
                         break;
                     }
                 }
-                int len = (int) Math.min(n, dataLen - p);
+                // A value that runs past the data (or a length past 2^63) ends the list there.
+                long rest = dataLen - p;
+                int len = (int) (n < 0 || n > rest ? rest : n);
                 out.add(new int[] {dataOff + p, len});
-                p += (int) n;
+                p += len;
+                if (len != n) {
+                    break;
+                }
             }
             return out;
         }
@@ -1187,6 +1210,11 @@ public final class NativeClient implements AutoCloseable {
         for (int i = 0; i < desc.strs.length; i++) {
             int o = desc.strs[i][0];
             int n = desc.strs[i][1];
+            // The descriptor's fixed strings are in offset order and do not overlap (spec section
+            // 6.3); one that starts before the previous one ends cannot be restored.
+            if (o < end || n < 0 || o > Integer.MAX_VALUE - n) {
+                throw new NativeProtocolException("fixed strings that overlap (protocol error P13)");
+            }
             p += o - end;
             long k = 0;
             int j = 0;
@@ -1205,7 +1233,7 @@ public final class NativeClient implements AutoCloseable {
                     throw new NativeProtocolException("a varint longer than 10 bytes (protocol error P13)");
                 }
             }
-            if (k > n) {
+            if (k < 0 || k > n) { // k < 0: a ten-byte varint past 2^63
                 throw new NativeProtocolException("a trimmed length above the field's (protocol error P13)");
             }
             if (p + k > len) {
@@ -1319,6 +1347,12 @@ public final class NativeClient implements AutoCloseable {
             List<String> stackType = new ArrayList<>();
             ArrayNode tops = F.arrayNode();
             for (Node n : nodes()) {
+                // A node's parent is the nearest earlier node with depth one less (spec
+                // native-protocol.md section 6): a deeper jump has no parent, a malformed body.
+                if (n.depth > paths.size()) {
+                    throw new NativeProtocolException("a node at depth " + n.depth + " without a parent at depth "
+                            + (n.depth - 1) + " (protocol error P01)");
+                }
                 String parent = n.depth == 0 ? (n.parent != null ? n.parent : base) : paths.get(n.depth - 1);
                 ObjectNode v = n.toJson(parent, true);
                 while (paths.size() > n.depth) {
@@ -2044,5 +2078,70 @@ public final class NativeClient implements AutoCloseable {
     public void close() {
         closed.compareAndSet(null, "closed by the client");
         cleanable.clean();
+    }
+
+    /**
+     * One fuzz input for the decoders of what a server sends (the Jazzer test {@code DecoderFuzzTest}
+     * drives it): a sequence of {@code [kind][length: u16 big-endian][body]}. An even kind is a DESCRIBE
+     * body (its layout is kept, as a connection keeps it); an odd kind is a ROWS body, decoded with the
+     * layouts described so far: every entry, every node's fields, key parts and JSON. A malformed body
+     * throws {@link NativeProtocolException}, which this swallows; any other exception is a decoder bug
+     * and propagates. Returns how many nodes decoded.
+     */
+    static int fuzzFrames(byte[] data) {
+        Map<Long, Desc> descs = new HashMap<>();
+        int at = 0;
+        int nodes = 0;
+        while (data.length - at >= 3) {
+            int kind = data[at] & 0xFF;
+            int n = Math.min(((data[at + 1] & 0xFF) << 8) | (data[at + 2] & 0xFF), data.length - at - 3);
+            byte[] body = Arrays.copyOfRange(data, at + 3, at + 3 + n);
+            at += 3 + n;
+            if (kind % 2 == 0) {
+                try {
+                    Map.Entry<Long, Desc> d = describe(body);
+                    if (descs.size() < 64) {
+                        descs.put(d.getKey(), d.getValue());
+                    }
+                } catch (NativeProtocolException e) {
+                    // a malformed DESCRIBE: refused, as the connection would close
+                }
+                continue;
+            }
+            Rows rows = new Rows();
+            rows.frames.add(body);
+            rows.frameDescs.add(new HashMap<>(descs));
+            try {
+                for (Entry e : rows.entries()) {
+                    if (e.node == null) {
+                        continue;
+                    }
+                    nodes++;
+                    Node node = e.node;
+                    node.toJson("", true);
+                    node.keyParts();
+                    node.segment();
+                    node.ordinal();
+                    for (Field f : node.desc.fields) {
+                        node.str(f);
+                        node.integer(f);
+                        node.decimal(f);
+                        node.timestamp(f);
+                        node.date(f);
+                        node.json(f);
+                    }
+                }
+            } catch (NativeProtocolException e) {
+                // a malformed ROWS body: refused
+            }
+            for (boolean listing : new boolean[] {false, true}) {
+                try {
+                    rows.toJson(listing);
+                } catch (NativeProtocolException e) {
+                    // refused
+                }
+            }
+        }
+        return nodes;
     }
 }
