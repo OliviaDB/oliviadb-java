@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -203,5 +204,44 @@ class DslTest {
         // Widening an enum is compatible, narrowing is not.
         assertTrue(ModelType.compatible(e1, e2) && !ModelType.compatible(e2, e1));
         assertTrue(!ModelType.compatible("string(80)", "string(120)") && !ModelType.compatible("int32", "int64"));
+    }
+
+    record Entry(Instant posted, int seq, BigDecimal amount) {}
+
+    record EntryColl(Path path) implements CollPath<Entry, Entry> {
+        @Override
+        public ModelType<Entry> type() {
+            // The key table in the order opposite to the declared one: a Map.ofEntries in
+            // generated code iterates in either order, depending on the JVM run.
+            Map<String, F> key = new LinkedHashMap<>();
+            key.put("seq", F.of("seq", Values.INT32, true));
+            key.put("posted", F.of("posted", Values.TIMESTAMP, true));
+            Map<String, F> decl = Map.of("amount", F.of("amount", Values.DECIMAL, true));
+            return new ModelType<>(
+                    "Customer/Account/Entry",
+                    "sha256:bb",
+                    List.of(new ModelType.Numbered(1, "amount", "decimal(18,2)")),
+                    key,
+                    false,
+                    decl,
+                    Map.of(),
+                    decl,
+                    List.of("amount"),
+                    m -> new Entry((Instant) m.get("posted"), (Integer) m.get("seq"), (BigDecimal) m.get("amount")));
+        }
+    }
+
+    @Test
+    void anInsertsLevelIsTheKeyPartsInTheirDeclaredOrder() {
+        // spec/path-keys.md, "Composite keys": the parts in the declared order,
+        // [posted: timestamp desc, seq: int32] here; the timestamp as docs/network-api.md writes it.
+        Path coll = Path.root("Customer").key("C1").child("Account").key("1001").child("Entry");
+        Instant posted = Instant.parse("2026-12-01T10:00:00Z");
+        Db.InsertOp op = Db.insertOp(new EntryColl(coll), new Entry(posted, 1, new BigDecimal("-12.50")), null);
+        assertEquals(coll.key(posted, 1).text(), op.path().text());
+        assertTrue(
+                op.path().text().endsWith("/2026-12-01T10:00:00.000000Z,1"),
+                op.path().text());
+        assertEquals("-12.50", op.body().path("fields").path("amount").textValue());
     }
 }

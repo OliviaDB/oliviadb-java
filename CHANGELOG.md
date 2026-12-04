@@ -9,6 +9,16 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-04
+
+### Fixed
+- `com.oliviadb.client.dsl`: an insert of a node whose key has several parts (`[posted:
+  timestamp desc, seq: int32]`) wrote the parts in the iteration order of the generated key
+  table, a `Map.ofEntries` whose order changes from one JVM run to the next, so about every
+  other run sent `seq` where the timestamp belongs and was refused with 422. The level is now
+  the parts in their declared order (`spec/path-keys.md`, "Composite keys"), taken from the
+  new node's record.
+
 ## [0.1.2] - 2026-12-04
 
 ### Added

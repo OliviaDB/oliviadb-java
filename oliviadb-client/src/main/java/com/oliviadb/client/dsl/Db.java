@@ -162,9 +162,19 @@ public class Db {
 
     static InsertOp insertOp(CollPath<?, ?> c, Object n, Position position) {
         ModelType<?> t = c.type();
+        // The level is the key parts in their declared order (spec/path-keys.md, "Composite
+        // keys"). The key table is a map whose iteration order is unspecified (generated code
+        // gives Map.ofEntries, whose order changes from one JVM run to the next), so the order
+        // is the new node's: generated code declares its key parts first, in the schema's order.
         List<Object> parts = new ArrayList<>();
-        for (String k : t.key().keySet()) {
-            parts.add(ModelType.component(n, k));
+        for (var rc : n.getClass().getRecordComponents()) {
+            if (t.key().containsKey(rc.getName())) {
+                parts.add(ModelType.component(n, rc.getName()));
+            }
+        }
+        if (parts.size() != t.key().size()) {
+            throw new IllegalArgumentException(n.getClass().getName() + " does not give every key part of " + t.tpath()
+                    + ": " + t.key().keySet());
         }
         String level = parts.isEmpty() ? null : Path.levelOf(parts.toArray());
         Map<String, Object> rest = new LinkedHashMap<>();

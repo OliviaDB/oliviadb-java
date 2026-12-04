@@ -11,7 +11,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-dli</artifactId>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <name>OliviaDB DL/I for Java</name>
   <description>DL/I calls from Java on OliviaDB: schedule programs on DBD/PSB definitions and make GU, GN, ISRT, REPL, DLET and the other calls; contains the native library liboliviadb_dli_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
