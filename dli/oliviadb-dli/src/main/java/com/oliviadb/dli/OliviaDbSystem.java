@@ -4,7 +4,15 @@ package com.oliviadb.dli;
 import com.oliviadb.dli.jni.Native;
 import java.nio.file.Path;
 
-/** The databases of one OliviaDB store directory, with their DBD/PSB definitions. */
+/**
+ * The databases of one OliviaDB store directory, with their DBD/PSB definitions.
+ *
+ * <p><b>Threads.</b> Thread-safe: open one system per store (or one per DL/I server) and share
+ * it; it serves programs scheduled on several threads at once, each call holding the system's
+ * lock for its duration ({@code oliviadb_dli.h}, "Online use"). Each {@link DliProgram} is used by
+ * one thread at a time. Close the system when the application stops, after its programs have
+ * ended.
+ */
 public final class OliviaDbSystem implements AutoCloseable {
     final long handle;
     volatile CallObserver observer;

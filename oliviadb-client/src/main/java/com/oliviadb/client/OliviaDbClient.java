@@ -33,6 +33,17 @@ import javax.net.ssl.SSLContext;
  *
  * Arguments and results are those of the MCP tools of the same name; failures throw
  * {@link OliviaDbException}, retried when the server marks them retryable.
+ *
+ * <h2>Threads and lifecycle</h2>
+ *
+ * <p><b>Thread-safe.</b> Build one client per process (per installation) and share it across
+ * threads, for instance as a singleton bean: it is immutable after {@link Builder#build()}, and its
+ * {@link java.net.http.HttpClient} keeps and reuses connections for all of them. Do not build one
+ * per request and do not pool clients. Calls block the calling thread (virtual threads are fine).
+ *
+ * <p><b>Lifecycle.</b> Nothing to open or close: connections are made when needed, so the next
+ * request after a server restart connects again; with several nodes a refused connection or a
+ * retryable 503 moves the client to the node the answer names as primary (failover).
  */
 public final class OliviaDbClient {
     private final java.util.List<URI> bases;

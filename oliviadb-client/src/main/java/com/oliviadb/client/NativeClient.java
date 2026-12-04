@@ -34,6 +34,8 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
@@ -59,6 +61,27 @@ import javax.net.ssl.SSLSocketFactory;
  * {@link Rows#toJson} gives a result as the HTTP API's JSON answer (for debugging and the
  * contract tests, which compare the two). Failures throw {@link OliviaDbException} (an error
  * frame: the HTTP status and problem document) or {@link NativeProtocolException}.
+ *
+ * <h2>Threads and lifecycle</h2>
+ *
+ * <p><b>Thread-safe.</b> One {@code NativeClient} is one connection that carries many requests
+ * at once: any number of threads call it at the same time, each request travels on a stream of
+ * its own and its answer comes back on that stream, so answers never cross. Create one per
+ * process (per server) and share it, for instance as a singleton bean; do not open one per
+ * request and do not pool it. One connection holds up to the server's {@code max_streams}
+ * requests in flight (default 1024; one more is answered 429). The server serves one
+ * connection's small reads one after another, so a process with many threads that issue small
+ * reads in a tight loop may open a few connections and spread its threads over them.
+ *
+ * <p><b>Lifecycle.</b> Close it when the application stops ({@link #close}, or
+ * try-with-resources); a client that becomes unreachable without being closed is closed when
+ * it is garbage-collected. A quiet connection sends PING every 60 seconds
+ * ({@link #keepalive(java.time.Duration)}) so that the server's {@code idle_timeout} (300 s by
+ * default) does not close it. A connection that ended (server restart, failover, network) is not
+ * reconnected: requests on it fail with {@link UncheckedIOException} and {@link #isClosed()}
+ * is true; connect again (to the new primary after a failover). A read can be sent again; for a
+ * write whose answer you did not get, read before you write again. Calls block the calling
+ * thread (virtual threads are fine). {@link Changes} is read by one thread at a time.
  */
 public final class NativeClient implements AutoCloseable {
     private static final int HEADER = 10;
@@ -1377,12 +1400,56 @@ public final class NativeClient implements AutoCloseable {
     private final Map<String, List<String[]>> layouts = new ConcurrentHashMap<>();
 
     private final AtomicInteger nextStream = new AtomicInteger(3);
-    private volatile String closedWhy;
+    /** Why the connection ended, once it has. */
+    private final AtomicReference<String> closed = new AtomicReference<>();
+    /** The keep-alive interval in milliseconds, 0 for none; {@link #wake} is notified on a change. */
+    private final AtomicLong keepaliveMs = new AtomicLong(KEEPALIVE.toMillis());
+
+    private final Object wake = new Object();
+    private final java.lang.ref.Cleaner.Cleanable cleanable;
+
+    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+
+    /**
+     * The default keep-alive interval: spec {@code native-protocol.md} section 3, "Clients send
+     * PING to keep a quiet connection open"; the server's {@code idle_timeout} is 300 s by default.
+     */
+    public static final java.time.Duration KEEPALIVE = java.time.Duration.ofSeconds(60);
+
+    private static final int PING = 0x21;
 
     private NativeClient(InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential)
             throws IOException {
         this.out = out;
         this.conn = conn;
+        try {
+            handshake(in, out, scheme, credential);
+        } catch (IOException | RuntimeException e) {
+            try {
+                conn.close();
+            } catch (Exception ignored) {
+                // the handshake's failure is the one reported
+            }
+            throw e;
+        }
+        // The threads hold the connection's parts, not this object: a client that becomes
+        // unreachable is closed by the cleaner.
+        Map<Integer, BlockingQueue<Received>> st = streams;
+        Map<String, List<String[]>> lay = layouts;
+        AtomicReference<String> cl = closed;
+        Object wk = wake;
+        Thread t = new Thread(() -> readLoop(in, st, lay, cl, conn, wk), "oliviadb-native-reader");
+        t.setDaemon(true);
+        t.start();
+        AtomicLong ka = keepaliveMs;
+        Thread p = new Thread(() -> keepaliveLoop(out, ka, cl, wk), "oliviadb-native-keepalive");
+        p.setDaemon(true);
+        p.start();
+        this.cleanable = CLEANER.register(this, () -> shut(conn, cl, wk, "the client was garbage-collected"));
+    }
+
+    private static void handshake(InputStream in, OutputStream out, String scheme, String credential)
+            throws IOException {
         // HELLO and AUTH together (spec section 3), then READY and AUTH_OK.
         java.io.ByteArrayOutputStream hello = new java.io.ByteArrayOutputStream();
         hello.write(new byte[] {0, 1, 0, 1});
@@ -1410,9 +1477,67 @@ public final class NativeClient implements AutoCloseable {
                 throw new NativeProtocolException(String.format("opcode 0x%02x in the handshake", o));
             }
         }
-        Thread t = new Thread(() -> readLoop(in), "oliviadb-native-reader");
-        t.setDaemon(true);
-        t.start();
+    }
+
+    /** Ends the connection: the reason (the first one stays), the socket closed, the threads woken. */
+    private static void shut(AutoCloseable conn, AtomicReference<String> closed, Object wake, String why) {
+        closed.compareAndSet(null, why);
+        try {
+            conn.close();
+        } catch (Exception e) {
+            // closing a closed connection
+        }
+        synchronized (wake) {
+            wake.notifyAll();
+        }
+    }
+
+    /** The keep-alive: a PING after each interval, until the connection ends. */
+    private static void keepaliveLoop(OutputStream out, AtomicLong ms, AtomicReference<String> closed, Object wake) {
+        byte[] ping = frame(PING, 0, new byte[] {0});
+        while (closed.get() == null) {
+            long every = ms.get();
+            long t0 = System.nanoTime();
+            synchronized (wake) {
+                try {
+                    wake.wait(every);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            if (closed.get() != null) {
+                return;
+            }
+            if (every == 0 || ms.get() != every || System.nanoTime() - t0 < every * 1_000_000L) {
+                continue; // woken by a new interval (or spuriously): wait again
+            }
+            try {
+                synchronized (out) {
+                    out.write(ping);
+                    out.flush();
+                }
+            } catch (IOException e) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * The keep-alive interval: a PING is sent every {@code every} ({@code null} or zero: never).
+     * The default, {@link #KEEPALIVE}, suits the server's default {@code idle_timeout} of 300 s;
+     * set a shorter one for a server whose {@code idle_timeout_ms} is below 60 s.
+     */
+    public NativeClient keepalive(java.time.Duration every) {
+        keepaliveMs.set(every == null ? 0 : Math.max(1, every.toMillis()));
+        synchronized (wake) {
+            wake.notifyAll();
+        }
+        return this;
+    }
+
+    /** Whether the connection has ended: no request on it can succeed any more. */
+    public boolean isClosed() {
+        return closed.get() != null;
     }
 
     private static String version() {
@@ -1568,7 +1693,13 @@ public final class NativeClient implements AutoCloseable {
     }
 
     /** The reader: frames to their streams, descriptors kept in arrival order. */
-    private void readLoop(InputStream in) {
+    private static void readLoop(
+            InputStream in,
+            Map<Integer, BlockingQueue<Received>> streams,
+            Map<String, List<String[]>> layouts,
+            AtomicReference<String> closed,
+            AutoCloseable conn,
+            Object wake) {
         Map<Long, Desc> descs = Collections.emptyMap();
         String why;
         try {
@@ -1607,17 +1738,19 @@ public final class NativeClient implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             why = String.valueOf(e.getMessage());
         }
-        closedWhy = why;
+        shut(conn, closed, wake, why);
+        String reason = closed.get();
         for (BlockingQueue<Received> q : streams.values()) {
-            q.add(new Received(-1, 0, null, null, why));
+            q.add(new Received(-1, 0, null, null, reason));
         }
     }
 
     private int send(int route, String path, Map<String, String> params, byte[] body, BlockingQueue<Received> q) {
         int s = nextStream.getAndAdd(2);
         streams.put(s, q);
-        if (closedWhy != null) {
-            q.add(new Received(-1, 0, null, null, closedWhy));
+        String why = closed.get();
+        if (why != null) {
+            q.add(new Received(-1, 0, null, null, why));
             return s;
         }
         java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
@@ -1761,7 +1894,10 @@ public final class NativeClient implements AutoCloseable {
         return new Changes(this, s, q);
     }
 
-    /** A change stream ({@code CHANGES}): its records as they come. */
+    /**
+     * A change stream ({@code CHANGES}): its records as they come. Read by one thread at a time; it
+     * shares the connection with other requests, and {@link #close} cancels it.
+     */
     public static final class Changes implements Iterator<Change>, AutoCloseable {
         private final NativeClient conn;
         private final int stream;
@@ -1900,12 +2036,13 @@ public final class NativeClient implements AutoCloseable {
         return new OliviaDbException(status == 0 ? st : status, p);
     }
 
+    /**
+     * Closes the connection: requests in flight and later ones fail with {@link
+     * UncheckedIOException} ("closed by the client").
+     */
     @Override
     public void close() {
-        try {
-            conn.close();
-        } catch (Exception e) {
-            // closing a closed connection
-        }
+        closed.compareAndSet(null, "closed by the client");
+        cleanable.clean();
     }
 }

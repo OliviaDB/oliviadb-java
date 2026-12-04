@@ -18,6 +18,13 @@ import java.util.function.UnaryOperator;
 /**
  * A typed database over HTTP ({@link OliviaDbClient}) or the native protocol ({@link NativeClient});
  * the generated {@code <Schema>Db} is one. Requests are built and end with {@code send()}.
+ *
+ * <p><b>Threads.</b> A {@code Db} is thread-safe: create one per process over a shared client and
+ * use it from every thread. The request builders it returns ({@code get}, {@code list}, ...) and
+ * the {@link Txn} that {@link #txn}'s function receives belong to the calling thread: a
+ * transaction is collected by one function call and sent as one request, so there is no
+ * transaction bound to a thread and no transaction object to share. Its lifecycle is its
+ * client's: close the {@link NativeClient} when the application stops.
  */
 public class Db {
     /** How often {@link #txn} runs its function again after a 412. */

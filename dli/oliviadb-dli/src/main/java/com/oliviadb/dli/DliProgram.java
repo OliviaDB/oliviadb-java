@@ -8,6 +8,11 @@ import java.util.List;
 /**
  * A scheduled program (a PSB) and its PCBs. Used by one thread at a time, as a region.
  * {@link #close()} ends it normally (commit); {@link #abort()} discards its work.
+ *
+ * <p><b>Threads.</b> Not thread-safe: schedule one program per thread or per unit of work (the
+ * Spring transaction manager does this per transaction) and never call one from two threads at
+ * once. Programs of one {@link OliviaDbSystem} on different threads run at the same time; a call
+ * that needs a lock another program holds is retried ({@link #lockWait}).
  */
 public final class DliProgram implements AutoCloseable {
     final OliviaDbSystem sys;

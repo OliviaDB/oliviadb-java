@@ -18,6 +18,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * scheduled at first use and bound to it; commit ends them normally (their updates are
  * committed, locks released), rollback ends them abnormally (updates discarded). One
  * transaction per thread; nested transactions are not supported (REQUIRES_NEW suspends).
+ *
+ * <p><b>Threads.</b> One manager (a singleton bean) serves every thread. Spring binds a
+ * transaction to the thread that began it ({@code TransactionSynchronizationManager}), so its
+ * programs are used by that thread only: do not hand repositories' results that load lazily, or
+ * the transaction's work, to another thread (an {@code @Async} method or a parallel stream runs
+ * outside the caller's transaction). Concurrent transactions on different threads run at the same
+ * time on the shared {@link OliviaDbSystem}.
  */
 public class OliviaDbTransactionManager extends AbstractPlatformTransactionManager {
     private final OliviaDbSystem sys;

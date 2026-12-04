@@ -8,7 +8,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
-/** The operations of one transaction, collected by {@link Db#txn}'s function. */
+/**
+ * The operations of one transaction, collected by {@link Db#txn}'s function on the calling thread
+ * and sent as one request when the function returns. Not thread-safe and not to be kept: use it
+ * only inside that function.
+ */
 public final class Txn {
     private final Db db;
     final List<ObjectNode> ops = new ArrayList<>();
