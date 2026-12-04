@@ -38,7 +38,7 @@
     <pluginManagement>
       <plugins>
         <plugin>
-          <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version>
+          <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
           <configuration>
             <systemPropertyVariables><oliviadb.jni.lib>${oliviadb.jni.lib}</oliviadb.jni.lib></systemPropertyVariables>
             <environmentVariables><OLIVIADB_IMS_REF>${env.OLIVIADB_IMS_REF}</OLIVIADB_IMS_REF></environmentVariables>
