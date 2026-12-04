@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.client.dsl;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * A path of the network API, built level by level; key parts are percent-encoded and joined by
+ * {@code ,}, a twin's ordinal follows {@code ~} ({@code spec/path-keys.md}).
+ */
+public final class Path {
+    private final String text;
+
+    private Path(String text) {
+        this.text = text;
+    }
+
+    /** Percent-encoding of a path level or a query value. */
+    public static String enc(String s) {
+        StringBuilder o = new StringBuilder();
+        for (byte b : s.getBytes(StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || "-._:".indexOf(c) >= 0) {
+                o.append((char) c);
+            } else {
+                o.append('%').append(String.format("%02X", c));
+            }
+        }
+        return o.toString();
+    }
+
+    /** A level from key parts: each a value of its type, encoded, joined by {@code ,}. */
+    public static String levelOf(Object... parts) {
+        List<String> p = new ArrayList<>();
+        for (Object x : parts) {
+            p.add(enc(Values.keyText(x)));
+        }
+        return String.join(",", p);
+    }
+
+    public static Path root(String aggregate) {
+        return new Path(enc(aggregate));
+    }
+
+    /** A node's level: its key parts. */
+    public Path key(Object... parts) {
+        return level(levelOf(parts));
+    }
+
+    /** A twin by its ordinal, on the level just given (or alone for a type without a key). */
+    public Path ordinal(String ord) {
+        return new Path(text + "~" + enc(ord));
+    }
+
+    /** A child type's level. */
+    public Path child(String type) {
+        return new Path(text + "/" + enc(type));
+    }
+
+    /** A level given as its encoded text. */
+    public Path level(String encoded) {
+        return new Path(text + "/" + encoded);
+    }
+
+    public String text() {
+        return text;
+    }
+
+    @Override
+    public String toString() {
+        return text;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof Path p && p.text.equals(text);
+    }
+
+    @Override
+    public int hashCode() {
+        return text.hashCode();
+    }
+}

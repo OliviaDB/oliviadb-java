@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.1.1` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.1.2` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.1.1
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.1.2
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -80,6 +80,24 @@ try (NativeClient db = NativeClient.connectTls("localhost", 7655, tls, "token", 
         System.out.println(n.desc().typeName() + " " + n.str(n.desc().field("label")));
     }
 }
+```
+
+## Typed models and queries
+
+`com.oliviadb.client.dsl` is the runtime of the source set `oliviadb codegen --lang java`
+generates from a schema (the specification's `sdk-dsl.md`): the schema's types as records, paths
+built from keys, and requests that take them and end with `send()`, over HTTP or the native
+protocol. An operation the profile does not grant does not compile.
+
+```java
+// oliviadb codegen bank.olv --lang java --out src/main/java --package com.example.bank
+var db = new BankDb(OliviaDbClient.builder(uri).apiKey(key).build());   // or a NativeClient
+Customer c = db.get(Customer.key("42")).tree().send();
+db.txn(t -> {
+    t.update(Customer.key("42").account("1001"), a -> a.addBalance(new BigDecimal("-10.00")));
+    t.update(Customer.key("42").account("1002"), a -> a.addBalance(new BigDecimal("10.00")));
+});
+Optional<Customer> owner = db.lookup(Index.cardByPan("5500000000000004")).send();
 ```
 
 ## What is here

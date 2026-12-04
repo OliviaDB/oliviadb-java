@@ -234,13 +234,23 @@ public final class NativeClient implements AutoCloseable {
         public final int scale;
         /** ENUM: members, (name, stored value). */
         public final List<String[]> members;
+        /**
+         * The type as the descriptor wrote it ({@code string(80)}, {@code decimal(18,2)}, the
+         * canonical JSON of an enum or a reference); empty for a type not read from one.
+         */
+        public final String text;
 
         Type(Kind kind, int length, boolean signed, int scale, List<String[]> members) {
+            this(kind, length, signed, scale, members, "");
+        }
+
+        private Type(Kind kind, int length, boolean signed, int scale, List<String[]> members, String text) {
             this.kind = kind;
             this.length = length;
             this.signed = signed;
             this.scale = scale;
             this.members = members;
+            this.text = text;
         }
 
         static Type of(Kind k) {
@@ -249,6 +259,11 @@ public final class NativeClient implements AutoCloseable {
     }
 
     static Type parseType(String t) {
+        Type x = parseKind(t);
+        return new Type(x.kind, x.length, x.signed, x.scale, x.members, t);
+    }
+
+    private static Type parseKind(String t) {
         try {
             if (t.startsWith("string(")) {
                 return Type.of(Kind.STRING);
@@ -416,6 +431,15 @@ public final class NativeClient implements AutoCloseable {
             }
             return null;
         }
+    }
+
+    /**
+     * The fields of a writer layout a descriptor of this connection described: {number, name, type
+     * text} each, the fixed, variant-case and tail fields (spec native-protocol.md 5); null when
+     * none did.
+     */
+    public List<String[]> layoutFields(String layout) {
+        return layouts.get(layout);
     }
 
     static Field readField(Rd r) {
@@ -1345,6 +1369,13 @@ public final class NativeClient implements AutoCloseable {
     private final OutputStream out;
     private final AutoCloseable conn;
     private final Map<Integer, BlockingQueue<Received>> streams = new ConcurrentHashMap<>();
+    /**
+     * The fields of every writer layout a descriptor of this connection described, by layout id:
+     * {number, name, type text} each (typed code reads a node of an older layout by them; never
+     * dropped, a few hundred bytes per layout).
+     */
+    private final Map<String, List<String[]>> layouts = new ConcurrentHashMap<>();
+
     private final AtomicInteger nextStream = new AtomicInteger(3);
     private volatile String closedWhy;
 
@@ -1386,7 +1417,7 @@ public final class NativeClient implements AutoCloseable {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.1.1" : v;
+        return v == null ? "0.1.2" : v;
     }
 
     /**
@@ -1554,6 +1585,11 @@ public final class NativeClient implements AutoCloseable {
                 System.arraycopy(f[1], 4, body, 0, body.length);
                 if (o == DESCRIBE) {
                     Map.Entry<Long, Desc> d = describe(body);
+                    layouts.computeIfAbsent(
+                            d.getValue().layout,
+                            k -> d.getValue().fields.stream()
+                                    .map(x -> new String[] {Long.toString(x.number), x.name, x.type.text})
+                                    .toList());
                     Map<Long, Desc> m = new HashMap<>(descs);
                     m.put(d.getKey(), d.getValue());
                     descs = Collections.unmodifiableMap(m);

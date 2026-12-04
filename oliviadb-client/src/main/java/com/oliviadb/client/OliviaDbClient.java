@@ -237,6 +237,16 @@ public final class OliviaDbClient {
         return o;
     }
 
+    /**
+     * Any route of the network API: {@code path} from {@code /v1}, with its query, already encoded;
+     * {@code body} a JSON value or null. The answer's JSON; a failure throws {@link
+     * OliviaDbException} after the client's retries and failover. The typed models and queries
+     * ({@code com.oliviadb.client.dsl}) send their requests through it.
+     */
+    public JsonNode request(String method, String path, Object body) {
+        return send(method, path, body);
+    }
+
     /** Call a route with arguments given as a map (any tool argument the server takes). */
     public JsonNode post(String path, Map<String, ?> arguments) {
         return send("POST", path, arguments);

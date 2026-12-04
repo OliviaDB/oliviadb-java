@@ -9,6 +9,24 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-04
+
+### Added
+- `com.oliviadb.client.dsl` reads a node written with an older layout of its type by field
+  number (`ModelType.adapt`, the table's `numbered`): the writer layout's fields from the native
+  descriptor (`NativeClient.layoutFields`) or `GET /v1/layouts/{id}`;
+  `SchemaMismatchException` only for a field whose type conflicts, naming it and both types.
+- `com.oliviadb.client.dsl` in `oliviadb-client`: the runtime of typed models and queries
+  (`oliviadb codegen --lang java`, the specification's `sdk-dsl.md`): `Db` over `OliviaDbClient`
+  or `NativeClient`, `get` (with `tree()` where granted), `list`, `lookup`, `search`, `insert`,
+  `update`, `delete`, `txn` with `updateChecked` and retries on 412, `getUntyped` and
+  `listUntyped`; `Ref`, `Path`, `Twin`, the grant interfaces; `SchemaMismatchException` for a
+  node written with a layout the generated code does not know.
+- `com.oliviadb.client.dsl` watch: `db.watch(paths).from(..).limit(..).send()` (a batch over
+  HTTP) and `.stream()` (the native protocol's stream), each change's sides decoded into the
+  models of the watched type and the types under it; `Written.path`.
+- `OliviaDbClient.request`: any route of the network API, with the client's retries and failover.
+
 ## [0.1.1] - 2026-12-04
 
 ### Added
