@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+<project child.project.url.inherit.append.path="false" xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
@@ -8,7 +8,15 @@
   <version>0.1.3</version>
   <packaging>pom</packaging>
   <name>OliviaDB Java (enterprise): DL/I API, mapping, Spring Boot starter</name>
-  <licenses><license><name>Apache-2.0</name></license></licenses>
+  <description>OliviaDB for Java: the DL/I mapping, the Spring Boot starter (DL/I and the typed client), Spring Data and the code generator</description>
+  <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
+  <url>https://github.com/OliviaDB/oliviadb-java</url>
+  <developers><developer><name>The OliviaDB Authors</name><email>releases@olivia-db.com</email><organization>OliviaDB</organization><organizationUrl>https://olivia-db.com</organizationUrl></developer></developers>
+  <scm child.scm.connection.inherit.append.path="false" child.scm.developerConnection.inherit.append.path="false" child.scm.url.inherit.append.path="false">
+    <connection>scm:git:https://github.com/OliviaDB/oliviadb-java.git</connection>
+    <developerConnection>scm:git:https://github.com/OliviaDB/oliviadb-java.git</developerConnection>
+    <url>https://github.com/OliviaDB/oliviadb-java</url>
+  </scm>
   <modules>
     <module>oliviadb-dli</module>
     <module>oliviadb-dli-mapping</module>
@@ -47,4 +55,62 @@
       </plugins>
     </pluginManagement>
   </build>
+  <profiles>
+    <!-- Maven Central (the release job's central job, RELEASING.md). -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <!-- The published POMs stand alone: the parent's settings resolved into each, the parent
+               itself not published (Central needs every POM a published one names). -->
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>flatten-maven-plugin</artifactId>
+            <version>1.7.3</version>
+            <configuration>
+              <flattenMode>ossrh</flattenMode>
+              <updatePomFile>true</updatePomFile>
+            </configuration>
+            <executions>
+              <execution><id>flatten</id><phase>process-resources</phase><goals><goal>flatten</goal></goals></execution>
+              <execution><id>flatten-clean</id><phase>clean</phase><goals><goal>clean</goal></goals></execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions><execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.12.0</version>
+            <configuration><doclint>none</doclint></configuration>
+            <executions><execution><id>javadoc</id><goals><goal>jar</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <configuration>
+              <gpgArguments><arg>--pinentry-mode</arg><arg>loopback</arg></gpgArguments>
+            </configuration>
+            <executions><execution><id>sign</id><phase>verify</phase><goals><goal>sign</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>validated</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

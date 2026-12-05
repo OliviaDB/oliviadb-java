@@ -23,7 +23,8 @@ import java.util.function.UnaryOperator;
  * use it from every thread. The request builders it returns ({@code get}, {@code list}, ...) and
  * the {@link Txn} that {@link #txn}'s function receives belong to the calling thread: a
  * transaction is collected by one function call and sent as one request, so there is no
- * transaction bound to a thread and no transaction object to share. Its lifecycle is its
+ * transaction bound to a thread and no transaction object to share ({@link #begin} and {@link
+ * #commit} let a framework bind one). Its lifecycle is its
  * client's: close the {@link NativeClient} when the application stops.
  */
 public class Db {
@@ -126,6 +127,38 @@ public class Db {
      * {@code unchangedSince} or {@code updateChecked} failed) runs {@code f} again, at most {@link
      * #TXN_RETRIES} times.
      */
+    /**
+     * A transaction whose operations the caller collects over several calls (a framework's
+     * transaction bound to a thread, such as Spring's) and sends with {@link #commit}: the same
+     * operations and request as {@link #txn}, without running anything again after a 412.
+     * Not thread-safe: use it from one thread, and commit it or drop it.
+     */
+    public Txn begin() {
+        return new Txn(this);
+    }
+
+    /**
+     * Send the operations of a transaction from {@link #begin} as one request ({@code POST
+     * /v1/txn}); nothing when it has none. A failed precondition is the {@link OliviaDbException}
+     * with status 412: the transaction did nothing, and the caller decides whether to run its work
+     * again.
+     */
+    public Written commit(Txn t) {
+        if (t.ops.isEmpty()) {
+            return null;
+        }
+        ObjectNode body = Conn.object();
+        ArrayNode ops = body.putArray("ops");
+        t.ops.forEach(ops::add);
+        return written(conn.txn(body));
+    }
+
+    /** Tell {@code o} of every request this {@code Db} makes from now on (null: none). */
+    public Db observe(RequestObserver o) {
+        conn.observer = o;
+        return this;
+    }
+
     public Written txn(Consumer<Txn> f) {
         OliviaDbException last = null;
         for (int i = 0; i <= TXN_RETRIES; i++) {

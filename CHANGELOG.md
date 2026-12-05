@@ -10,6 +10,13 @@ server releases and native library ABI versions).
 ## [Unreleased]
 
 ### Fixed
+- Spring Data: the writer's layout is recorded through a DL/I server too. `RegistryLayoutHook`
+  registered layouts on the system (`registerLayout`), which a DL/I server refuses, so writes
+  in client mode failed; it now gives the class's layout as the call site's layout
+  (`callLayout`), with the class's mapping as its source text. `numberOf` takes the program.
+- Spring Boot test support: `@OliviaDbTest`'s temporary DL/I store was given to every Spring test
+  context of a module that has the test support on its class path, not only to `@OliviaDbTest`
+  ones.
 - Spring AI adapter: `findConversationIds` and `VectorStore.delete(filter)` page their
   listings (1000 a page) instead of asking for 100 000 at once, which servers with the page
   limits of spec `server-limits.md` 9 refuse (422); they follow the server's cursors (below).
@@ -26,6 +33,31 @@ server releases and native library ABI versions).
   Jazzer, regression input `regression-depth-beyond-int`).
 
 ### Added
+- DL/I API: `DliProgram.callLayout(pcb, json, variant)`, a call site's layout with its source
+  text (native library ABI 16, `oliviadb_call_layout`), in process and through a DL/I server.
+- Spring Boot starter: the typed client. With `oliviadb.client.url` (HTTP) or
+  `oliviadb.client.native-address` (native protocol over TLS), and `api-key` or `token`,
+  `ca-file`, `server-name`, `db-class` (the generated `Db`): the clients, the `Db`, an
+  `AggregateTemplate`, an `AggregateTransactionManager` (bean `aggregateTransactionManager`:
+  `@Transactional` collects the writes and sends them as one transaction at commit; a failed
+  precondition is a `ConcurrencyFailureException`; a write inside another manager's
+  transaction or a read-only one is refused), `@AsOf` on a `long` parameter (reads at that
+  version), `AggregateRepository` (a base for one aggregate's repository), a health indicator
+  (`GET /readyz`, the native connection) and the timer `oliviadb.client.requests`. The starter
+  brings `spring-boot-transaction`, so `@Transactional` works without further setup.
+- Spring Boot starter: the health indicators follow Spring Boot's switches
+  (`management.health.oliviadb.enabled`, `management.health.oliviadb-client.enabled`,
+  `management.health.defaults.enabled`); the meters bind to the registry Spring Boot's own
+  metrics configuration makes (the configurations run after it; before, they bound only to an
+  application's own `MeterRegistry` bean); with DL/I in process and the typed client in one
+  application the DL/I `transactionManager` is the default (primary) and the typed client's is
+  `@Transactional("aggregateTransactionManager")` (before, the context failed to start with two
+  managers) (`SwitchesTest`).
+- Client: `Db.begin()` and `Db.commit(Txn)` (a transaction collected over several calls),
+  `Db.observe(RequestObserver)` (each request's operation, outcome and duration).
+- Maven Central: the mapping, the code generator plugin, the Spring Boot starter and its test
+  support, Spring Data and the Spring AI and LangChain4j adapters are published by the release
+  job too (flattened POMs for the modules under `dli/`).
 - DL/I API: `OliviaDbSystem.registerOlvhash1(module)`, OliviaDB's own randomizing module for
   HDAM and PHDAM databases whose `RMNAME=` module is not registered (the native library refuses
   them otherwise, from C ABI 15); Spring Boot starter: `oliviadb.randomizers.[*]=OLVHASH1` (or a

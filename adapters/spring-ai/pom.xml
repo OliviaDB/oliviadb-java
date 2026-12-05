@@ -9,6 +9,13 @@
   <name>OliviaDB for Spring AI</name>
   <description>Spring AI ChatMemoryRepository and VectorStore backed by OliviaDB (built against Spring AI 2.1.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
+  <url>https://github.com/OliviaDB/oliviadb-java</url>
+  <developers><developer><name>The OliviaDB Authors</name><email>releases@olivia-db.com</email><organization>OliviaDB</organization><organizationUrl>https://olivia-db.com</organizationUrl></developer></developers>
+  <scm>
+    <connection>scm:git:https://github.com/OliviaDB/oliviadb-java.git</connection>
+    <developerConnection>scm:git:https://github.com/OliviaDB/oliviadb-java.git</developerConnection>
+    <url>https://github.com/OliviaDB/oliviadb-java</url>
+  </scm>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -36,4 +43,47 @@
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
     </plugins>
   </build>
+  <profiles>
+    <!-- Maven Central (the release job's central job, RELEASING.md). -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions><execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.12.0</version>
+            <configuration><doclint>none</doclint></configuration>
+            <executions><execution><id>javadoc</id><goals><goal>jar</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <configuration>
+              <gpgArguments><arg>--pinentry-mode</arg><arg>loopback</arg></gpgArguments>
+            </configuration>
+            <executions><execution><id>sign</id><phase>verify</phase><goals><goal>sign</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>validated</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

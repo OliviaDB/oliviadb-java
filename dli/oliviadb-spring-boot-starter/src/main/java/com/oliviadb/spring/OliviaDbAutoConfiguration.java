@@ -16,8 +16,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.health.autoconfigure.contributor.ConditionalOnEnabledHealthIndicator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -25,9 +27,14 @@ import org.springframework.transaction.PlatformTransactionManager;
 /**
  * Beans for {@code oliviadb.data-dir}: the {@link OliviaDbSystem} with the DBD/PSB library and HALDB
  * settings, a {@link DliTemplate}, an {@link OliviaDbTransactionManager}, a health indicator
- * (with spring-boot-health) and call metrics (with Micrometer and a registry).
+ * (with spring-boot-health) and call metrics (with Micrometer and a registry, Spring Boot's own
+ * included: this configuration runs after Boot's metrics configuration).
  */
-@AutoConfiguration
+@AutoConfiguration(
+        afterName = {
+            "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+            "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
+        })
 @ConditionalOnProperty(prefix = "oliviadb", name = "data-dir")
 @EnableConfigurationProperties(OliviaDbProperties.class)
 public class OliviaDbAutoConfiguration {
@@ -81,7 +88,12 @@ public class OliviaDbAutoConfiguration {
         return new DliTemplate(sys, runtime(p), p);
     }
 
+    /**
+     * Primary: with the typed client's {@code aggregateTransactionManager} in the same context,
+     * an unqualified {@code @Transactional} and injection by type get this one.
+     */
     @Bean
+    @Primary
     @ConditionalOnMissingBean(PlatformTransactionManager.class)
     public OliviaDbTransactionManager transactionManager(OliviaDbSystem sys) {
         return new OliviaDbTransactionManager(sys);
@@ -92,11 +104,17 @@ public class OliviaDbAutoConfiguration {
         return new DliExceptionTranslator();
     }
 
+    /**
+     * Off with {@code management.health.oliviadb.enabled=false} or {@code
+     * management.health.defaults.enabled=false} (Spring Boot reference, Actuator, Endpoints,
+     * "Disabling Auto-configured Health Indicators").
+     */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = "org.springframework.boot.health.contributor.HealthIndicator")
     static class Health {
         @Bean
         @ConditionalOnMissingBean(name = "oliviaDbHealthIndicator")
+        @ConditionalOnEnabledHealthIndicator("oliviadb")
         OliviaDbHealthIndicator oliviaDbHealthIndicator(OliviaDbProperties p) {
             return new OliviaDbHealthIndicator(p.getDataDir());
         }

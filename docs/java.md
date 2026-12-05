@@ -70,12 +70,22 @@ auto-configuration over the starter's `DliTemplate` and `OliviaDbTransactionMana
   `char(ccsid)`/`zoned`/`packed`/`binary-be`/`binary-le`/`bytes`, scale, sign) and variants
   (discriminator, values, fields). Its identity is the SHA-256 of the canonical JSON (`id()`
   is `sha256:<hash>`); the canonical form leaves out the `source` (`registrationJson()` adds
-  `{"kind":"java","name":<class>}`), so Java names do not change it. `WriterLayoutHook`
-  is called with the layout and the variant the object is before every ISRT and REPL;
-  `RegistryLayoutHook` (always installed; `oliviadb.data.record-layouts`) registers the class's
-  layout in the store's registry at its first write and has the call record its local
-  number and variant with the stored version (`spec/schema.md` 4.3). `OliviaDbSystem.exportJson`
-  shows the segments decoded by those layouts.
+  `{"kind":"java","name":<class>,"text":<the mapping>}`, the text being the class's
+  `@Segment` and one `@Field` line per field, with its `@When`), so Java names do not change
+  it. `WriterLayoutHook` is called with the layout and the variant the object is before every
+  ISRT and REPL; `RegistryLayoutHook` (always installed; `oliviadb.data.record-layouts`) gives
+  the class's layout as the call's layout (`DliProgram.callLayout`, below): the store's
+  registry keeps it with its text, and the call records its local number and variant with
+  the stored version (`spec/schema.md` 4.3), in process and through a DL/I server alike.
+  `OliviaDbSystem.exportJson` shows the segments decoded by those layouts.
+* **A call site's layout.** `DliProgram.callLayout(pcb, json, variant)` (C ABI 16,
+  `oliviadb_call_layout`) gives the layout of the next call's I/O area through database PCB
+  `pcb` (1-based), as JSON of `spec/schema.md` 4.1 with its `source` (`kind`, `name`, `text`:
+  the copybook a host compiled the I/O area from), and the REDEFINES variant the writes record
+  (1-based, -1 for none). It returns the layout's local number (the same layout, the same
+  number) and works the same in process and in client mode; a PCB or segment the program
+  does not have is refused with `IllegalStateException`. `OliviaDbSystem.registerLayout` stays
+  for a store opened in process; a DL/I server refuses it.
 * **The program is generated.** The mapping, not a PSB of the library, decides what the
   repositories see: per aggregate a PCB for navigation and one for updates by key, per
   `@Indexed` property used by a query a PCB with `PROCSEQ=`, per projection a PCB with

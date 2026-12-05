@@ -46,7 +46,11 @@ public interface SegmentLayout {
      */
     String canonicalJson();
 
-    /** The canonical form with {@code source} ({@code kind}, {@code name}) added: what a registry stores. */
+    /**
+     * The canonical form with {@code source} ({@code kind}, {@code name}, {@code text}) added:
+     * what a call site gives the registry (spec {@code schema.md} 4.2; the text is kept as
+     * metadata and is not part of the layout's identity).
+     */
     String registrationJson();
 
     /** SHA-256 of the canonical JSON (UTF-8), lower-case hexadecimal. */

@@ -30,6 +30,8 @@ if [ -z "${OLIVIADB_JNI_LIB:-}" ] || [ -z "${OLIVIADB_SQL_SERVER:-}" ]; then
   OLIVIADB_SQL_SERVER=$T/release/oliviadb-sql-server
 fi
 export OLIVIADB_JNI_LIB OLIVIADB_SQL_SERVER
+# The typed client tests of the Spring Boot starter need the test server: required, not skipped.
+export OLIVIADB_REQUIRE_SERVER=1
 # The jar of dli/oliviadb-dli carries the library for this platform (BundledLibraryTest loads
 # it from there in a JVM without OLIVIADB_JNI_LIB); the release job puts every platform's there.
 case "$(uname -s)" in Darwin) os=macos ;; *) os=linux ;; esac

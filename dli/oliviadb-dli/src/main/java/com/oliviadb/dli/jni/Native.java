@@ -85,5 +85,7 @@ final class Native {
 
     static native int setWriteLayout(long prog, String segment, int layout, int variant);
 
+    static native long callLayout(long prog, int pcb, String json, int variant);
+
     static native long exportJson(long sys, String dbd, long version, String path);
 }

@@ -19,6 +19,9 @@ final class Conn {
     private final Map<String, java.util.Optional<List<ModelType.Numbered>>> layouts =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** Told of every request ({@link Db#observe}); null for none. */
+    volatile RequestObserver observer;
+
     Conn(OliviaDbClient http) {
         this.http = http;
         this.nat = null;
@@ -47,6 +50,10 @@ final class Conn {
 
     /** A node, tree or listing as the network API's JSON (rows given in that form). */
     JsonNode read(Path path, Map<String, String> params, boolean listing) {
+        return timed("read", () -> read0(path, params, listing));
+    }
+
+    private JsonNode read0(Path path, Map<String, String> params, boolean listing) {
         if (http != null) {
             return http.request("GET", "/v1/aggregates/" + path.text() + query(params), null);
         }
@@ -54,6 +61,10 @@ final class Conn {
     }
 
     JsonNode write(String method, Path path, JsonNode body) {
+        return timed("write", () -> write0(method, path, body));
+    }
+
+    private JsonNode write0(String method, Path path, JsonNode body) {
         if (http != null) {
             return http.request(method, "/v1/aggregates/" + path.text(), body);
         }
@@ -61,6 +72,10 @@ final class Conn {
     }
 
     JsonNode txn(JsonNode body) {
+        return timed("txn", () -> txn0(body));
+    }
+
+    private JsonNode txn0(JsonNode body) {
         if (http != null) {
             return http.request("POST", "/v1/txn", body);
         }
@@ -104,6 +119,10 @@ final class Conn {
 
     /** One batch of {@code GET /v1/changes}; HTTP only. */
     JsonNode changes(List<String> paths, String from, Integer limit) {
+        return timed("changes", () -> changes0(paths, from, limit));
+    }
+
+    private JsonNode changes0(List<String> paths, String from, Integer limit) {
         if (http == null) {
             throw new UnsupportedOperationException(
                     "a batch of the change stream is an HTTP request; over the native protocol use stream()");
@@ -130,6 +149,10 @@ final class Conn {
     record Hit(String path, String record, JsonNode root) {}
 
     List<Hit> lookup(String index, String key) {
+        return timed("lookup", () -> lookup0(index, key));
+    }
+
+    private List<Hit> lookup0(String index, String key) {
         List<Hit> out = new ArrayList<>();
         if (http != null) {
             JsonNode v = http.request("GET", "/v1/lookup/" + Path.enc(index) + query(Map.of("key", key)), null);
@@ -154,6 +177,10 @@ final class Conn {
 
     /** A search's hits in the node form, with their scores. */
     List<Map.Entry<JsonNode, Double>> search(String aggregate, JsonNode body) {
+        return timed("search", () -> search0(aggregate, body));
+    }
+
+    private List<Map.Entry<JsonNode, Double>> search0(String aggregate, JsonNode body) {
         List<Map.Entry<JsonNode, Double>> out = new ArrayList<>();
         if (http != null) {
             JsonNode v = http.request("POST", "/v1/search/" + Path.enc(aggregate), body);
@@ -166,6 +193,25 @@ final class Conn {
             out.add(Map.entry(n.toJson(n.parent == null ? "" : n.parent, true), n.score == null ? 0.0 : n.score));
         }
         return out;
+    }
+
+    private <T> T timed(String operation, java.util.function.Supplier<T> f) {
+        RequestObserver o = observer;
+        if (o == null) {
+            return f.get();
+        }
+        long t0 = System.nanoTime();
+        String outcome = "error";
+        try {
+            T v = f.get();
+            outcome = "ok";
+            return v;
+        } catch (OliviaDbException e) {
+            outcome = e.status() > 0 ? Integer.toString(e.status()) : "error";
+            throw e;
+        } finally {
+            o.request(operation, outcome, System.nanoTime() - t0);
+        }
     }
 
     static ObjectNode object() {

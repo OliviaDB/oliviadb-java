@@ -7,6 +7,7 @@
   <artifactId>oliviadb-codegen-maven-plugin</artifactId>
   <packaging>maven-plugin</packaging>
   <name>OliviaDB code generator Maven plugin: segment records from a semantic catalog</name>
+  <description>Maven plugin that generates Java segment records from an OliviaDB semantic catalog</description>
   <dependencyManagement>
     <dependencies>
       <!-- maven-core 3.9.16 brings Guava 33.6.0, which GHSA-xxph-c9ww-hj94 affects (provided by

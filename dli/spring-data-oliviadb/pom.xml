@@ -6,6 +6,7 @@
   <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.1.3</version></parent>
   <artifactId>spring-data-oliviadb</artifactId>
   <name>Spring Data OliviaDB: aggregates, derived queries, paging, projections over DL/I</name>
+  <description>Spring Data for data described by a DBD/PSB: aggregates of segments, derived queries, paging, projections and transactions</description>
   <dependencyManagement>
     <dependencies>
       <!-- Before the Spring Boot BOM, so that Jackson 2 is the version of dli/pom.xml here too. -->

@@ -97,3 +97,10 @@ jobs:
         run: |
           mvn -B -f oliviadb-client/pom.xml -P release -DskipTests deploy
           mvn -B -f dli/oliviadb-dli/pom.xml -P release -DskipTests deploy
+          # The modules that depend on the two above (installed by their deploy): the mapping, the
+          # code generator plugin, the Spring Boot starter and its test support, Spring Data;
+          # their POMs are flattened (no parent). Then the framework adapters.
+          mvn -B -f dli/pom.xml -P release -DskipTests deploy \
+            -pl oliviadb-dli-mapping,oliviadb-codegen-maven-plugin,oliviadb-spring-boot-starter,oliviadb-spring-boot-starter-test,spring-data-oliviadb
+          mvn -B -f adapters/spring-ai/pom.xml -P release -DskipTests deploy
+          mvn -B -f adapters/langchain4j/pom.xml -P release -DskipTests deploy

@@ -5,7 +5,8 @@
   <modelVersion>4.0.0</modelVersion>
   <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.1.3</version></parent>
   <artifactId>oliviadb-spring-boot-starter</artifactId>
-  <name>OliviaDB Spring Boot starter: DL/I template, repositories, transactions, health, metrics</name>
+  <name>OliviaDB Spring Boot starter</name>
+  <description>Spring Boot auto-configuration for OliviaDB: the typed client (HTTP or native protocol) with @Transactional, @AsOf, aggregate repositories, health and metrics; and the DL/I system with its template, repositories and transactions</description>
   <dependencyManagement>
     <dependencies>
       <!-- Before the Spring Boot BOM, so that Jackson 2 is the version of dli/pom.xml here too. -->
@@ -15,8 +16,12 @@
   </dependencyManagement>
   <dependencies>
     <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-dli-mapping</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-autoconfigure</artifactId></dependency>
     <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>
+    <!-- @Transactional in the application: Spring Boot 4 keeps its transaction auto-configuration
+         (@EnableTransactionManagement, TransactionTemplate) in this module. -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-transaction</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-health</artifactId><optional>true</optional></dependency>
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><optional>true</optional></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>

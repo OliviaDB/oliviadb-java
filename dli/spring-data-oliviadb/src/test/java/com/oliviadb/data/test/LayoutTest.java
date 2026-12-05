@@ -84,8 +84,8 @@ class LayoutTest {
         assertEquals("sha256:" + sha, c.id());
         assertTrue(
                 c.registrationJson()
-                        .contains(
-                                ",\"source\":{\"kind\":\"java\",\"name\":\"com.oliviadb.data.test.BankApp$Customer\"},"),
+                        .contains(",\"source\":{\"kind\":\"java\",\"name\":\"com.oliviadb.data.test.BankApp$Customer\","
+                                + "\"text\":\"@Segment(name = \\\"CUST\\\""),
                 c.registrationJson());
         // A dependent takes its root's database.
         assertEquals(

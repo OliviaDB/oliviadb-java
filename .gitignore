@@ -6,3 +6,4 @@ dli/oliviadb-dli/natives/
 
 # Python bytecode of the tools check.sh runs (tools/free_port.py)
 __pycache__/
+.flattened-pom.xml

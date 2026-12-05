@@ -6,6 +6,7 @@
   <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.1.3</version></parent>
   <artifactId>oliviadb-spring-boot-starter-test</artifactId>
   <name>OliviaDB Spring Boot test support: @OliviaDbTest</name>
+  <description>Test support for the OliviaDB Spring Boot starter: @OliviaDbTest gives a test context a DL/I store in a temporary directory</description>
   <dependencyManagement>
     <dependencies>
       <!-- Before the Spring Boot BOM, so that Jackson 2 is the version of dli/pom.xml here too. -->
@@ -20,5 +21,6 @@
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-health</artifactId><scope>test</scope></dependency>
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-micrometer-metrics</artifactId><scope>test</scope></dependency>
   </dependencies>
 </project>

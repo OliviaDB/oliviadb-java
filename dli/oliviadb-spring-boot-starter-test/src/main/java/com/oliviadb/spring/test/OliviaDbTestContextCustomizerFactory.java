@@ -21,6 +21,12 @@ import org.springframework.test.context.MergedContextConfiguration;
 public class OliviaDbTestContextCustomizerFactory implements ContextCustomizerFactory {
     @Override
     public ContextCustomizer createContextCustomizer(Class<?> testClass, List<ContextConfigurationAttributes> attrs) {
+        // Only for @OliviaDbTest: other test contexts (the typed client's) get no DL/I store.
+        if (!org.springframework.core.annotation.MergedAnnotations.from(
+                        testClass, org.springframework.core.annotation.MergedAnnotations.SearchStrategy.TYPE_HIERARCHY)
+                .isPresent(OliviaDbTest.class)) {
+            return null;
+        }
         return new Customizer();
     }
 

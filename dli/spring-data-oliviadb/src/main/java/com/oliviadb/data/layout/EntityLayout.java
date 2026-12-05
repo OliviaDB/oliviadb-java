@@ -25,6 +25,7 @@ public final class EntityLayout implements SegmentLayout {
     private final List<LayoutField> fields;
     private final List<LayoutVariant> variants;
     private final String sourceName;
+    private final String sourceText;
     private final Charset charset;
 
     private EntityLayout(
@@ -34,6 +35,7 @@ public final class EntityLayout implements SegmentLayout {
             List<LayoutField> fields,
             List<LayoutVariant> variants,
             String sourceName,
+            String sourceText,
             Charset charset) {
         this.database = database;
         this.nodeType = nodeType;
@@ -41,6 +43,7 @@ public final class EntityLayout implements SegmentLayout {
         this.fields = List.copyOf(fields);
         this.variants = List.copyOf(variants);
         this.sourceName = sourceName;
+        this.sourceText = sourceText;
         this.charset = charset;
     }
 
@@ -78,6 +81,10 @@ public final class EntityLayout implements SegmentLayout {
             end = Math.max(end, f.offset() + f.length());
         }
         fs.sort(Comparator.<F>comparingInt(x -> x.f.offset()).thenComparing(x -> x.p.fieldName()));
+        List<String> lines = new ArrayList<>();
+        for (F x : fs) {
+            lines.add(fieldLine(x.p, x.f));
+        }
         Map<String, Integer> numbers = new LinkedHashMap<>();
         List<LayoutField> common = new ArrayList<>();
         Map<String, List<LayoutField>> byVariant = new LinkedHashMap<>();
@@ -128,7 +135,57 @@ public final class EntityLayout implements SegmentLayout {
             throw new MappingException(type + ": fields end at " + end + ", the segment has " + len + " bytes");
         }
         return new EntityLayout(
-                e.database(), e.segmentName(), len, common, vs, e.getType().getName(), rt.charset);
+                e.database(), e.segmentName(), len, common, vs, type, mappingText(e, type, len, lines), rt.charset);
+    }
+
+    /**
+     * The source text of a Java layout (spec {@code schema.md} 4.2, "Source texts"): the class's
+     * mapping as its annotations declare it, the {@code @Segment} of the class, its name, then
+     * one line per field in the layout's order (offset, then name), with its {@code @When}.
+     */
+    private static String mappingText(OliviaDbPersistentEntity<?> e, String type, int len, List<String> lines) {
+        StringBuilder b = new StringBuilder("@Segment(name = ")
+                .append(str(e.segmentName()))
+                .append(", database = ")
+                .append(str(e.database()))
+                .append(", length = ")
+                .append(len)
+                .append(")\n")
+                .append(type)
+                .append('\n');
+        for (String l : lines) {
+            b.append(l).append('\n');
+        }
+        return b.toString();
+    }
+
+    private static String fieldLine(OliviaDbPersistentProperty p, Field f) {
+        StringBuilder b = new StringBuilder();
+        When w = p.when();
+        if (w != null) {
+            b.append("@When(field = ").append(str(w.field())).append(", values = {");
+            for (int i = 0; i < w.values().length; i++) {
+                b.append(i > 0 ? ", " : "").append(str(w.values()[i]));
+            }
+            b.append("}) ");
+        }
+        b.append("@Field(name = ")
+                .append(str(p.fieldName()))
+                .append(", offset = ")
+                .append(f.offset())
+                .append(", length = ")
+                .append(f.length())
+                .append(", type = ")
+                .append(f.type());
+        if (f.type() == FieldType.ZONED || f.type() == FieldType.PACKED || f.type() == FieldType.BINARY) {
+            b.append(", scale = ").append(f.scale()).append(", signed = ").append(f.signed());
+        }
+        return b.append(") ").append(p.getName()).toString();
+    }
+
+    /** The class's mapping as text: the {@code text} of the layout's source. */
+    public String sourceText() {
+        return sourceText;
     }
 
     @Override
@@ -227,6 +284,8 @@ public final class EntityLayout implements SegmentLayout {
         if (source) {
             b.append(",\"source\":{\"kind\":\"java\",\"name\":")
                     .append(str(sourceName))
+                    .append(",\"text\":")
+                    .append(str(sourceText))
                     .append('}');
         }
         b.append(",\"variants\":[");

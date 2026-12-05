@@ -160,6 +160,30 @@ public final class DliProgram implements AutoCloseable {
         OliviaDbSystem.check(Jni.setWriteLayout(handle, segment, layout, variant), "write layout");
     }
 
+    /**
+     * A call site's layout (C ABI 16, {@code oliviadb_call_layout}; spec {@code dli-programs.md}
+     * 3.5): the layout of the I/O area of this program's next call through database PCB {@code
+     * pcb} (1-based), as JSON of spec {@code schema.md} 4.1 with its {@code source} ({@code kind},
+     * {@code name}, and the source's {@code text}); {@code variant} the REDEFINES variant the
+     * writes record (1-based, -1: none). The layout is registered in the PCB's database (the same
+     * layout keeps its number) and the next call's writes of its segment record it. The same in
+     * process and through a DL/I server (client mode). Returns the layout's local number.
+     *
+     * @throws DliException.LostException when the connection to the server ended
+     * @throws IllegalStateException when the layout is refused (no such PCB or segment, a layout
+     *     that does not fit the segment, a node that refuses registration)
+     */
+    public int callLayout(int pcb, String json, int variant) {
+        long n = Jni.callLayout(handle, pcb, json, variant);
+        if (n == -5) {
+            throw new DliException.LostException("call layout: " + Jni.lastError());
+        }
+        if (n < 0) {
+            throw new IllegalStateException("call layout: " + Jni.lastError());
+        }
+        return (int) n;
+    }
+
     /** End abnormally: discard the unit of work. */
     public void abort() {
         if (!ended) {

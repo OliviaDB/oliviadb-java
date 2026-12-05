@@ -188,6 +188,10 @@ public final class Jni {
         return Native.setWriteLayout(raw(prog), segment, layout, variant);
     }
 
+    public static long callLayout(Prog prog, int pcb, String json, int variant) {
+        return Native.callLayout(raw(prog), pcb, json, variant);
+    }
+
     public static long exportJson(Sys sys, String dbd, long version, String path) {
         return Native.exportJson(raw(sys), dbd, version, path);
     }
