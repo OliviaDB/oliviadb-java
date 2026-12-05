@@ -212,6 +212,10 @@ class ReferenceSuiteTest {
         String[] v = view();
         Path tmp = Files.createTempDirectory("oliviadb-java-ref-" + name);
         try (OliviaDbSystem sys = OliviaDbSystem.open(tmp, false)) {
+            // The reference DBDs name the reference system's randomizing module (DFSHDC40), which
+            // OliviaDB does not include: the runner chooses OliviaDB's own (OLVHASH1) for every
+            // module, as the core's reference drivers do; without it such a database is refused.
+            sys.registerOlvhash1("*");
             sys.loadLibrary(dir);
             Matcher hp = Pattern.compile("\"(\\w+)\": \\{\\s*\"parts\": \\[(.*?)\\]\\s*\\}", Pattern.DOTALL)
                     .matcher(cfg);

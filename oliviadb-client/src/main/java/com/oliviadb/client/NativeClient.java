@@ -1174,7 +1174,14 @@ public final class NativeClient implements AutoCloseable {
         if (desc == null) {
             throw new NativeProtocolException("descriptor " + id + " not held (protocol error P10)");
         }
-        int depth = (int) r.varint();
+        long depthV = r.varint();
+        // A depth that does not fit an int cannot have a parent at depth - 1: protocol error
+        // P01, as a deeper jump (spec native-protocol.md 6); cast, it would turn negative.
+        if (depthV > Integer.MAX_VALUE || depthV < 0) {
+            throw new NativeProtocolException(
+                    "a node at depth " + Long.toUnsignedString(depthV) + " without a parent (protocol error P01)");
+        }
+        int depth = (int) depthV;
         int ko = r.lp();
         int kl = r.p - ko;
         int dof = r.lp();
@@ -1349,7 +1356,7 @@ public final class NativeClient implements AutoCloseable {
             for (Node n : nodes()) {
                 // A node's parent is the nearest earlier node with depth one less (spec
                 // native-protocol.md section 6): a deeper jump has no parent, a malformed body.
-                if (n.depth > paths.size()) {
+                if (n.depth < 0 || n.depth > paths.size()) {
                     throw new NativeProtocolException("a node at depth " + n.depth + " without a parent at depth "
                             + (n.depth - 1) + " (protocol error P01)");
                 }

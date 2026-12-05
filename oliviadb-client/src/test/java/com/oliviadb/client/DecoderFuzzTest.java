@@ -85,4 +85,27 @@ class DecoderFuzzTest {
         r.frameDescs.add(Map.of());
         assertThrows(NativeClient.NativeProtocolException.class, () -> r.entries());
     }
+
+    /**
+     * Found by Jazzer (input regression-depth-beyond-int): a node's depth varint of 2415902718 was cast
+     * to a negative int, passed the check against the paths above it and indexed the path list.
+     */
+    @Test
+    void aDepthBeyondTheIntRangeIsAProtocolError() throws IOException {
+        byte[] s = seed();
+        int n = ((s[1] & 0xFF) << 8) | (s[2] & 0xFF);
+        Map.Entry<Long, NativeClient.Desc> d = NativeClient.describe(Arrays.copyOfRange(s, 3, 3 + n));
+        byte[] rows = Arrays.copyOfRange(s, 3 + n + 3, s.length);
+        // The node's depth (one byte 0 at 15) replaced by the varint fe ff ff ff 08.
+        assertEquals(0, rows[15]);
+        byte[] big = {(byte) 0xfe, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x08};
+        byte[] bad = new byte[rows.length + 4];
+        System.arraycopy(rows, 0, bad, 0, 15);
+        System.arraycopy(big, 0, bad, 15, 5);
+        System.arraycopy(rows, 16, bad, 20, rows.length - 16);
+        NativeClient.Rows r = new NativeClient.Rows();
+        r.frames.add(bad);
+        r.frameDescs.add(Map.of(d.getKey(), d.getValue()));
+        assertThrows(NativeClient.NativeProtocolException.class, () -> r.toJson(false));
+    }
 }

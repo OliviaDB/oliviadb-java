@@ -123,4 +123,46 @@ class OliviaDbClientTest {
                 () -> admin.eraseSubject("Nobody", r.path("request_state").asText()));
         assertEquals(403, e.status());
     }
+
+    @Test
+    void statePagesFollowCursorsPastOnePage() {
+        // 2,500 items and namespaces: more than a page (1000, spec server-limits.md 9).
+        OliviaDbClient c = client(System.getenv("OLIVIADB_API_KEY"));
+        String root = "java-pages-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        List<String> want = new java.util.ArrayList<>();
+        for (int i = 0; i < 2500; i++) {
+            String k = String.format("k%05d", i);
+            c.statePut(Map.of(
+                    "namespace", List.of(root, "items"), "key", k, "value", Map.of("kind", "x"), "index", false));
+            c.statePut(Map.of("namespace", List.of(root, "ns", "n" + k), "key", "k", "value", 1, "index", false));
+            want.add(k);
+        }
+        List<String> keys = new java.util.ArrayList<>();
+        c.stateListAll(List.of(root, "items"), false)
+                .forEach(i -> keys.add(i.path("key").asText()));
+        assertEquals(want, keys);
+        List<String> names = new java.util.ArrayList<>();
+        c.stateNamespacesAll(List.of(root, "ns"), null)
+                .forEach(n -> names.add(n.get(2).asText().substring(1)));
+        assertEquals(want, names);
+        List<String> hits = new java.util.ArrayList<>();
+        c.stateSearchAll(Map.of("namespace_prefix", List.of(root, "items"), "filter", Map.of("kind", "x")))
+                .forEach(h -> hits.add(h.path("key").asText()));
+        assertEquals(want, hits.stream().sorted().toList());
+        JsonNode p = c.stateListPage(List.of(root, "items"), null, 1000, false);
+        assertEquals(1000, p.path("items").size());
+        String next = p.path("next").asText();
+        assertEquals(
+                "k01000",
+                c.stateListPage(List.of(root, "items"), next, 10, false)
+                        .path("items")
+                        .get(0)
+                        .path("key")
+                        .asText());
+        OliviaDbException e = assertThrows(
+                OliviaDbException.class, () -> c.stateSearch(Map.of("namespace_prefix", List.of(root), "after", next)));
+        assertEquals(422, e.status());
+        e = assertThrows(OliviaDbException.class, () -> c.stateNamespaces(List.of(root), null, 100000));
+        assertEquals(422, e.status());
+    }
 }

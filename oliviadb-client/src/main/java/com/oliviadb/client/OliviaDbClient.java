@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -424,13 +425,141 @@ public final class OliviaDbClient {
     }
 
     public JsonNode stateNamespaces(List<String> prefix, Integer maxDepth, int limit) {
-        return send("POST", "/v1/state/namespaces", args("prefix", prefix, "max_depth", maxDepth, "limit", limit))
+        return stateNamespaces(prefix, maxDepth, limit, 0);
+    }
+
+    /**
+     * A page of namespaces: {@code limit} 1 to 1000 from {@code offset} (at most 10 000; the server's
+     * page limits, spec server-limits.md 9).
+     */
+    public JsonNode stateNamespaces(List<String> prefix, Integer maxDepth, int limit, int offset) {
+        return send(
+                        "POST",
+                        "/v1/state/namespaces",
+                        args(
+                                "prefix",
+                                prefix,
+                                "max_depth",
+                                maxDepth,
+                                "limit",
+                                limit,
+                                "offset",
+                                offset == 0 ? null : offset))
                 .path("namespaces");
     }
 
-    /** Search with any of the tool's arguments (namespace_prefix, query, vector, filter, limit, offset). */
+    /** Search with any of the tool's arguments (namespace_prefix, query, vector, filter, limit, offset, after). */
     public JsonNode stateSearch(Map<String, ?> arguments) {
         return send("POST", "/v1/state/search", arguments).path("items");
+    }
+
+    // ---- agent state pages and cursors (spec server-limits.md 9) -----------------------
+    //
+    // A page holds at most 1000 items; its answer's "next" is the cursor of the following page
+    // (null on the last), passed back as "after". Following the cursors reads a namespace, a
+    // prefix or a search of any size, each item that stays in place once while others write.
+
+    /** One page of {@link #stateList}: the answer, {@code {"items": [...], "next": cursor or null}}. */
+    public JsonNode stateListPage(List<String> namespace, String after, int limit, boolean reverse) {
+        return send(
+                "POST",
+                "/v1/state/list",
+                args("namespace", namespace, "after", after, "limit", limit, "reverse", reverse ? Boolean.TRUE : null));
+    }
+
+    /** One page of namespaces after a cursor: {@code {"namespaces": [...], "next": cursor or null}}. */
+    public JsonNode stateNamespacesPage(List<String> prefix, Integer maxDepth, int limit, String after) {
+        return send(
+                "POST",
+                "/v1/state/namespaces",
+                args("prefix", prefix, "max_depth", maxDepth, "limit", limit, "after", after));
+    }
+
+    /** One page of a search ({@code arguments} may carry {@code after}): {@code {"items": [...], "next": ...}}. */
+    public JsonNode stateSearchPage(Map<String, ?> arguments) {
+        return send("POST", "/v1/state/search", arguments);
+    }
+
+    /** Every document of a namespace in key order (newest first when {@code reverse}), read lazily in pages of 1000. */
+    public Iterable<JsonNode> stateListAll(List<String> namespace, boolean reverse) {
+        return () -> new Pages(after -> stateListPage(namespace, after, 1000, reverse), "items", 1000);
+    }
+
+    /** Every namespace under {@code prefix} (cut at {@code maxDepth} when given), sorted, read lazily. */
+    public Iterable<JsonNode> stateNamespacesAll(List<String> prefix, Integer maxDepth) {
+        return () -> new Pages(after -> stateNamespacesPage(prefix, maxDepth, 1000, after), "namespaces", 1000);
+    }
+
+    /**
+     * Every hit of a search in its order, read lazily in pages of 1000; {@code arguments} as for
+     * {@link #stateSearch} without limit, offset and after.
+     */
+    public Iterable<JsonNode> stateSearchAll(Map<String, ?> arguments) {
+        return () -> new Pages(
+                after -> {
+                    Map<String, Object> a = new LinkedHashMap<>(arguments);
+                    a.put("limit", 1000);
+                    a.remove("offset");
+                    if (after != null) {
+                        a.put("after", after);
+                    }
+                    return stateSearchPage(a);
+                },
+                "items",
+                1000);
+    }
+
+    /**
+     * The items of every page, passing each page's {@code next} back. A full page without
+     * {@code next} comes from a server that does not page with cursors: refused, since the rest
+     * could not be read.
+     */
+    private static final class Pages implements Iterator<JsonNode> {
+        private final java.util.function.Function<String, JsonNode> fetch;
+        private final String field;
+        private final int size;
+        private Iterator<JsonNode> page = java.util.Collections.emptyIterator();
+        private String after;
+        private boolean last;
+
+        Pages(java.util.function.Function<String, JsonNode> fetch, String field, int size) {
+            this.fetch = fetch;
+            this.field = field;
+            this.size = size;
+        }
+
+        @Override
+        public boolean hasNext() {
+            while (!page.hasNext()) {
+                if (last) {
+                    return false;
+                }
+                JsonNode r = fetch.apply(after);
+                JsonNode items = r.path(field);
+                page = items.iterator();
+                JsonNode next = r.get("next");
+                if (next == null) {
+                    if (items.size() >= size) {
+                        throw new IllegalStateException("the server answered a full page without next: it does not page"
+                                + " with cursors (spec server-limits.md 9)");
+                    }
+                    last = true;
+                } else if (next.isNull()) {
+                    last = true;
+                } else {
+                    after = next.asText();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public JsonNode next() {
+            if (!hasNext()) {
+                throw new java.util.NoSuchElementException();
+            }
+            return page.next();
+        }
     }
 
     // ---- watches -----------------------------------------------------------------

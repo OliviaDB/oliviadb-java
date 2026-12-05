@@ -9,7 +9,33 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+### Fixed
+- Spring AI adapter: `findConversationIds` and `VectorStore.delete(filter)` page their
+  listings (1000 a page) instead of asking for 100 000 at once, which servers with the page
+  limits of spec `server-limits.md` 9 refuse (422); they follow the server's cursors (below).
+  `OliviaDbClient.stateNamespaces` takes an `offset`.
+
+### Security
+- DL/I API for Java: `com.oliviadb.dli.jni.Native` is package-private; its calls go through
+  `com.oliviadb.dli.jni.Jni`, whose system and program handles (`Jni.Sys`, `Jni.Prog`) only
+  those calls make, so no code can pass a made-up or stale C pointer as a `long` (security
+  review SEC-10; the native library also refuses handles not in its registry).
+  `OliviaDbSystem` and `DliProgram` are unchanged for applications.
+- Native client: a ROWS node whose depth does not fit an `int` is protocol error P01; cast,
+  it turned negative and indexed the paths above it (`IndexOutOfBoundsException`; found by
+  Jazzer, regression input `regression-depth-beyond-int`).
+
 ### Added
+- DL/I API: `OliviaDbSystem.registerOlvhash1(module)`, OliviaDB's own randomizing module for
+  HDAM and PHDAM databases whose `RMNAME=` module is not registered (the native library refuses
+  them otherwise, from C ABI 15); Spring Boot starter: `oliviadb.randomizers.[*]=OLVHASH1` (or a
+  module name); the reference-suite runner registers it for every module.
+- Agent state read whole through the server's cursors (spec `server-limits.md` 9): `OliviaDbClient`
+  `stateListAll`, `stateNamespacesAll`, `stateSearchAll` (lazy iterables following each page's
+  `next`) and `stateListPage`, `stateNamespacesPage`, `stateSearchPage`. The Spring AI adapter
+  (conversation ids, a conversation's messages, `delete(filter)`, `topK` above 1000) and the
+  LangChain4j embedding store (`removeAll(filter)`, which asked for 1 000 000 items at once,
+  and `maxResults` above 1000) read through them, with no limit past the largest offset.
 - Tests: a transaction over two records (two shelves, all or none) through the native
   client's `txn`, which the typed `Db.txn` sends, against a live server whose test profile now
   says `txn scope cross max 4 records` (spec `schema.md` 6.2); the runtime needed no change.

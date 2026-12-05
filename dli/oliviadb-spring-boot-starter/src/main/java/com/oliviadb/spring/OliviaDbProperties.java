@@ -24,6 +24,12 @@ public class OliviaDbProperties {
     private int lockWaitRetries = 1000;
 
     private long lockWaitMillis = 5;
+    /**
+     * Randomizing modules for HDAM and PHDAM databases: module name as RMNAME= gives it (or
+     * {@code [*]} for every module not named) to {@code OLVHASH1}, OliviaDB's own module. A
+     * database whose module is registered neither way is refused when first used.
+     */
+    private java.util.Map<String, String> randomizers = new java.util.LinkedHashMap<>();
 
     public String getDataDir() {
         return dataDir;
@@ -95,5 +101,13 @@ public class OliviaDbProperties {
 
     public void setLockWaitMillis(long v) {
         lockWaitMillis = v;
+    }
+
+    public java.util.Map<String, String> getRandomizers() {
+        return randomizers;
+    }
+
+    public void setRandomizers(java.util.Map<String, String> v) {
+        randomizers = v;
     }
 }

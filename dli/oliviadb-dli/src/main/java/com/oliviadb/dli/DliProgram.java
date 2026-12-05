@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.dli;
 
-import com.oliviadb.dli.jni.Native;
+import com.oliviadb.dli.jni.Jni;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,7 +16,7 @@ import java.util.List;
  */
 public final class DliProgram implements AutoCloseable {
     final OliviaDbSystem sys;
-    final long handle;
+    final Jni.Prog handle;
     final Runtime rt;
     private final List<Pcb> pcbs = new ArrayList<>();
     private boolean ended;
@@ -34,15 +34,15 @@ public final class DliProgram implements AutoCloseable {
 
     final String psb;
 
-    DliProgram(OliviaDbSystem sys, long handle, Runtime rt, String psb) {
+    DliProgram(OliviaDbSystem sys, Jni.Prog handle, Runtime rt, String psb) {
         this.psb = psb;
         this.sys = sys;
         this.handle = handle;
         this.rt = rt;
-        int n = Native.pcbCount(handle);
+        int n = Jni.pcbCount(handle);
         for (int i = 0; i < n; i++) {
-            byte[] mask = new byte[Native.maskLen(handle, i)];
-            Native.maskInit(handle, i, mask);
+            byte[] mask = new byte[Jni.maskLen(handle, i)];
+            Jni.maskInit(handle, i, mask);
             pcbs.add(new Pcb(this, i, mask));
         }
     }
@@ -95,7 +95,7 @@ public final class DliProgram implements AutoCloseable {
 
     private int callWaiting(int pcb, byte[] func, byte[] mask, byte[][] args, int[] waits) {
         for (int k = 0; ; k++) {
-            int rc = Native.call(handle, pcb, func, mask, args);
+            int rc = Jni.call(handle, pcb, func, mask, args);
             if (rc == -3 && k < waitRetries) {
                 if (waits != null) {
                     waits[0]++;
@@ -109,13 +109,13 @@ public final class DliProgram implements AutoCloseable {
                 continue;
             }
             if (rc == -2) {
-                throw new DliException.DliAbendException(Native.abendCode(handle));
+                throw new DliException.DliAbendException(Jni.abendCode(handle));
             }
             if (rc == -5) {
-                throw new DliException.LostException("call: " + Native.lastError());
+                throw new DliException.LostException("call: " + Jni.lastError());
             }
             if (rc == -1) {
-                throw new IllegalStateException("call: " + Native.lastError());
+                throw new IllegalStateException("call: " + Jni.lastError());
             }
             if (rc == -3) {
                 throw new DliException.LockWaitException(
@@ -127,12 +127,12 @@ public final class DliProgram implements AutoCloseable {
 
     /** A sync point: commit, release locks, positions reset (as after SYNC). */
     public void sync() {
-        OliviaDbSystem.check(Native.sync(handle), "sync");
+        OliviaDbSystem.check(Jni.sync(handle), "sync");
     }
 
     /** Back out the unit of work, release locks, reset positions; the program stays scheduled. */
     public void backout() {
-        OliviaDbSystem.check(Native.backout(handle), "backout");
+        OliviaDbSystem.check(Jni.backout(handle), "backout");
     }
 
     /** Whether the program has ended (normally or abnormally). */
@@ -147,7 +147,7 @@ public final class DliProgram implements AutoCloseable {
 
     /** The program's name for its layout bindings (default: the PSB name). */
     public DliProgram programName(String name) {
-        OliviaDbSystem.check(Native.setProgramName(handle, name), "program name");
+        OliviaDbSystem.check(Jni.setProgramName(handle, name), "program name");
         return this;
     }
 
@@ -157,14 +157,14 @@ public final class DliProgram implements AutoCloseable {
      * with the stored version.
      */
     public void writeLayout(String segment, int layout, int variant) {
-        OliviaDbSystem.check(Native.setWriteLayout(handle, segment, layout, variant), "write layout");
+        OliviaDbSystem.check(Jni.setWriteLayout(handle, segment, layout, variant), "write layout");
     }
 
     /** End abnormally: discard the unit of work. */
     public void abort() {
         if (!ended) {
             ended = true;
-            Native.abort(handle);
+            Jni.abort(handle);
         }
     }
 
@@ -173,7 +173,7 @@ public final class DliProgram implements AutoCloseable {
     public void close() {
         if (!ended) {
             ended = true;
-            OliviaDbSystem.check(Native.terminate(handle), "terminate");
+            OliviaDbSystem.check(Jni.terminate(handle), "terminate");
         }
     }
 }

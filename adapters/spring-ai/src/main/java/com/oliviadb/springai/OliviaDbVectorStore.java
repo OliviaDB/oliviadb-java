@@ -68,11 +68,12 @@ public class OliviaDbVectorStore implements VectorStore {
 
     @Override
     public void delete(Filter.Expression filter) {
+        // Pages of 1000 (the server's largest) followed by its cursors: a cursor holds the
+        // position reached, so deleting what is behind it does not move the pages after it.
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("namespace_prefix", ns);
         args.put("filter", toFilter(filter));
-        args.put("limit", 100000);
-        for (JsonNode i : oliviadb.stateSearch(args)) {
+        for (JsonNode i : oliviadb.stateSearchAll(args)) {
             if (i.path("namespace").size() == ns.size()) {
                 oliviadb.stateDelete(ns, i.path("key").asText(), false);
             }
@@ -93,7 +94,7 @@ public class OliviaDbVectorStore implements VectorStore {
             args.put("filter", toFilter(request.getFilterExpression()));
         }
         List<Document> out = new ArrayList<>();
-        for (JsonNode i : oliviadb.stateSearch(args)) {
+        for (JsonNode i : topHits(args, request.getTopK())) {
             double score = i.path("score").asDouble(0);
             if (score < request.getSimilarityThreshold()) {
                 continue;
@@ -106,6 +107,22 @@ public class OliviaDbVectorStore implements VectorStore {
                     .metadata(meta)
                     .score(score)
                     .build());
+        }
+        return out;
+    }
+
+    /**
+     * The first {@code k} hits: one page when it fits (1000, spec server-limits.md 9), else pages
+     * followed by the server's cursors until {@code k}.
+     */
+    private List<JsonNode> topHits(Map<String, Object> args, int k) {
+        List<JsonNode> out = new ArrayList<>();
+        Iterable<JsonNode> hits = k <= 1000 ? oliviadb.stateSearch(args) : oliviadb.stateSearchAll(args);
+        for (JsonNode i : hits) {
+            if (out.size() == k) {
+                break;
+            }
+            out.add(i);
         }
         return out;
     }

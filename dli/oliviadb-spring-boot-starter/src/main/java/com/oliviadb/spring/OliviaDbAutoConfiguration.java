@@ -36,6 +36,16 @@ public class OliviaDbAutoConfiguration {
     public OliviaDbSystem oliviaDbSystem(OliviaDbProperties p) throws IOException {
         OliviaDbSystem sys = OliviaDbSystem.open(Path.of(p.getDataDir()), p.isSync());
         try {
+            for (var e : p.getRandomizers().entrySet()) {
+                // Only OliviaDB's own module can be named here; the installation's own routine is
+                // registered through the C ABI (oliviadb_register_randomizer2) or a server's
+                // randomizers.
+                if (!"OLVHASH1".equals(e.getValue())) {
+                    throw new IllegalStateException("oliviadb.randomizers." + e.getKey() + "=" + e.getValue()
+                            + ": only OLVHASH1 (OliviaDB's own module) can be registered from the starter");
+                }
+                sys.registerOlvhash1(e.getKey());
+            }
             var res = new PathMatchingResourcePatternResolver();
             String base = p.getLibrary().endsWith("/") ? p.getLibrary() : p.getLibrary() + "/";
             for (String ext : new String[] {"dbd", "psb"}) {

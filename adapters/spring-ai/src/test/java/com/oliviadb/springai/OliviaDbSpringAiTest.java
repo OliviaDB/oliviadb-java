@@ -163,6 +163,51 @@ class OliviaDbSpringAiTest {
                         .getId());
     }
 
+    @Test
+    void moreThanAPageOfConversationsMessagesAndDocuments() {
+        // More than a page of the server holds (1000, spec server-limits.md 9): every
+        // conversation, message and document is reached through the server's cursors.
+        List<String> root = root();
+        OliviaDbChatMemoryRepository repo = new OliviaDbChatMemoryRepository(oliviadb(), root);
+        List<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < 1100; i++) {
+            String id = String.format("c%04d", i);
+            repo.saveAll(id, List.of(new UserMessage("x")));
+            ids.add(id);
+        }
+        assertEquals(ids, repo.findConversationIds());
+        List<Message> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 2500; i++) {
+            many.add(new UserMessage("m" + i));
+        }
+        repo.saveAll("big", many);
+        assertEquals(
+                many.stream().map(Message::getText).toList(),
+                repo.findByConversationId("big").stream().map(Message::getText).toList());
+
+        OliviaDbVectorStore vs = new OliviaDbVectorStore(oliviadb(), root(), new HashEmbeddingModel());
+        List<Document> docs = new java.util.ArrayList<>();
+        for (int i = 0; i < 1100; i++) {
+            docs.add(Document.builder()
+                    .id(String.format("d%04d", i))
+                    .text("refund rule " + i)
+                    .metadata(Map.of("country", "BG"))
+                    .build());
+        }
+        vs.add(docs);
+        assertEquals(
+                1100,
+                vs.similaritySearch(SearchRequest.builder()
+                                .query("refund rule")
+                                .topK(1100)
+                                .build())
+                        .size());
+        vs.delete(new FilterExpressionTextParser().parse("country == 'BG'"));
+        assertTrue(vs.similaritySearch(
+                        SearchRequest.builder().query("refund rule").topK(5).build())
+                .isEmpty());
+    }
+
     static List<String> sorted(List<Document> d) {
         return d.stream().map(Document::getId).sorted().toList();
     }

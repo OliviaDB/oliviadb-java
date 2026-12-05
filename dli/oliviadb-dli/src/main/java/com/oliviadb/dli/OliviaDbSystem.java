@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.dli;
 
-import com.oliviadb.dli.jni.Native;
+import com.oliviadb.dli.jni.Jni;
 import java.nio.file.Path;
 
 /**
@@ -14,19 +14,19 @@ import java.nio.file.Path;
  * ended.
  */
 public final class OliviaDbSystem implements AutoCloseable {
-    final long handle;
+    final Jni.Sys handle;
     volatile CallObserver observer;
     private boolean closed;
 
-    private OliviaDbSystem(long h) {
+    private OliviaDbSystem(Jni.Sys h) {
         this.handle = h;
     }
 
     /** Open (or create) the store; {@code sync}: every commit is durable when it returns. */
     public static OliviaDbSystem open(Path dir, boolean sync) {
-        long h = Native.open(dir.toString(), sync ? 1 : 0);
-        if (h == 0) {
-            throw new IllegalStateException("oliviadb_open: " + Native.lastError());
+        Jni.Sys h = Jni.open(dir.toString(), sync ? 1 : 0);
+        if (h == null) {
+            throw new IllegalStateException("oliviadb_open: " + Jni.lastError());
         }
         return new OliviaDbSystem(h);
     }
@@ -41,16 +41,16 @@ public final class OliviaDbSystem implements AutoCloseable {
      * {@link OliviaDbSystem#open} does the same when {@code OLIVIADB_DLI_SERVER} is set.
      */
     public static OliviaDbSystem connect(String address, ConnectOptions options) {
-        long h = Native.connect(address, options.json());
-        if (h == 0) {
-            throw new IllegalStateException("oliviadb_connect: " + Native.lastError());
+        Jni.Sys h = Jni.connect(address, options.json());
+        if (h == null) {
+            throw new IllegalStateException("oliviadb_connect: " + Jni.lastError());
         }
         return new OliviaDbSystem(h);
     }
 
     /** Whether this system is bound to a DL/I server (client mode). */
     public boolean isRemote() {
-        return Native.isRemote(handle) == 1;
+        return Jni.isRemote(handle) == 1;
     }
 
     /**
@@ -58,53 +58,67 @@ public final class OliviaDbSystem implements AutoCloseable {
      * say whether the last commit point asked for committed.
      */
     public boolean outcome() {
-        int rc = Native.outcome(handle);
+        int rc = Jni.outcome(handle);
         if (rc == -5) {
-            throw new DliException.LostException("outcome: " + Native.lastError());
+            throw new DliException.LostException("outcome: " + Jni.lastError());
         }
         if (rc < 0) {
-            throw new IllegalStateException("outcome: " + Native.lastError());
+            throw new IllegalStateException("outcome: " + Jni.lastError());
         }
         return rc == 1;
     }
 
     static void check(int rc, String what) {
         if (rc == -5) {
-            throw new DliException.LostException(what + ": " + Native.lastError());
+            throw new DliException.LostException(what + ": " + Jni.lastError());
         }
         if (rc != 0) {
-            throw new IllegalStateException(what + ": " + Native.lastError());
+            throw new IllegalStateException(what + ": " + Jni.lastError());
         }
     }
 
     /** Import DBDGEN or PSBGEN source text. */
     public OliviaDbSystem define(String source) {
-        check(Native.define(handle, source), "define");
+        check(Jni.define(handle, source), "define");
         return this;
     }
 
     /** Import every *.dbd and *.psb file of a directory. */
     public OliviaDbSystem loadLibrary(Path dir) {
-        check(Native.loadLibrary(handle, dir.toString()), "load library " + dir);
+        check(Jni.loadLibrary(handle, dir.toString()), "load library " + dir);
         return this;
     }
 
     public OliviaDbSystem mapDatabase(String dbd, Path path) {
-        check(Native.mapDatabase(handle, dbd, path.toString()), "map " + dbd);
+        check(Jni.mapDatabase(handle, dbd, path.toString()), "map " + dbd);
         return this;
     }
 
     /** HALDB partitions as DBRC command text (INIT.DB ... TYPHALDB, INIT.PART ...). */
     public OliviaDbSystem definePartitions(String dbrcText, Runtime rt) {
-        if (Native.definePartitions(handle, dbrcText, rt.code) < 0) {
-            throw new IllegalStateException("partitions: " + Native.lastError());
+        if (Jni.definePartitions(handle, dbrcText, rt.code) < 0) {
+            throw new IllegalStateException("partitions: " + Jni.lastError());
         }
         return this;
     }
 
     /** HALDB control statements (DD DFSHALDB) for programs scheduled from now on; "" clears. */
     public OliviaDbSystem haldbControl(String text) {
-        check(Native.setHaldbControl(handle, text), "HALDB control statements");
+        check(Jni.setHaldbControl(handle, text), "HALDB control statements");
+        return this;
+    }
+
+    /**
+     * OliviaDB's own randomizing module, OLVHASH1, for HDAM and PHDAM databases whose DBD names
+     * {@code module} in RMNAME= ({@code "*"}: every module not registered by its own name). A
+     * database whose module is registered neither way is refused when first used, naming the
+     * module: IMS places roots with the module the DBD names, and another module gives another
+     * order of roots (docs: "HDAM and PHDAM root order"). Registering OLVHASH1 is the
+     * installation's choice of OliviaDB's order; the data are the same. Native C ABI 15; not in
+     * client mode (the server's {@code randomizers} decide there).
+     */
+    public OliviaDbSystem registerOlvhash1(String module) {
+        check(Jni.registerOlvhash1(handle, module), "register OLVHASH1 as " + module);
         return this;
     }
 
@@ -116,15 +130,15 @@ public final class OliviaDbSystem implements AutoCloseable {
 
     /** Online region semantics (ROLB backs out and goes on). */
     public OliviaDbSystem online(boolean on) {
-        check(Native.setOnline(handle, on ? 1 : 0), "online");
+        check(Jni.setOnline(handle, on ? 1 : 0), "online");
         return this;
     }
 
     /** Schedule a program with a PSB. */
     public DliProgram schedule(String psb, Runtime rt) {
-        long p = Native.schedule(handle, psb, rt.code);
-        if (p == 0) {
-            throw new IllegalStateException("schedule " + psb + ": " + Native.lastError());
+        Jni.Prog p = Jni.schedule(handle, psb, rt.code);
+        if (p == null) {
+            throw new IllegalStateException("schedule " + psb + ": " + Jni.lastError());
         }
         return new DliProgram(this, p, rt, psb);
     }
@@ -137,18 +151,18 @@ public final class OliviaDbSystem implements AutoCloseable {
      * {@link #schedule} schedules as BKO=N.
      */
     public DliProgram scheduleBatch(String psb, Runtime rt, boolean bko, boolean diskLog) {
-        long p = Native.scheduleBatch(handle, psb, rt.code, bko, diskLog);
-        if (p == 0) {
-            throw new IllegalStateException("schedule " + psb + ": " + Native.lastError());
+        Jni.Prog p = Jni.scheduleBatch(handle, psb, rt.code, bko, diskLog);
+        if (p == null) {
+            throw new IllegalStateException("schedule " + psb + ": " + Jni.lastError());
         }
         return new DliProgram(this, p, rt, psb);
     }
 
     /** A read-only program seeing the databases as of an OliviaDB version. */
     public DliProgram scheduleAt(String psb, Runtime rt, long version) {
-        long p = Native.scheduleAt(handle, psb, rt.code, version);
-        if (p == 0) {
-            throw new IllegalStateException("schedule " + psb + " at " + version + ": " + Native.lastError());
+        Jni.Prog p = Jni.scheduleAt(handle, psb, rt.code, version);
+        if (p == null) {
+            throw new IllegalStateException("schedule " + psb + " at " + version + ": " + Jni.lastError());
         }
         return new DliProgram(this, p, rt, psb);
     }
@@ -159,9 +173,9 @@ public final class OliviaDbSystem implements AutoCloseable {
      * early (the JNI binding returns 0 for none: commit versions start above 0). Only databases fed by change capture have source times.
      */
     public java.util.OptionalLong versionAt(String dbd, long time) {
-        long v = Native.versionAt(handle, dbd, time);
+        long v = Jni.versionAt(handle, dbd, time);
         if (v == -1) {
-            throw new IllegalStateException("version at " + time + ": " + Native.lastError());
+            throw new IllegalStateException("version at " + time + ": " + Jni.lastError());
         }
         return v == 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(v);
     }
@@ -172,22 +186,22 @@ public final class OliviaDbSystem implements AutoCloseable {
      * store's layout registry, the same for the same layout.
      */
     public int registerLayout(String dbd, String json) {
-        long n = Native.registerLayout(handle, dbd, json);
+        long n = Jni.registerLayout(handle, dbd, json);
         if (n < 0) {
-            throw new IllegalStateException("register layout: " + Native.lastError());
+            throw new IllegalStateException("register layout: " + Jni.lastError());
         }
         return (int) n;
     }
 
     /** Make a registered layout the default of a segment type. */
     public OliviaDbSystem defaultLayout(String dbd, String segment, int number) {
-        check(Native.setSegmentLayout(handle, null, dbd, segment, number), "default layout");
+        check(Jni.setSegmentLayout(handle, null, dbd, segment, number), "default layout");
         return this;
     }
 
     /** Bind a registered layout to the writes of a program (its name, or its PSB name). */
     public OliviaDbSystem bindLayout(String program, String dbd, String segment, int number) {
-        check(Native.setSegmentLayout(handle, program, dbd, segment, number), "bind layout");
+        check(Jni.setSegmentLayout(handle, program, dbd, segment, number), "bind layout");
         return this;
     }
 
@@ -196,16 +210,16 @@ public final class OliviaDbSystem implements AutoCloseable {
      * database record, each segment decoded by the layout its writer recorded; the segment count.
      */
     public long exportJson(String dbd, long version, java.nio.file.Path file) {
-        long n = Native.exportJson(handle, dbd, version, file.toString());
+        long n = Jni.exportJson(handle, dbd, version, file.toString());
         if (n < 0) {
-            throw new IllegalStateException("JSON export of " + dbd + ": " + Native.lastError());
+            throw new IllegalStateException("JSON export of " + dbd + ": " + Jni.lastError());
         }
         return n;
     }
 
     /** Whether this node registers layouts (false on a standby or a promoted standby). */
     public OliviaDbSystem layoutRegistration(boolean allowed) {
-        check(Native.setLayoutRegistration(handle, allowed ? 1 : 0), "layout registration");
+        check(Jni.setLayoutRegistration(handle, allowed ? 1 : 0), "layout registration");
         return this;
     }
 
@@ -213,7 +227,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public void close() {
         if (!closed) {
             closed = true;
-            Native.close(handle);
+            Jni.close(handle);
         }
     }
 }

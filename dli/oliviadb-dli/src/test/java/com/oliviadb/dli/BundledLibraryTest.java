@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 class BundledLibraryTest {
     /** The other JVM's program: prints where the library came from, the ABI version and a status. */
     public static void main(String[] args) throws IOException {
-        int abi = com.oliviadb.dli.jni.Native.abiVersion();
+        int abi = com.oliviadb.dli.jni.Jni.abiVersion();
         try (OliviaDbSystem sys = OliviaDbSystem.open(Path.of(args[0]))) {
             sys.define(BasicScenarioTest.DBD).define(BasicScenarioTest.PSBA);
             DliProgram p = sys.schedule("READPSB", Runtime.ASCII_BE);
@@ -57,6 +57,6 @@ class BundledLibraryTest {
         assertEquals(0, proc.waitFor(), out);
         // GB: an unqualified GN reaches the end of the empty database (Messages and Codes, Volume 4,
         // IMS 15.5, "GB", page 156).
-        assertEquals("jar " + com.oliviadb.dli.jni.Native.abiVersion() + " GB", out);
+        assertEquals("jar " + com.oliviadb.dli.jni.Jni.abiVersion() + " GB", out);
     }
 }

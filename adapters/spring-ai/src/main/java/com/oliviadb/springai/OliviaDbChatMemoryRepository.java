@@ -41,8 +41,9 @@ public class OliviaDbChatMemoryRepository implements ChatMemoryRepository {
 
     @Override
     public List<String> findConversationIds() {
+        // In pages of 1000 (the server's largest, spec server-limits.md 9), following its cursors.
         List<String> out = new ArrayList<>();
-        for (JsonNode n : oliviadb.stateNamespaces(root, root.size() + 1, 100000)) {
+        for (JsonNode n : oliviadb.stateNamespacesAll(root, root.size() + 1)) {
             out.add(n.get(n.size() - 1).asText());
         }
         return out;
@@ -51,17 +52,10 @@ public class OliviaDbChatMemoryRepository implements ChatMemoryRepository {
     @Override
     public List<Message> findByConversationId(String conversationId) {
         List<Message> out = new ArrayList<>();
-        String after = null;
-        while (true) {
-            JsonNode page = oliviadb.stateList(ns(conversationId), after, 500, false);
-            for (JsonNode i : page) {
-                out.add(toMessage(i.path("value")));
-            }
-            if (page.size() < 500) {
-                return out;
-            }
-            after = page.get(page.size() - 1).path("key").asText();
+        for (JsonNode i : oliviadb.stateListAll(ns(conversationId), false)) {
+            out.add(toMessage(i.path("value")));
         }
+        return out;
     }
 
     @Override

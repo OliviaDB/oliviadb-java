@@ -70,7 +70,7 @@ public final class Pcb {
 
     /** The largest I/O area a call on this PCB may touch. */
     public int ioSize() {
-        return com.oliviadb.dli.jni.Native.ioSize(prog.handle, index);
+        return com.oliviadb.dli.jni.Jni.ioSize(prog.handle, index);
     }
 
     /**

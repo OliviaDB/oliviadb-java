@@ -129,8 +129,9 @@ public class OliviaDbEmbeddingStore implements EmbeddingStore<TextSegment> {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("namespace_prefix", ns);
         args.put("filter", toFilter(filter));
-        args.put("limit", 1_000_000);
-        for (JsonNode i : oliviadb.stateSearch(args)) {
+        // Every match, in pages of 1000 followed by the server's cursors (spec server-limits.md
+        // 9): deleting what is behind a cursor does not move the pages after it.
+        for (JsonNode i : oliviadb.stateSearchAll(args)) {
             remove(i.path("key").asText());
         }
     }
@@ -150,7 +151,15 @@ public class OliviaDbEmbeddingStore implements EmbeddingStore<TextSegment> {
             args.put("filter", toFilter(request.filter()));
         }
         List<EmbeddingMatch<TextSegment>> out = new ArrayList<>();
-        for (JsonNode i : oliviadb.stateSearch(args)) {
+        // One page when it fits (1000, spec server-limits.md 9), else pages followed by the
+        // server's cursors until maxResults.
+        int want = request.maxResults();
+        Iterable<JsonNode> hits = want <= 1000 ? oliviadb.stateSearch(args) : oliviadb.stateSearchAll(args);
+        int seen = 0;
+        for (JsonNode i : hits) {
+            if (seen++ == want) {
+                break;
+            }
             double score = RelevanceScore.fromCosineSimilarity(i.path("score").asDouble());
             if (score < request.minScore()) {
                 continue;

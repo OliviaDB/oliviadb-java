@@ -19,6 +19,7 @@ cd "$(dirname "$0")"
 . tools/jdk21.sh
 echo "== style (Spotless, Checkstyle)"
 mvn -B -q -N validate spotless:check checkstyle:check
+python3 -m unittest tools/test_free_port.py  # the test server's port (tools/free_port.py)
 . tools/test-server.sh
 if [ -z "${OLIVIADB_JNI_LIB:-}" ] || [ -z "${OLIVIADB_SQL_SERVER:-}" ]; then
   OLIVIADB_NATIVE=${OLIVIADB_NATIVE:-${OLIVIADB_CORE:-../oliviadb}}
