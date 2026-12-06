@@ -83,7 +83,7 @@ class OliviaDbClientTest {
         assertEquals(401, e.status());
         assertFalse(e.retryable());
         // A key without the admin profile is refused an admin route (when the server was
-        // given one: a server with a single key, as a Docker image, has none).
+        // given a separate admin key, as both test servers of tools/test-server.sh are).
         if (!System.getenv("OLIVIADB_API_KEY").equals(System.getenv("OLIVIADB_ADMIN_KEY"))) {
             OliviaDbException f = assertThrows(
                     OliviaDbException.class,

@@ -170,7 +170,16 @@ class JdbcTest {
     }
 
     static String text(byte[] b, int from, int to) {
-        return new String(Arrays.copyOfRange(b, from, to), EBCDIC).stripTrailing();
+        return chars(b, from, to).stripTrailing();
+    }
+
+    /**
+     * A character field as the SQL projection gives it: {@code character(n)}, padded with blanks
+     * to the field's length (PostgreSQL documentation 8.3, "Character Types": values of type
+     * character are physically padded with spaces to the specified width n).
+     */
+    static String chars(byte[] b, int from, int to) {
+        return new String(Arrays.copyOfRange(b, from, to), EBCDIC);
     }
 
     /** Packed decimal: two digits a byte, the sign in the last half byte (D negative). */
@@ -200,7 +209,7 @@ class JdbcTest {
             assertEquals(
                     want.stream()
                             .filter(s -> "CUST".equals(s.name()))
-                            .map(s -> text(s.data(), 0, 6) + "|" + text(s.data(), 6, 20))
+                            .map(s -> text(s.data(), 0, 6) + "|" + chars(s.data(), 6, 20))
                             .toList(),
                     custs);
             // A prepared statement, run often enough for the driver to switch to a named
@@ -263,7 +272,8 @@ class JdbcTest {
                 ResultSetMetaData md = rs.getMetaData();
                 assertEquals(3, md.getColumnCount());
                 assertEquals("cust_cno", md.getColumnName(1));
-                assertEquals(Types.VARCHAR, md.getColumnType(1));
+                // character(n): the JDBC type CHAR (PostgreSQL documentation 8.3).
+                assertEquals(Types.CHAR, md.getColumnType(1));
                 assertEquals(6, md.getPrecision(1));
                 assertEquals(Types.NUMERIC, md.getColumnType(3));
                 assertEquals(11, md.getPrecision(3));
@@ -288,7 +298,8 @@ class JdbcTest {
                             + rs.getInt("COLUMN_SIZE"));
                 }
             }
-            assertEquals(List.of("cust_cno:varchar:6", "acct_ano:varchar:4", "tdate:varchar:8", "seq:int4:10"), cols);
+            // character(n) is named bpchar in the catalog (PostgreSQL documentation 8.3, Table 8.5).
+            assertEquals(List.of("cust_cno:bpchar:6", "acct_ano:bpchar:4", "tdate:bpchar:8", "seq:int4:10"), cols);
             List<String> pk = new ArrayList<>();
             try (ResultSet rs = md.getPrimaryKeys(null, "udb1", "txn")) {
                 while (rs.next()) {

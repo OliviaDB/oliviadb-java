@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.1.3` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.2.0` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.1.3
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.2.0
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.1.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.2.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
