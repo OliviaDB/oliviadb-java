@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-langchain4j</artifactId>
-  <version>0.2.0</version>
+  <version>0.2.1</version>
   <name>OliviaDB for LangChain4j</name>
   <description>LangChain4j ChatMemoryStore and EmbeddingStore backed by OliviaDB (built against LangChain4j 1.24.1)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -30,7 +30,7 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.2.0</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.2.1</version></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-core</artifactId><version>${langchain4j.version}</version></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-core</artifactId><version>${langchain4j.version}</version><classifier>tests</classifier><type>test-jar</type><scope>test</scope></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-embeddings-all-minilm-l6-v2-q</artifactId><version>1.24.1-beta34</version><scope>test</scope></dependency>

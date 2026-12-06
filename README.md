@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.2.0` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.2.1` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.2.0
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.2.1
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit

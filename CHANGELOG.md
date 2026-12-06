@@ -9,6 +9,10 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+Version alignment with OliviaDB 0.2.1. No client API changes.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

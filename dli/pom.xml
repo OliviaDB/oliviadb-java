@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-java-parent</artifactId>
-  <version>0.2.0</version>
+  <version>0.2.1</version>
   <packaging>pom</packaging>
   <name>OliviaDB Java (enterprise): DL/I API, mapping, Spring Boot starter</name>
   <description>OliviaDB for Java: the DL/I mapping, the Spring Boot starter (DL/I and the typed client), Spring Data and the code generator</description>
