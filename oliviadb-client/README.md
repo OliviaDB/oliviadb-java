@@ -12,7 +12,7 @@ requests from several threads, rows decoded only when a field is read). Java 17 
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.2.2</version>
+  <version>0.2.3</version>
 </dependency>
 ```
 

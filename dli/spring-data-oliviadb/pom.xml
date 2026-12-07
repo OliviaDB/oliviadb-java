@@ -3,7 +3,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.2.2</version></parent>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.2.3</version></parent>
   <artifactId>spring-data-oliviadb</artifactId>
   <name>Spring Data OliviaDB: aggregates, derived queries, paging, projections over DL/I</name>
   <description>Spring Data for data described by a DBD/PSB: aggregates of segments, derived queries, paging, projections and transactions</description>
