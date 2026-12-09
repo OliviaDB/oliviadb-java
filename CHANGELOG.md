@@ -9,6 +9,12 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Changed
+
+- The bundled `liboliviadb_dli_jni` library is now licensed under Apache-2.0, like the Java SDK.
+
 ## [0.2.3] - 2026-12-07
 
 Version alignment with OliviaDB 0.2.3. No client API changes.

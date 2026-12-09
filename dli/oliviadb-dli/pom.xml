@@ -3,15 +3,14 @@
 <!-- The DL/I API for Java, published to Maven Central as com.olivia-db:oliviadb-dli. It has no parent
      POM, so that the published POM stands alone. The jar carries the JNI library liboliviadb_dli_jni
      per platform (/native/<os>-<arch>/, from the directory ${oliviadb.natives}: check.sh puts the one
-     it builds there, the release job those of the core's GitHub Release). The Java code is Apache-2.0;
-     the native library in the jar is AGPL-3.0-only or OliviaDB's commercial licence, hence the jar's
-     licence: Apache-2.0 AND (AGPL-3.0-only OR LicenseRef-OliviaDB-Commercial). -->
+     it builds there, the release job those of the core's GitHub Release). The Java code and
+     the native library in the jar are Apache-2.0, and so is the jar. -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-dli</artifactId>
-  <version>0.2.3</version>
+  <version>0.3.0</version>
   <name>OliviaDB DL/I for Java</name>
   <description>DL/I calls from Java on OliviaDB: schedule programs on DBD/PSB definitions and make GU, GN, ISRT, REPL, DLET and the other calls; contains the native library liboliviadb_dli_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
@@ -19,17 +18,7 @@
     <license>
       <name>Apache-2.0</name>
       <url>https://www.apache.org/licenses/LICENSE-2.0</url>
-      <comments>The Java code. The jar as a whole: Apache-2.0 AND (AGPL-3.0-only OR LicenseRef-OliviaDB-Commercial).</comments>
-    </license>
-    <license>
-      <name>AGPL-3.0-only</name>
-      <url>https://www.gnu.org/licenses/agpl-3.0.html</url>
-      <comments>The native library liboliviadb_dli_jni in the jar (/native/), or else LicenseRef-OliviaDB-Commercial.</comments>
-    </license>
-    <license>
-      <name>LicenseRef-OliviaDB-Commercial</name>
-      <url>https://olivia-db.com/</url>
-      <comments>OliviaDB's commercial licence: the alternative to AGPL-3.0-only for the native library.</comments>
+      <comments>The Java code and the native library liboliviadb_dli_jni in the jar (/native/).</comments>
     </license>
   </licenses>
   <developers><developer><name>The OliviaDB Authors</name><email>releases@olivia-db.com</email><organization>OliviaDB</organization><organizationUrl>https://olivia-db.com</organizationUrl></developer></developers>

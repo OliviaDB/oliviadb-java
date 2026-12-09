@@ -1,4 +1,8 @@
-OliviaDB Java client
-Copyright 2026 The OliviaDB Authors.
+OliviaDB Java client - Copyright The OliviaDB Authors.
 
 Licensed under the Apache License, Version 2.0; see LICENSE.
+
+The jar com.olivia-db:oliviadb-dli also contains OliviaDB's DL/I native library, Apache-2.0
+as well; see dli/oliviadb-dli/NOTICE-NATIVE.md. Third-party libraries (Jackson, Spring and
+others) are not part of this repository; the build fetches them from Maven Central, each
+under its own licence, and their notices are theirs.

@@ -35,11 +35,9 @@ try (OliviaDbSystem sys = OliviaDbSystem.connect("dli.example.com:7655", o)) {  
 
 ## Licence
 
-The Java code is Apache-2.0. The jar also contains the native library `liboliviadb_dli_jni`
-(Linux x86-64 and aarch64, macOS arm64 and x86-64, under `/native/`), which is licensed under
-AGPL-3.0-only or OliviaDB's commercial licence. The jar as a whole is therefore
-`Apache-2.0 AND (AGPL-3.0-only OR LicenseRef-OliviaDB-Commercial)`: using it in a program is
-using the AGPL-licensed library, unless you have OliviaDB's commercial licence.
+The jar is Apache-2.0 (`LICENSE`). That covers the Java code and the native library
+`liboliviadb_dli_jni` (Linux x86-64 and aarch64, macOS arm64 and x86-64, under `/native/`),
+which is built from the OliviaDB core, also Apache-2.0 (see `NOTICE-NATIVE.md`).
 
 ## The native library
 

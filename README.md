@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.2.3` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.3.0` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.2.3
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.3.0
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.2.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.3.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -109,7 +109,7 @@ Optional<Customer> owner = db.lookup(Index.cardByPan("5500000000000004")).send()
 | `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, the Spring Boot starter and its test support, Spring Data OliviaDB, the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
 | `docs/` | `java.md` (DL/I API, starter, mapping), `spring-data.md` | as the part they describe |
 
-Everything in this repository is Apache-2.0 (`LICENSE`); `dli/` binds to the DL/I native library of the OliviaDB core, which is open (AGPL-3.0 or a commercial licence). The published jar `com.olivia-db:oliviadb-dli` contains that native library, so the jar as a whole is `Apache-2.0 AND (AGPL-3.0-only OR LicenseRef-OliviaDB-Commercial)` ([its README](dli/oliviadb-dli/README.md)).
+Everything in this repository is Apache-2.0 (`LICENSE`); `dli/` binds to the DL/I native library of the OliviaDB core, which is Apache-2.0 too. The published jar `com.olivia-db:oliviadb-dli` contains that native library and is `Apache-2.0` as a whole ([its README](dli/oliviadb-dli/README.md)). OliviaDB Enterprise is a separate commercial product; the name "OliviaDB" is not licensed by Apache-2.0 (the core's `TRADEMARKS.md`).
 
 The network client's contract is the network API of the specification repository
 (`oliviadb-spec`, `oliviadb-api.openapi.json`); the DL/I modules' contract is the C ABI of the
@@ -134,3 +134,9 @@ every module in one Maven build (`pom.xml`) and runs all tests:
 
 The artifacts run on Java 17 or later; the build runs on JDK 21 (the Maven enforcer
 requires it; check.sh selects one, `tools/jdk21.sh`) and Maven.
+
+## Licence
+
+Apache-2.0 (`LICENSE`, `NOTICE`). The OliviaDB core is Apache-2.0 too; OliviaDB Enterprise is a
+separate commercial product. The Apache License does not give rights to the name or the logo
+"OliviaDB" (its section 6): see `TRADEMARKS.md` of the core repository.
