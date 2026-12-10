@@ -123,8 +123,13 @@ public class OliviaDbClientAutoConfiguration {
         }
         NativeClient n = nat.getIfAvailable();
         if (n != null) {
-            Constructor<?> k = c.getConstructor(NativeClient.class);
-            return (Db) k.newInstance(n);
+            // The generated class takes the native transport (NativeDb) or the client (Db).
+            for (Constructor<?> k : c.getConstructors()) {
+                if (k.getParameterCount() == 1 && k.getParameterTypes()[0].isAssignableFrom(NativeClient.class)) {
+                    return (Db) k.newInstance(n);
+                }
+            }
+            throw new NoSuchMethodException(c.getName() + " has no constructor for a native connection");
         }
         Constructor<?> k = c.getConstructor(OliviaDbClient.class);
         return (Db) k.newInstance(http.getObject());

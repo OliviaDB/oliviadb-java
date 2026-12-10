@@ -68,22 +68,24 @@ import javax.net.ssl.SSLSocketFactory;
  * at once: any number of threads call it at the same time, each request travels on a stream of
  * its own and its answer comes back on that stream, so answers never cross. Create one per
  * process (per server) and share it, for instance as a singleton bean; do not open one per
- * request and do not pool it. One connection holds up to the server's {@code max_streams}
+ * request. One connection holds up to the server's {@code max_streams}
  * requests in flight (default 1024; one more is answered 429). The server serves one
  * connection's small reads one after another, so a process with many threads that issue small
- * reads in a tight loop may open a few connections and spread its threads over them.
+ * reads in a tight loop can use {@link NativePool}, which spreads requests over a few
+ * connections (and connects again after a restart, below).
  *
  * <p><b>Lifecycle.</b> Close it when the application stops ({@link #close}, or
  * try-with-resources); a client that becomes unreachable without being closed is closed when
  * it is garbage-collected. A quiet connection sends PING every 60 seconds
  * ({@link #keepalive(java.time.Duration)}) so that the server's {@code idle_timeout} (300 s by
  * default) does not close it. A connection that ended (server restart, failover, network) is not
- * reconnected: requests on it fail with {@link UncheckedIOException} and {@link #isClosed()}
- * is true; connect again (to the new primary after a failover). A read can be sent again; for a
- * write whose answer you did not get, read before you write again. Calls block the calling
+ * reconnected by this class: requests on it fail with {@link OliviaDbException} and {@link
+ * #isClosed()} is true. {@link NativePool} replaces it by a new connection (to the next node
+ * after a failover) and is what a long-lived {@link com.oliviadb.client.dsl.Db} should use. A
+ * read can be sent again; for a write whose answer you did not get, read before you write again. Calls block the calling
  * thread (virtual threads are fine). {@link Changes} is read by one thread at a time.
  */
-public final class NativeClient implements AutoCloseable {
+public final class NativeClient implements NativeTransport {
     private static final int HEADER = 10;
     private static final int MORE = 0x02;
 
@@ -1583,7 +1585,7 @@ public final class NativeClient implements AutoCloseable {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.3.0" : v;
+        return v == null ? "0.4.0" : v;
     }
 
     /**
@@ -1623,25 +1625,31 @@ public final class NativeClient implements AutoCloseable {
             if (caFile == null) {
                 return (SSLSocketFactory) SSLSocketFactory.getDefault();
             }
-            java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
-            ks.load(null, null);
-            int i = 0;
-            try (java.io.InputStream in = java.nio.file.Files.newInputStream(caFile)) {
-                for (java.security.cert.Certificate c : java.security.cert.CertificateFactory.getInstance("X.509")
-                        .generateCertificates(in)) {
-                    ks.setCertificateEntry("ca" + i++, c);
-                }
-            }
-            if (i == 0) {
-                throw new IOException(caFile + ": no certificate");
-            }
-            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(
-                    javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init(ks);
-            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
-            ctx.init(null, tmf.getTrustManagers(), null);
-            return ctx.getSocketFactory();
+            return trusting(caFile).getSocketFactory();
         }
+    }
+
+    /** A TLS context that trusts exactly the certificates of a PEM file. */
+    static javax.net.ssl.SSLContext trusting(java.nio.file.Path caFile)
+            throws java.security.GeneralSecurityException, IOException {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+        ks.load(null, null);
+        int i = 0;
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(caFile)) {
+            for (java.security.cert.Certificate c :
+                    java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(in)) {
+                ks.setCertificateEntry("ca" + i++, c);
+            }
+        }
+        if (i == 0) {
+            throw new IOException(caFile + ": no certificate");
+        }
+        javax.net.ssl.TrustManagerFactory tmf =
+                javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(ks);
+        javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+        ctx.init(null, tmf.getTrustManagers(), null);
+        return ctx;
     }
 
     /**
@@ -1791,7 +1799,8 @@ public final class NativeClient implements AutoCloseable {
         streams.put(s, q);
         String why = closed.get();
         if (why != null) {
-            q.add(new Received(-1, 0, null, null, why));
+            // The request never left: the connection had ended (or was closed by the caller).
+            q.add(new Received(-2, 0, null, null, why));
             return s;
         }
         java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
@@ -1810,10 +1819,98 @@ public final class NativeClient implements AutoCloseable {
                 out.flush();
             }
         } catch (IOException e) {
+            // Part of the frame may have reached the server.
             streams.remove(s);
-            throw new UncheckedIOException(e);
+            throw lost("the request could not be sent: " + e.getMessage(), mutating(route, params), e);
         }
         return s;
+    }
+
+    /** Whether a request on this route can change data (and so may have been applied when no answer came). */
+    private static boolean mutating(int route, Map<String, String> params) {
+        return switch (route) {
+            case 0x01, 0x02, 0x03, 0x06, 0x0a, 0x0b, 0x0d, 0x0e -> false;
+            case 0x08 -> !"GET".equals(params.get("method"));
+            default -> true;
+        };
+    }
+
+    /**
+     * The failure of a request that got no answer: for a request that can change data {@link
+     * OliviaDbException.OutcomeUnknownException} (it may have been applied: read before you write
+     * again), else {@link OliviaDbException.UnavailableException}.
+     */
+    private static OliviaDbException lost(String why, boolean mutating, Throwable cause) {
+        return mutating
+                ? OliviaDbException.outcomeUnknown(
+                        why + "; the request may have been applied: read before you write again", cause)
+                : OliviaDbException.unavailable(why, cause);
+    }
+
+    /** What a request that never left (closed connection) fails with: nothing was applied. */
+    private static OliviaDbException neverSent(String why) {
+        return OliviaDbException.unavailable("the connection is closed: " + why, null);
+    }
+
+    /** The default time a request waits for its answer; see {@link #timeout(java.time.Duration)}. */
+    public static final java.time.Duration TIMEOUT = java.time.Duration.ofSeconds(30);
+
+    private volatile long timeoutMs = TIMEOUT.toMillis();
+    private static final ThreadLocal<java.time.Duration> CALL_TIMEOUT = new ThreadLocal<>();
+
+    /**
+     * How long a request waits for its answer ({@link #TIMEOUT}, 30 s, by default; {@code null} or
+     * zero: without a limit). When it passes the request is cancelled on the server's side as far
+     * as that is possible and fails with {@link OliviaDbException.OutcomeUnknownException} for a
+     * request that can change data (it may have been applied: read before you write again) and
+     * with {@link OliviaDbException.UnavailableException} for a read. A change stream ({@link
+     * #changes}) waits for its records without limit.
+     */
+    public NativeClient timeout(java.time.Duration d) {
+        timeoutMs = d == null ? 0 : Math.max(0, d.toMillis());
+        return this;
+    }
+
+    /** Runs {@code call} with {@code d} as the timeout of the requests this thread makes in it. */
+    public <T> T withTimeout(java.time.Duration d, java.util.function.Supplier<T> call) {
+        java.time.Duration old = CALL_TIMEOUT.get();
+        CALL_TIMEOUT.set(d);
+        try {
+            return call.get();
+        } finally {
+            if (old == null) {
+                CALL_TIMEOUT.remove();
+            } else {
+                CALL_TIMEOUT.set(old);
+            }
+        }
+    }
+
+    /**
+     * The next frame of a request's stream, waiting at most the timeout. A request that waited too
+     * long is cancelled and fails as {@link #lost} says; a closed connection likewise.
+     */
+    private Received await(BlockingQueue<Received> q, int stream, boolean mutating) {
+        java.time.Duration call = CALL_TIMEOUT.get();
+        long ms = call != null ? call.toMillis() : timeoutMs;
+        Received r;
+        try {
+            r = ms <= 0 ? q.take() : q.poll(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        if (r == null) {
+            cancel(stream);
+            throw lost("no answer within " + ms + " ms", mutating, null);
+        }
+        if (r.op == -2) {
+            throw neverSent(r.closed);
+        }
+        if (r.op == -1) {
+            throw lost("the connection ended: " + r.closed, mutating, null);
+        }
+        return r;
     }
 
     private static Received take(BlockingQueue<Received> q) {
@@ -1831,10 +1928,8 @@ public final class NativeClient implements AutoCloseable {
         try {
             Rows rows = new Rows();
             while (true) {
-                Received r = take(q);
-                if (r.closed != null) {
-                    throw new UncheckedIOException(new IOException(r.closed));
-                } else if (r.op == ROWS) {
+                Received r = await(q, s, false);
+                if (r.op == ROWS) {
                     boolean last = (r.flags & MORE) == 0;
                     rows.head(r.body, last);
                     rows.frames.add(r.body);
@@ -1868,7 +1963,12 @@ public final class NativeClient implements AutoCloseable {
         return rows(0x03, aggregate, Map.of(), body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    /** A write's acknowledgement: the HTTP route's status and JSON answer. */
+    /**
+     * The HTTP route's answer: {@link #status} is always a success (2xx: 200, 201, 202...) and {@link
+     * #body} its JSON. A route that fails (a 4xx or 5xx, whether the server sent it as an error frame
+     * or as a JSON frame with that status) throws {@link OliviaDbException} instead and never gives
+     * an {@code Ack}.
+     */
     public static final class Ack {
         public final int status;
         public final JsonNode body;
@@ -1881,24 +1981,32 @@ public final class NativeClient implements AutoCloseable {
 
     private Ack json(int route, String path, Map<String, String> params, JsonNode body) {
         BlockingQueue<Received> q = new LinkedBlockingQueue<>();
-        int s = send(route, path, params, body.toString().getBytes(StandardCharsets.UTF_8), q);
+        int s = send(
+                route,
+                path,
+                params,
+                body == null ? new byte[0] : body.toString().getBytes(StandardCharsets.UTF_8),
+                q);
         try {
-            Received r = take(q);
-            if (r.closed != null) {
-                throw new UncheckedIOException(new IOException(r.closed));
-            } else if (r.op == JSON) {
+            Received r = await(q, s, mutating(route, params));
+            if (r.op == JSON) {
                 Rd d = new Rd(r.body);
                 int st = d.u16();
                 int at = d.lp();
+                JsonNode v;
                 try {
-                    return new Ack(st, OliviaDbClient.JSON.readTree(r.body, at, d.p - at));
+                    v = OliviaDbClient.JSON.readTree(r.body, at, d.p - at);
                 } catch (IOException e) {
                     throw new NativeProtocolException(e.getMessage());
                 }
+                if (st < 200 || st >= 300) {
+                    throw OliviaDbException.of(st, v);
+                }
+                return new Ack(st, v);
             } else if (r.op == ERROR) {
                 throw problem(r.body, 0);
             }
-            throw new NativeProtocolException(String.format("opcode 0x%02x for a write", r.op));
+            throw new NativeProtocolException(String.format("opcode 0x%02x for a JSON response", r.op));
         } finally {
             streams.remove(s);
         }
@@ -1912,6 +2020,126 @@ public final class NativeClient implements AutoCloseable {
     /** {@code POST}, {@code PATCH} or {@code DELETE /v1/aggregates/{path}}. */
     public Ack write(String method, String path, JsonNode body) {
         return json(0x05, path, Map.of("method", method), body);
+    }
+
+    /**
+     * A proposals route ({@code 0x08}, core {@code docs/proposals.md}): {@code path} is what
+     * follows {@code /v1/proposals} (empty, {@code {id}} or {@code {id}/approve|reject|withdraw}),
+     * {@code method} GET or POST, {@code params} the listing's {@code status}, {@code limit},
+     * {@code after}.
+     */
+    public Ack proposal(String method, String path, Map<String, String> params, JsonNode body) {
+        Map<String, String> p = new java.util.LinkedHashMap<>();
+        p.put("method", method);
+        p.putAll(params);
+        return json(0x08, path, p, body);
+    }
+
+    /** Propose a change set ({@code POST /v1/proposals}); {@code expiresIn} may be null. Returns the pending proposal. */
+    public JsonNode proposalSubmit(String reason, JsonNode ops, String expiresIn) {
+        com.fasterxml.jackson.databind.node.ObjectNode b = OliviaDbClient.JSON.createObjectNode();
+        b.put("reason", reason);
+        b.set("ops", ops);
+        if (expiresIn != null) {
+            b.put("expires_in", expiresIn);
+        }
+        return proposal("POST", "", Map.of(), b).body;
+    }
+
+    /** {@code GET /v1/proposals}: {@code proposals} and {@code next}, oldest first; a null argument is left out. */
+    public JsonNode proposals(String status, Integer limit, String after) {
+        Map<String, String> q = new java.util.LinkedHashMap<>();
+        if (status != null) {
+            q.put("status", status);
+        }
+        if (limit != null) {
+            q.put("limit", String.valueOf(limit));
+        }
+        if (after != null) {
+            q.put("after", after);
+        }
+        return proposal("GET", "", q, OliviaDbClient.JSON.createObjectNode()).body;
+    }
+
+    /** {@code GET /v1/proposals/{id}}: the operations as differences under the caller's profile. */
+    public JsonNode getProposal(String id) {
+        return proposal("GET", id, Map.of(), OliviaDbClient.JSON.createObjectNode()).body;
+    }
+
+    private JsonNode decide(String id, String action, String reason) {
+        return proposal(
+                        "POST",
+                        id + "/" + action,
+                        Map.of(),
+                        OliviaDbClient.JSON.createObjectNode().put("reason", reason))
+                .body;
+    }
+
+    /** Apply a pending proposal as one transaction; a changed record is 409 {@code proposal-stale}. */
+    public JsonNode approveProposal(String id, String reason) {
+        return decide(id, "approve", reason);
+    }
+
+    /** Reject a pending proposal; the reason is required. */
+    public JsonNode rejectProposal(String id, String reason) {
+        return decide(id, "reject", reason);
+    }
+
+    /** The author takes a pending proposal back. */
+    public JsonNode withdrawProposal(String id, String reason) {
+        return decide(id, "withdraw", reason);
+    }
+
+    /** The numbered fields of a registered writer layout (read scope). */
+    public Ack layoutGet(String id) {
+        return json(0x0a, id, Map.of(), null);
+    }
+
+    /** List registered layouts (admin). */
+    public Ack adminLayouts() {
+        return adminLayouts("");
+    }
+
+    /** Retrieve a registered layout and its sources by id (admin). */
+    public Ack adminLayouts(String id) {
+        return json(0x0b, id, Map.of(), null);
+    }
+
+    /**
+     * Irreversibly erase an aggregate subject (admin). It needs the confirmation of another principal
+     * with the admin profile: this call answers status 202 with {@code input_required} and a {@code
+     * request_state}; after the other principal confirmed at the URL, call {@link #aggEraseSubject(String,
+     * String, String)} with that state.
+     */
+    public Ack aggEraseSubject(String aggregate, String subject) {
+        return aggEraseSubject(aggregate, subject, null);
+    }
+
+    /** The erasure confirmed by another admin principal: the {@code request_state} of the first call. */
+    public Ack aggEraseSubject(String aggregate, String subject, String requestState) {
+        var body = OliviaDbClient.JSON
+                .createObjectNode()
+                .put("aggregate", aggregate)
+                .put("subject", subject);
+        if (requestState != null) {
+            body.put("request_state", requestState);
+        }
+        return json(0x0c, "", Map.of(), body);
+    }
+
+    /** The operator report (stats or check; admin). */
+    public Ack adminReport(String which) {
+        int route = switch (which) {
+            case "stats" -> 0x0d;
+            case "check" -> 0x0e;
+            default -> throw new IllegalArgumentException("the reports are stats and check");
+        };
+        return json(route, "", Map.of(), null);
+    }
+
+    /** Compact deleted recall-index entries out of the live files (admin). */
+    public Ack memoryIndexPurge() {
+        return json(0x0f, "", Map.of(), OliviaDbClient.JSON.createObjectNode());
     }
 
     private void cancel(int stream) {
@@ -2074,12 +2302,13 @@ public final class NativeClient implements AutoCloseable {
             throw new NativeProtocolException(e.getMessage());
         }
         int status = p.path("status").asInt(0);
-        return new OliviaDbException(status == 0 ? st : status, p);
+        return OliviaDbException.of(status == 0 ? st : status, p);
     }
 
     /**
-     * Closes the connection: requests in flight and later ones fail with {@link
-     * UncheckedIOException} ("closed by the client").
+     * Closes the connection: requests in flight fail as a lost connection does ({@link
+     * OliviaDbException.OutcomeUnknownException} for a write), later ones with {@link
+     * OliviaDbException.UnavailableException} ("closed by the client").
      */
     @Override
     public void close() {

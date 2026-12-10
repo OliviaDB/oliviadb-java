@@ -5,18 +5,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.DataInputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -52,6 +60,82 @@ class NativeClientTest {
         ObjectNode b = OliviaDbClient.JSON.createObjectNode();
         b.set("fields", f);
         return b;
+    }
+
+    @Test
+    void adminJsonRoutesEncodeTheNativeEnvelope() throws Exception {
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            var requests = new FutureTask<List<byte[]>>(() -> {
+                try (var socket = listener.accept()) {
+                    socket.setSoTimeout(5000);
+                    var in = new DataInputStream(socket.getInputStream());
+                    var out = socket.getOutputStream();
+                    in.readNBytes(in.readInt()); // HELLO
+                    in.readNBytes(in.readInt()); // AUTH
+                    out.write(NativeClient.frame(2, 1, new byte[] {0, 1, 4, 't', 'e', 's', 't', 0, 16, 0, 0, 0}));
+                    out.write(NativeClient.frame(4, 1, new byte[] {1, 't', 1, 'p'}));
+                    var seen = new ArrayList<byte[]>();
+                    for (int i = 0; i < 8; i++) {
+                        byte[] request = in.readNBytes(in.readInt());
+                        assertEquals(0x10, request[0]);
+                        seen.add(Arrays.copyOfRange(request, 6, request.length));
+                        byte[] answer = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+                        byte[] body = ByteBuffer.allocate(3 + answer.length)
+                                .putShort((short) 200)
+                                .put((byte) answer.length)
+                                .put(answer)
+                                .array();
+                        out.write(NativeClient.frame(
+                                0x13, ByteBuffer.wrap(request, 2, 4).getInt(), body));
+                    }
+                    return seen;
+                }
+            });
+            var thread = new Thread(requests, "native-admin-wire-test");
+            thread.setDaemon(true);
+            thread.start();
+            String id = "sha256:example";
+            try (NativeClient n = NativeClient.connectTcp("127.0.0.1", listener.getLocalPort(), "token", "test")) {
+                for (NativeClient.Ack a : List.of(
+                        n.layoutGet(id),
+                        n.adminLayouts(),
+                        n.adminLayouts(id),
+                        n.aggEraseSubject("Shelf", "S1"),
+                        n.aggEraseSubject("Shelf", "S1", "ae_state"),
+                        n.adminReport("stats"),
+                        n.adminReport("check"),
+                        n.memoryIndexPurge())) {
+                    assertEquals(200, a.status);
+                    assertTrue(a.body.path("ok").asBoolean());
+                }
+            }
+
+            var seen = requests.get(5, TimeUnit.SECONDS);
+            assertEnvelope(seen.get(0), 10, id, "");
+            assertEnvelope(seen.get(1), 11, "", "");
+            assertEnvelope(seen.get(2), 11, id, "");
+            assertEnvelope(seen.get(3), 12, "", "{\"aggregate\":\"Shelf\",\"subject\":\"S1\"}");
+            assertEnvelope(
+                    seen.get(4), 12, "", "{\"aggregate\":\"Shelf\",\"subject\":\"S1\",\"request_state\":\"ae_state\"}");
+            assertEnvelope(seen.get(5), 13, "", "");
+            assertEnvelope(seen.get(6), 14, "", "");
+            assertEnvelope(seen.get(7), 15, "", "{}");
+        }
+    }
+
+    private static void assertEnvelope(byte[] actual, int route, String path, String json) {
+        byte[] p = path.getBytes(StandardCharsets.UTF_8);
+        byte[] b = json.getBytes(StandardCharsets.UTF_8);
+        byte[] want = ByteBuffer.allocate(4 + p.length + b.length)
+                .put((byte) route)
+                .put((byte) p.length)
+                .put(p)
+                .put((byte) 0)
+                .put((byte) b.length)
+                .put(b)
+                .array();
+        assertArrayEquals(want, actual);
     }
 
     /** Over TLS with the server's certificate when the server serves it (test-server.sh). */

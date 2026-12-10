@@ -35,8 +35,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           v="${TAG#v}"
-          have=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
-          [ "$have" = "$v" ] || { echo "::error::pom.xml has version $have, the tag says $v"; exit 1; }
+          python3 tools/check_release_version.py pom.xml "$v"
           mvn -B -DskipTests package org.apache.maven.plugins:maven-source-plugin:3.3.1:jar-no-fork
           mkdir -p dist
           find . -path '*/target/*.jar' -not -name '*-tests.jar' -not -path './dli/oliviadb-sql-jdbc-test/*' \

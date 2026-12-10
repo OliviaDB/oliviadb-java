@@ -39,6 +39,14 @@ public final class Path {
         return String.join(",", p);
     }
 
+    /** A path as the network API writes it (already encoded), as an answer names a node's: {@code Customer/C9/Note/~02}. */
+    public static Path of(String encoded) {
+        if (encoded.isEmpty()) {
+            throw new IllegalArgumentException("an empty path");
+        }
+        return new Path(encoded);
+    }
+
     public static Path root(String aggregate) {
         return new Path(enc(aggregate));
     }

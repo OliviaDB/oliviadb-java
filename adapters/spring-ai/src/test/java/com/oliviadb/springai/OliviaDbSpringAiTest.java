@@ -34,6 +34,18 @@ class OliviaDbSpringAiTest {
     }
 
     @Test
+    void readmeExample() {
+        var client = oliviadb();
+        var repository = new OliviaDbChatMemoryRepository(client);
+        var id = UUID.randomUUID().toString();
+        repository.saveAll(id, List.of(new UserMessage("Use email receipts.")));
+        assertEquals(
+                "Use email receipts.",
+                repository.findByConversationId(id).get(0).getText());
+        repository.deleteByConversationId(id);
+    }
+
+    @Test
     void chatMemoryRepositoryAndWindow() {
         List<String> root = root();
         OliviaDbChatMemoryRepository repo = new OliviaDbChatMemoryRepository(oliviadb(), root);

@@ -2,8 +2,36 @@
 package com.oliviadb.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.Optional;
+import java.util.OptionalLong;
 
-/** A problem document (RFC 9457) returned by the server. */
+/**
+ * A problem document (RFC 9457) returned by the server, or a transport failure the client reports in
+ * the same shape. Which one it is shows in the subtype, so that application code need not branch on
+ * {@link #status()} numbers:
+ *
+ * <ul>
+ *   <li>{@link NotFoundException} (404): the node, index or route does not exist;
+ *   <li>{@link ConflictException} (409): a version or unique-index conflict ({@link #index()}, {@link
+ *       #existing()});
+ *   <li>{@link PreconditionFailedException} (412): a precondition ({@code expected_version}, {@code
+ *       check}) did not hold;
+ *   <li>{@link ForbiddenException} (403): the access profile refuses ({@link #grant()}, {@link
+ *       #limit()});
+ *   <li>{@link InvalidRequestException} (400, 422): the request is wrong ({@link #field()}, {@link
+ *       #target()});
+ *   <li>{@link OutcomeUnknownException} (504): a write may or may not have been applied; read before
+ *       you write again. Timeouts and connections lost after the request was sent come as this
+ *       type too;
+ *   <li>{@link UnavailableException} (503): the request was <em>not</em> applied (the server was
+ *       not ready, or no connection could be made); sending it again is safe.
+ * </ul>
+ *
+ * Any other status is a plain {@code OliviaDbException}. The extension members of the problem
+ * document (core {@code docs/network-api.md}, "Problem documents") are read by {@link #index()},
+ * {@link #existing()}, {@link #grant()}, {@link #limit()}, {@link #field()} and {@link #target()};
+ * each is empty when the problem has no such member. {@link #problem()} is the whole document.
+ */
 public class OliviaDbException extends RuntimeException {
     private final int status;
     private final String type;
@@ -12,13 +40,35 @@ public class OliviaDbException extends RuntimeException {
     private final JsonNode problem;
 
     public OliviaDbException(int status, JsonNode problem) {
-        super(status + " " + problem.path("type").asText("") + ": "
-                + problem.path("detail").asText(""));
+        this(status, problem, null);
+    }
+
+    public OliviaDbException(int status, JsonNode problem, Throwable cause) {
+        super(
+                status + " " + problem.path("type").asText("") + ": "
+                        + problem.path("detail").asText(""),
+                cause);
         this.status = status;
         this.problem = problem;
         this.type = problem.path("type").asText("");
         this.detail = problem.path("detail").asText("");
         this.retryable = problem.path("retryable").asBoolean(false);
+    }
+
+    /** The exception of the right subtype for a problem the server sent. */
+    public static OliviaDbException of(int status, JsonNode problem) {
+        if ("outcome-unknown".equals(problem.path("type").asText("")) || status == 504) {
+            return new OutcomeUnknownException(status, problem, null);
+        }
+        return switch (status) {
+            case 404 -> new NotFoundException(status, problem);
+            case 409 -> new ConflictException(status, problem);
+            case 412 -> new PreconditionFailedException(status, problem);
+            case 403 -> new ForbiddenException(status, problem);
+            case 400, 422 -> new InvalidRequestException(status, problem);
+            case 503 -> new UnavailableException(status, problem, null);
+            default -> new OliviaDbException(status, problem);
+        };
     }
 
     public int status() {
@@ -37,7 +87,119 @@ public class OliviaDbException extends RuntimeException {
         return retryable;
     }
 
+    /** The whole problem document. */
     public JsonNode problem() {
         return problem;
+    }
+
+    /** The unique index of a 409 from an index. */
+    public Optional<String> index() {
+        return text("index");
+    }
+
+    /** The path of the node that already has the key (409 from a unique index). */
+    public Optional<String> existing() {
+        return text("existing");
+    }
+
+    /** The grant a 403 names (the one a listing went over). */
+    public Optional<String> grant() {
+        return text("grant");
+    }
+
+    /** The most nodes per call the grant gives (403 over a grant's limit). */
+    public OptionalLong limit() {
+        JsonNode n = problem.path("limit");
+        return n.canConvertToLong() ? OptionalLong.of(n.asLong()) : OptionalLong.empty();
+    }
+
+    /** The field of a reference to a node that does not exist (422), or of a failed check (412). */
+    public Optional<String> field() {
+        return text("field");
+    }
+
+    /** The node a reference names that does not exist (422). */
+    public Optional<String> target() {
+        return text("target");
+    }
+
+    private Optional<String> text(String member) {
+        JsonNode n = problem.path(member);
+        return n.isTextual() ? Optional.of(n.asText()) : Optional.empty();
+    }
+
+    /** 404: the node, index or route does not exist. */
+    public static class NotFoundException extends OliviaDbException {
+        NotFoundException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 409: a version conflict or a unique index that already has the key. */
+    public static class ConflictException extends OliviaDbException {
+        ConflictException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 412: a precondition of the request did not hold. */
+    public static class PreconditionFailedException extends OliviaDbException {
+        PreconditionFailedException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 403: the access profile refuses the request. */
+    public static class ForbiddenException extends OliviaDbException {
+        ForbiddenException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 400 or 422: the request is wrong. */
+    public static class InvalidRequestException extends OliviaDbException {
+        InvalidRequestException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /**
+     * The write may or may not have been applied (504, or a timeout or lost connection after the
+     * request was sent). Do not send it again blindly: read the data to find out, or use a request
+     * that carries its own idempotency (a check, an {@code expected_version}, a unique key).
+     */
+    public static class OutcomeUnknownException extends OliviaDbException {
+        OutcomeUnknownException(int status, JsonNode problem, Throwable cause) {
+            super(status, problem, cause);
+        }
+
+        /** The version the write is in, when the server said (it committed on one node). */
+        public OptionalLong version() {
+            JsonNode n = problem().path("version");
+            return n.canConvertToLong() ? OptionalLong.of(n.asLong()) : OptionalLong.empty();
+        }
+    }
+
+    /** 503: the request was not applied; sending it again, later or to another node, is safe. */
+    public static class UnavailableException extends OliviaDbException {
+        UnavailableException(int status, JsonNode problem, Throwable cause) {
+            super(status, problem, cause);
+        }
+    }
+
+    static OliviaDbException outcomeUnknown(String detail, Throwable cause) {
+        return new OutcomeUnknownException(504, synthetic("outcome-unknown", detail, false), cause);
+    }
+
+    static OliviaDbException unavailable(String detail, Throwable cause) {
+        return new UnavailableException(503, synthetic("unavailable", detail, true), cause);
+    }
+
+    private static JsonNode synthetic(String type, String detail, boolean retryable) {
+        return OliviaDbClient.JSON
+                .createObjectNode()
+                .put("type", type)
+                .put("detail", detail)
+                .put("retryable", retryable);
     }
 }

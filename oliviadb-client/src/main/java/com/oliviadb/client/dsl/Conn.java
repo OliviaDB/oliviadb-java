@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.oliviadb.client.NativeClient;
+import com.oliviadb.client.NativeTransport;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
 import java.util.ArrayList;
@@ -14,7 +15,7 @@ import java.util.Map;
 /** What requests go through: an HTTP client (with its failover and retries) or a native connection. */
 final class Conn {
     private final OliviaDbClient http;
-    private final NativeClient nat;
+    private final NativeTransport nat;
     /** Writer layouts read over HTTP ({@code GET /v1/layouts/{id}}), by id (empty: not known). */
     private final Map<String, java.util.Optional<List<ModelType.Numbered>>> layouts =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -27,7 +28,7 @@ final class Conn {
         this.nat = null;
     }
 
-    Conn(NativeClient nat) {
+    Conn(NativeTransport nat) {
         this.http = null;
         this.nat = nat;
     }
@@ -41,11 +42,9 @@ final class Conn {
         return "?" + String.join("&", q);
     }
 
+    /** An {@code Ack} is always a success: a failing route threw before it was made. */
     private static JsonNode checked(NativeClient.Ack a) {
-        if (a.status >= 200 && a.status < 300) {
-            return a.body;
-        }
-        throw new OliviaDbException(a.status, a.body);
+        return a.body;
     }
 
     /** A node, tree or listing as the network API's JSON (rows given in that form). */
@@ -124,8 +123,7 @@ final class Conn {
 
     private JsonNode changes0(List<String> paths, String from, Integer limit) {
         if (http == null) {
-            throw new UnsupportedOperationException(
-                    "a batch of the change stream is an HTTP request; over the native protocol use stream()");
+            throw new IllegalStateException("a batch of the change stream is an HTTP request (HttpDb)");
         }
         List<String> q = new ArrayList<>();
         paths.forEach(p -> q.add("path=" + Path.enc(p)));
@@ -139,8 +137,7 @@ final class Conn {
     /** The native protocol's change stream. */
     NativeClient.Changes stream(List<String> paths, String from) {
         if (nat == null) {
-            throw new UnsupportedOperationException(
-                    "the change stream as it comes needs the native protocol; over HTTP read batches with send()");
+            throw new IllegalStateException("the change stream as it comes needs the native protocol (NativeDb)");
         }
         return nat.changes(paths, from);
     }

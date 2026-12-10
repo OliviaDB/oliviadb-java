@@ -151,7 +151,8 @@ class ConcurrencyTest {
         n.close();
         assertEquals("eof", next(seen));
         assertTrue(n.isClosed());
-        UncheckedIOException e = assertThrows(UncheckedIOException.class, () -> n.write("POST", "Shelf/x", empty()));
+        OliviaDbException e =
+                assertThrows(OliviaDbException.UnavailableException.class, () -> n.write("POST", "Shelf/x", empty()));
         assertTrue(e.getMessage().contains("closed by the client"), e.getMessage());
     }
 
@@ -171,7 +172,7 @@ class ConcurrencyTest {
             Future<?> f = ex.submit(() -> n.write("POST", "Shelf/x", empty()));
             java.util.concurrent.ExecutionException e =
                     assertThrows(java.util.concurrent.ExecutionException.class, () -> f.get(LIMIT_S, TimeUnit.SECONDS));
-            assertInstanceOf(UncheckedIOException.class, e.getCause());
+            assertInstanceOf(OliviaDbException.UnavailableException.class, e.getCause());
         } finally {
             ex.shutdownNow();
         }

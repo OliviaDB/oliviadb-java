@@ -2,4 +2,13 @@
 package com.oliviadb.client.dsl;
 
 /** A listing the profile grants. */
-public interface CanList {}
+public interface CanList {
+    /**
+     * The most nodes per call the grant gives, or null for no limit. A listing without {@code
+     * limit(n)} asks for this many (the server's default of 100 would be refused over a smaller
+     * grant), and {@code limit(n)} above it throws before anything is sent.
+     */
+    default Integer grantLimit() {
+        return null;
+    }
+}

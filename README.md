@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.3.0` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.4.0` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.3.0
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.4.0
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.3.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.4.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -91,13 +91,33 @@ protocol. An operation the profile does not grant does not compile.
 
 ```java
 // oliviadb codegen bank.olv --lang java --out src/main/java --package com.example.bank
-var db = new BankDb(OliviaDbClient.builder(uri).apiKey(key).build());   // or a NativeClient
+var db = new BankDb(OliviaDbClient.builder(uri).apiKey(key).build());   // or a NativeClient or a NativePool
 Customer c = db.get(Customer.key("42")).tree().send();
 db.txn(t -> {
     t.update(Customer.key("42").account("1001"), a -> a.addBalance(new BigDecimal("-10.00")));
     t.update(Customer.key("42").account("1002"), a -> a.addBalance(new BigDecimal("10.00")));
 });
 Optional<Customer> owner = db.lookup(Index.cardByPan("5500000000000004")).send();
+```
+
+A model keeps the path the answer named for it: `entry.path()`, and `entry.node()` for the typed
+path, so a child read in a tree can be addressed (`db.delete(entry.node())`).
+
+A watch is a batch of changes over HTTP and a stream over the native protocol, and the generated
+classes keep them apart: `BankHttpDb.watch(..).send()` and `BankNativeDb.watch(..).stream()` (both
+generated for a profile that grants a watch). `watch(..).send()` over a native connection does not
+compile.
+
+Over the native protocol, a service that outlives server restarts takes a pool instead of one
+connection: it opens connections when requests need them, replaces one that ended, tries the
+nodes in order (the new primary after a failover), sends a read again once and never a write
+that was sent and got no answer (that is an `OutcomeUnknownException`: read before you write again).
+
+```java
+try (var pool = NativePool.tcp(List.of("db1:7000", "db2:7000"), "token", key, 4)) {
+    var db = new BankNativeDb(pool);
+    ...
+}
 ```
 
 ## What is here

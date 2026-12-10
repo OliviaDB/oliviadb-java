@@ -42,11 +42,14 @@ import javax.net.ssl.SSLContext;
  * {@link java.net.http.HttpClient} keeps and reuses connections for all of them. Do not build one
  * per request and do not pool clients. Calls block the calling thread (virtual threads are fine).
  *
- * <p><b>Lifecycle.</b> Nothing to open or close: connections are made when needed, so the next
- * request after a server restart connects again; with several nodes a refused connection or a
- * retryable 503 moves the client to the node the answer names as primary (failover).
+ * <p><b>Lifecycle.</b> Nothing to open: connections are made when needed, so the next request
+ * after a server restart connects again; with several nodes a refused connection or a retryable
+ * 503 moves the client to the node the answer names as primary (failover). A process keeps one
+ * client and never closes it; a test or tool that builds clients for short-lived servers closes
+ * each ({@link #close}, or try-with-resources) to release the selector thread and the pooled
+ * connections of its {@link java.net.http.HttpClient}.
  */
-public final class OliviaDbClient {
+public final class OliviaDbClient implements AutoCloseable {
     private final java.util.List<URI> bases;
     private volatile int cur;
     private final String auth;
@@ -71,6 +74,25 @@ public final class OliviaDbClient {
         this.timeout = b.timeout;
     }
 
+    private volatile boolean closed;
+
+    /**
+     * Releases the connections and threads of the underlying {@link java.net.http.HttpClient}:
+     * requests in flight fail and later ones throw {@link IllegalStateException}. On JDK 21 and later
+     * this calls {@code HttpClient.shutdownNow()}; on older JDKs, whose client has no such method,
+     * it only marks this client closed (the client's resources are freed when it is garbage
+     * collected). Closing twice is harmless.
+     */
+    @Override
+    public void close() {
+        closed = true;
+        try {
+            HttpClient.class.getMethod("shutdownNow").invoke(http);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // JDK 17 to 20: no HttpClient.shutdownNow; nothing to release by hand
+        }
+    }
+
     public static Builder builder(URI base) {
         return new Builder(java.util.List.of(base));
     }
@@ -92,6 +114,7 @@ public final class OliviaDbClient {
         private String token;
         private String apiKey;
         private SSLContext ssl;
+        private java.nio.file.Path caFile;
         private int retries = 3;
         private String traceparent;
         private Duration timeout = Duration.ofSeconds(30);
@@ -113,6 +136,19 @@ public final class OliviaDbClient {
 
         public Builder sslContext(SSLContext c) {
             this.ssl = c;
+            this.caFile = null;
+            return this;
+        }
+
+        /**
+         * Trust the certificates of this PEM file (the server's own certificate, or the CA that
+         * signed it) instead of the JDK's trusted roots; the same option as {@link
+         * NativeClient.TlsOptions#caFile}. An unreadable file or one with no certificate fails at
+         * {@link #build()}. Replaces {@link #sslContext}.
+         */
+        public Builder caFile(java.nio.file.Path pem) {
+            this.caFile = Objects.requireNonNull(pem);
+            this.ssl = null;
             return this;
         }
 
@@ -135,6 +171,13 @@ public final class OliviaDbClient {
             if ((token == null) == (apiKey == null)) {
                 throw new IllegalArgumentException("give either token or apiKey");
             }
+            if (caFile != null) {
+                try {
+                    ssl = NativeClient.trusting(caFile);
+                } catch (java.security.GeneralSecurityException | IOException e) {
+                    throw new IllegalArgumentException("caFile " + caFile + ": " + e.getMessage(), e);
+                }
+            }
             return new OliviaDbClient(this);
         }
     }
@@ -152,6 +195,9 @@ public final class OliviaDbClient {
     }
 
     private JsonNode send(String method, String path, Object body) {
+        if (closed) {
+            throw new IllegalStateException("the client is closed");
+        }
         String b;
         try {
             b = body == null ? null : JSON.writeValueAsString(body);
@@ -172,9 +218,24 @@ public final class OliviaDbClient {
             try {
                 resp = http.send(r.build(), HttpResponse.BodyHandlers.ofString());
             } catch (IOException e) {
-                // A node that is down: the next one (only when there is another).
+                // Before the request left this machine (no connection, no TLS): nothing was
+                // applied, any request may go to the next node. After that the node may have
+                // applied it: only a request that does no harm twice is sent again, any other
+                // ends as "outcome unknown" (the caller reads before it writes again).
+                boolean notSent = notSent(e);
+                boolean again = notSent || retrySafe(method, path, body);
+                if (!again) {
+                    throw OliviaDbException.outcomeUnknown(
+                            method + " " + path + ": no answer (" + describe(e)
+                                    + "); the request may have been applied: read before you write again",
+                            e);
+                }
                 if (n == 1 || attempt >= budget) {
-                    throw new UncheckedIOException(e);
+                    throw OliviaDbException.unavailable(
+                            method + " " + path + ": "
+                                    + (notSent ? "" : "no answer (a read, nothing was applied): ")
+                                    + describe(e),
+                            e);
                 }
                 attempt++;
                 next(null);
@@ -190,7 +251,7 @@ public final class OliviaDbClient {
             if (resp.statusCode() < 400) {
                 return v;
             }
-            OliviaDbException ex = new OliviaDbException(resp.statusCode(), v);
+            OliviaDbException ex = OliviaDbException.of(resp.statusCode(), v);
             if (ex.retryable() && attempt < budget) {
                 attempt++;
                 next(resp.headers().firstValue("oliviadb-primary").orElse(null));
@@ -203,6 +264,54 @@ public final class OliviaDbClient {
             }
             throw ex;
         }
+    }
+
+    /** A failure before the request was sent: connect refused or timed out, TLS handshake. */
+    private static boolean notSent(IOException e) {
+        return e instanceof java.net.ConnectException
+                || e instanceof java.net.http.HttpConnectTimeoutException
+                || e instanceof javax.net.ssl.SSLHandshakeException
+                || e instanceof java.net.UnknownHostException;
+    }
+
+    private static String describe(IOException e) {
+        return e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+    }
+
+    /**
+     * Whether a request may be sent again after it was sent and no answer came: reads (GET, HEAD and
+     * the POST routes that only read), and the one write the server makes idempotent, {@code
+     * POST /v1/memory/remember} with a {@code step_id} (the same step sent again replays the first
+     * call's result; the server's {@code Idempotency-Key} header is honoured for that route only).
+     * Every other write is not: it may have been applied.
+     */
+    static boolean retrySafe(String method, String path, Object body) {
+        if ("GET".equals(method) || "HEAD".equals(method)) {
+            return true;
+        }
+        if (!"POST".equals(method)) {
+            return false;
+        }
+        String p = path.contains("?") ? path.substring(0, path.indexOf('?')) : path;
+        if ("/v1/memory/remember".equals(p)) {
+            return body instanceof Map<?, ?> m && m.get("step_id") != null
+                    || body instanceof ObjectNode o && o.hasNonNull("step_id");
+        }
+        return p.startsWith("/v1/search/")
+                || switch (p) {
+                    case "/v1/data/recall",
+                            "/v1/memory/expand",
+                            "/v1/memory/query",
+                            "/v1/memory/read",
+                            "/v1/memory/recall",
+                            "/v1/memory/search",
+                            "/v1/state/get",
+                            "/v1/state/list",
+                            "/v1/state/namespaces",
+                            "/v1/state/search",
+                            "/v1/admin/subjects/export" -> true;
+                    default -> false;
+                };
     }
 
     private void next(String primary) {
@@ -328,6 +437,52 @@ public final class OliviaDbClient {
     /** First call: {input_required, request_state}; after the confirmation, call again with requestState. */
     public JsonNode eraseSubject(String entity, String requestState) {
         return send("POST", "/v1/admin/subjects/erase", args("entity", entity, "request_state", requestState));
+    }
+
+    /** The numbered fields of a registered writer layout (read scope). */
+    public JsonNode layoutGet(String id) {
+        return send("GET", "/v1/layouts/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
+    }
+
+    /** List registered layouts (admin). */
+    public JsonNode adminLayouts() {
+        return send("GET", "/v1/admin/layouts", null);
+    }
+
+    /** Retrieve a registered layout and its sources by id (admin). */
+    public JsonNode adminLayouts(String id) {
+        return send("GET", "/v1/admin/layouts/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
+    }
+
+    /**
+     * Irreversibly erase an aggregate subject (admin). It needs the confirmation of another principal
+     * with the admin profile: this call answers 202 with {@code input_required} and a {@code
+     * request_state}; after the other principal confirmed at the URL, call {@link #aggEraseSubject(String,
+     * String, String)} with that state.
+     */
+    public JsonNode aggEraseSubject(String aggregate, String subject) {
+        return aggEraseSubject(aggregate, subject, null);
+    }
+
+    /** The erasure confirmed by another admin principal: the {@code request_state} of the first call. */
+    public JsonNode aggEraseSubject(String aggregate, String subject, String requestState) {
+        return send(
+                "POST",
+                "/v1/admin/aggregates/erase",
+                args("aggregate", aggregate, "subject", subject, "request_state", requestState));
+    }
+
+    /** The operator report (stats or check; admin). */
+    public JsonNode adminReport(String which) {
+        if (!"stats".equals(which) && !"check".equals(which)) {
+            throw new IllegalArgumentException("the reports are stats and check");
+        }
+        return send("GET", "/v1/admin/" + which, null);
+    }
+
+    /** Compact deleted recall-index entries out of the live files (admin). */
+    public JsonNode memoryIndexPurge() {
+        return send("POST", "/v1/admin/memory/index/purge", Map.of());
     }
 
     // ---- paths and layer 1 -----------------------------------------------------------
@@ -593,14 +748,14 @@ public final class OliviaDbClient {
         try {
             resp = http.send(r.build(), HttpResponse.BodyHandlers.ofLines());
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            throw OliviaDbException.unavailable("GET " + r.build().uri().getPath() + ": " + describe(e), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
         try (Stream<String> lines = resp.body()) {
             if (resp.statusCode() >= 400) {
-                throw new OliviaDbException(resp.statusCode(), parse(String.join("\n", lines.toList())));
+                throw OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
             }
             String eid = null;
             List<String> data = new ArrayList<>();

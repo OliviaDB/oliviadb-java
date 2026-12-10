@@ -37,8 +37,17 @@ public class Db {
         this.conn = new Conn(client);
     }
 
-    public Db(NativeClient client) {
+    /**
+     * A typed client over a native connection ({@link NativeClient}) or a {@link
+     * com.oliviadb.client.NativePool} that connects again after a restart.
+     */
+    public Db(com.oliviadb.client.NativeTransport client) {
         this.conn = new Conn(client);
+    }
+
+    /** What the watch of {@link HttpDb} and {@link NativeDb} sends through. */
+    final Conn conn() {
+        return conn;
     }
 
     /** Read a node with its subtree when asked ({@code tree()}). */
@@ -53,21 +62,23 @@ public class Db {
 
     /** A page of a listing. */
     public <M, C extends CanList & CollPath<M, ?>> ListReq<M> list(C c) {
-        return new ListReq<>(conn, c.path(), n -> c.type().decode(n, conn::layoutFields));
+        return new ListReq<>(conn, c.path(), n -> c.type().decode(n, conn::layoutFields), c.grantLimit());
     }
 
-    /** The record an index with {@code unique} finds: its root, or empty. */
-    public <R> Request<Optional<R>> lookup(Unique<R> k) {
+    /**
+     * The node an index with {@code unique} finds, or empty: its path (for an index on a child type,
+     * which child), its record's path and the record's root. The root is null when the profile does
+     * not show it, as with {@link #lookup(Many)}.
+     */
+    public <R> Request<Optional<LookupHit<R>>> lookup(Unique<R> k) {
         return () -> {
             List<Conn.Hit> hits = conn.lookup(k.index(), k.key());
             if (hits.isEmpty()) {
                 return Optional.empty();
             }
             Conn.Hit h = hits.get(0);
-            if (h.root() == null) {
-                throw new DecodeException(h.record() + ": the profile does not show the record's root");
-            }
-            return Optional.of(k.root().decode(h.root(), conn::layoutFields));
+            return Optional.of(new LookupHit<>(
+                    h.path(), h.record(), h.root() == null ? null : k.root().decode(h.root(), conn::layoutFields)));
         };
     }
 
@@ -105,12 +116,6 @@ public class Db {
         return new Delete(conn, p.path());
     }
 
-    /** The change stream under the paths, from {@code start}, {@code now} or a position. */
-    @SafeVarargs
-    public final <C> WatchReq<C> watch(CanWatch<C>... paths) {
-        return new WatchReq<>(conn, List.of(paths));
-    }
-
     /** A node of any type, by an untyped path. */
     public UntypedGet getUntyped(Path p) {
         return new UntypedGet(conn, p);
@@ -118,7 +123,7 @@ public class Db {
 
     /** A page of a listing, by an untyped path. */
     public ListReq<Node> listUntyped(Path p) {
-        return new ListReq<>(conn, p, Node::of);
+        return new ListReq<>(conn, p, Node::of, null);
     }
 
     /**
@@ -160,15 +165,29 @@ public class Db {
     }
 
     public Written txn(Consumer<Txn> f) {
+        return txnValue(t -> {
+                    f.accept(t);
+                    return null;
+                })
+                .written();
+    }
+
+    /**
+     * Like {@link #txn}, for a function that computes something while it collects (the key it
+     * chose, a value it read): the value of the run that was sent comes back with the answer, so
+     * that nothing needs to leave the function through a captured holder. The answer's {@link
+     * Written#results} has the path (and a twin's ordinal) of every operation.
+     */
+    public <T> Written.Done<T> txnValue(java.util.function.Function<Txn, T> f) {
         OliviaDbException last = null;
         for (int i = 0; i <= TXN_RETRIES; i++) {
             Txn t = new Txn(this);
-            f.accept(t);
+            T value = f.apply(t);
             ObjectNode body = Conn.object();
             ArrayNode ops = body.putArray("ops");
             t.ops.forEach(ops::add);
             try {
-                return written(conn.txn(body));
+                return new Written.Done<>(value, written(conn.txn(body)));
             } catch (OliviaDbException e) {
                 if (e.status() != 412) {
                     throw e;
@@ -194,7 +213,14 @@ public class Db {
 
     static Written written(JsonNode v) {
         JsonNode p = v.get("path");
-        return new Written(version(v), p != null && p.isTextual() ? p.textValue() : null);
+        List<Written.Result> results = new ArrayList<>();
+        for (JsonNode r : v.path("results")) {
+            results.add(new Written.Result(
+                    r.path("op").asText(""),
+                    r.hasNonNull("path") ? r.path("path").asText() : null,
+                    r));
+        }
+        return new Written(version(v), p != null && p.isTextual() ? p.textValue() : null, List.copyOf(results));
     }
 
     /** An insert's path (the collection's, with the new node's level) and body. */
@@ -303,10 +329,16 @@ public class Db {
         private final java.util.function.Function<JsonNode, M> decode;
         private final Map<String, String> params = new LinkedHashMap<>();
 
-        ListReq(Conn conn, Path path, java.util.function.Function<JsonNode, M> decode) {
+        private final Integer grant;
+
+        ListReq(Conn conn, Path path, java.util.function.Function<JsonNode, M> decode, Integer grant) {
             this.conn = conn;
             this.path = path;
             this.decode = decode;
+            this.grant = grant;
+            if (grant != null) {
+                params.put("limit", Integer.toString(grant));
+            }
         }
 
         /** After the key with these first parts. */
@@ -331,7 +363,12 @@ public class Db {
             return this;
         }
 
+        /** At most {@code n} nodes; above the profile's grant it throws {@link IllegalArgumentException} (the server would refuse it). */
         public ListReq<M> limit(int n) {
+            if (grant != null && n > grant) {
+                throw new IllegalArgumentException(
+                        "limit " + n + ": the profile grants at most " + grant + " nodes per call of this listing");
+            }
             params.put("limit", Integer.toString(n));
             return this;
         }
@@ -452,16 +489,38 @@ public class Db {
         }
     }
 
-    /** A watch of the change stream. */
-    public static final class WatchReq<C> implements Request<Changes<C>> {
-        private final Conn conn;
-        private final List<CanWatch<C>> paths;
-        private String from = "now";
+    /** The paths' types and texts a watch sends and decodes by. */
+    abstract static class Watched<C> {
+        final Conn conn;
+        final List<CanWatch<C>> paths;
+        String from = "now";
+
+        Watched(Conn conn, List<CanWatch<C>> paths) {
+            this.conn = conn;
+            this.paths = paths;
+        }
+
+        Map<String, ModelType<? extends C>> types() {
+            Map<String, ModelType<? extends C>> t = new LinkedHashMap<>();
+            paths.forEach(p -> t.putAll(p.watchTypes()));
+            return t;
+        }
+
+        List<String> texts() {
+            return paths.stream().map(p -> p.path().text()).toList();
+        }
+    }
+
+    /**
+     * A watch of the change stream over HTTP ({@link HttpDb#watch}): {@link #send} reads one batch.
+     * The native protocol streams instead ({@link NativeDb#watch}); there is no {@code send} there,
+     * so a batch over a native connection does not compile.
+     */
+    public static final class WatchReq<C> extends Watched<C> implements Request<Changes<C>> {
         private Integer limit;
 
         WatchReq(Conn conn, List<CanWatch<C>> paths) {
-            this.conn = conn;
-            this.paths = paths;
+            super(conn, paths);
         }
 
         /** From {@code start}, {@code now} (the default) or a record's position. */
@@ -475,20 +534,9 @@ public class Db {
             return this;
         }
 
-        private Map<String, ModelType<? extends C>> types() {
-            Map<String, ModelType<? extends C>> t = new LinkedHashMap<>();
-            paths.forEach(p -> t.putAll(p.watchTypes()));
-            return t;
-        }
-
-        private List<String> texts() {
-            return paths.stream().map(p -> p.path().text()).toList();
-        }
-
         /**
          * One batch: the changes after {@code from} up to {@code limit}, and the position after them
-         * ({@code GET /v1/changes}, HTTP). The native protocol streams changes instead: {@link
-         * #stream}.
+         * ({@code GET /v1/changes}).
          */
         @Override
         public Changes<C> send() {
@@ -500,11 +548,25 @@ public class Db {
             }
             return new Changes<>(List.copyOf(out), v.path("position").asText(""));
         }
+    }
 
-        /**
-         * The changes as they come, over the native protocol's change stream, until it is closed (the
-         * stream is then cancelled). Over HTTP, read batches with {@link #send}.
-         */
+    /**
+     * A watch of the change stream over the native protocol ({@link NativeDb#watch}): {@link
+     * #stream} delivers the changes as they come. Over HTTP, read batches with {@link
+     * HttpDb#watch}; there is no {@code stream} there, so it does not compile.
+     */
+    public static final class StreamReq<C> extends Watched<C> {
+        StreamReq(Conn conn, List<CanWatch<C>> paths) {
+            super(conn, paths);
+        }
+
+        /** From {@code start}, {@code now} (the default) or a record's position. */
+        public StreamReq<C> from(String position) {
+            this.from = position;
+            return this;
+        }
+
+        /** The changes as they come, until the stream is closed (it is then cancelled). */
         public ChangeStream<C> stream() {
             return new ChangeStream<>(conn.stream(texts(), from), types(), conn::layoutFields);
         }

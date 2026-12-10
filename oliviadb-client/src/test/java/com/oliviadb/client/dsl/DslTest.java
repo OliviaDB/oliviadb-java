@@ -13,7 +13,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -48,36 +47,18 @@ class DslTest {
 
     record Account(String number, BigDecimal balance, Kind kind) {}
 
-    static final F KIND = new F(
-            "kind",
-            Values.STR,
-            true,
-            Map.of(
+    static final ModelType<Account> ACCOUNT = ModelType.<Account>of("Customer/Account", "sha256:aa")
+            .key("number", FieldType.string(10))
+            .field(1, "balance", FieldType.decimal(18, 2))
+            .variant(2, "kind", FieldType.members("a", "A", "b", "B"), true)
+            .caze(
                     "a",
-                    new F.CaseType(
-                            Kind.A.class,
-                            Map.of("x", F.of("x_val", Values.STR, true)),
-                            m -> new Kind.A((String) m.get("x"))),
-                    "b",
-                    new F.CaseType(Kind.B.class, Map.of(), m -> new Kind.B())));
-    static final ModelType<Account> ACCOUNT = new ModelType<>(
-            "Customer/Account",
-            "sha256:aa",
-            List.of(
-                    new ModelType.Numbered(1, "balance", "decimal(18,2)"),
-                    new ModelType.Numbered(
-                            2,
-                            "kind",
-                            "{\"enum\":[{\"name\":\"a\",\"value\":\"A\"},{\"name\":\"b\",\"value\":\"B\"}]}"),
-                    new ModelType.Numbered(3, "x_val", "string(4)"),
-                    new ModelType.Numbered(5, "memo", "string(10)")),
-            Map.of("number", F.of("number", Values.STR, true)),
-            false,
-            Map.of("balance", F.of("balance", Values.DECIMAL, true), "kind", KIND),
-            Map.of(),
-            Map.of("balance", F.of("balance", Values.DECIMAL, true), "kind", KIND),
-            List.of("balance", "kind"),
-            m -> new Account((String) m.get("number"), (BigDecimal) m.get("balance"), (Kind) m.get("kind")));
+                    Kind.A.class,
+                    m -> new Kind.A(m.str("x")),
+                    c -> c.field(3, "x_val", FieldType.string(4)).component("x"))
+            .caze("b", Kind.B.class, m -> new Kind.B(), c -> {})
+            .optional(5, "memo", FieldType.string(10))
+            .build(m -> new Account(m.str("number"), m.decimal("balance"), m.req("kind", Kind.class)));
 
     @Test
     void valuesAsTheNetworkApiWritesThem() {
@@ -211,23 +192,12 @@ class DslTest {
     record EntryColl(Path path) implements CollPath<Entry, Entry> {
         @Override
         public ModelType<Entry> type() {
-            // The key table in the order opposite to the declared one: a Map.ofEntries in
-            // generated code iterates in either order, depending on the JVM run.
-            Map<String, F> key = new LinkedHashMap<>();
-            key.put("seq", F.of("seq", Values.INT32, true));
-            key.put("posted", F.of("posted", Values.TIMESTAMP, true));
-            Map<String, F> decl = Map.of("amount", F.of("amount", Values.DECIMAL, true));
-            return new ModelType<>(
-                    "Customer/Account/Entry",
-                    "sha256:bb",
-                    List.of(new ModelType.Numbered(1, "amount", "decimal(18,2)")),
-                    key,
-                    false,
-                    decl,
-                    Map.of(),
-                    decl,
-                    List.of("amount"),
-                    m -> new Entry((Instant) m.get("posted"), (Integer) m.get("seq"), (BigDecimal) m.get("amount")));
+            // The key parts keep the order they were declared in (the path joins them so).
+            return ModelType.<Entry>of("Customer/Account/Entry", "sha256:bb")
+                    .key("seq", FieldType.INT32)
+                    .key("posted", FieldType.TIMESTAMP)
+                    .field(1, "amount", FieldType.decimal(18, 2))
+                    .build(m -> new Entry(m.timestamp("posted"), m.int32("seq"), m.decimal("amount")));
         }
     }
 

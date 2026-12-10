@@ -25,6 +25,16 @@ class OliviaDbChatMemoryStoreTest {
     }
 
     @Test
+    void readmeExample() {
+        var client = oliviadb();
+        var store = new OliviaDbChatMemoryStore(client);
+        var id = UUID.randomUUID().toString();
+        store.updateMessages(id, List.of(UserMessage.from("Use email receipts.")));
+        assertEquals(List.of(UserMessage.from("Use email receipts.")), store.getMessages(id));
+        store.deleteMessages(id);
+    }
+
+    @Test
     void storeAndWindowMemory() {
         List<String> ns = List.of("lc4j-chat", UUID.randomUUID().toString());
         OliviaDbChatMemoryStore store = new OliviaDbChatMemoryStore(oliviadb(), ns);

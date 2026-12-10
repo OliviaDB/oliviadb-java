@@ -25,5 +25,5 @@ public record F(String name, Function<JsonNode, Object> conv, boolean required, 
      * @param fields its fields
      * @param make the record from the values by the language's names
      */
-    public record CaseType(Class<?> cls, Map<String, F> fields, Function<Map<String, Object>, Object> make) {}
+    public record CaseType(Class<?> cls, Map<String, F> fields, Function<Row, Object> make) {}
 }

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.oliviadb.client.dsl.Db;
+import com.oliviadb.gen.sdk.sdk.Book;
 import com.oliviadb.gen.sdk.sdk.SdkDb;
 import com.oliviadb.gen.sdk.sdk.Shelf;
 import com.oliviadb.spring.client.AggregateTemplate;
@@ -89,6 +90,20 @@ abstract class ClientTests {
                 .tag("outcome", "412")
                 .timer();
         assertTrue(t != null && t.count() >= 1, "the 412 is measured");
+    }
+
+    @Test
+    void aChildReadInATreeKnowsItsPathAndCanBeDeletedByIt() {
+        // Issue 32: the answer names every node's path; the model keeps it.
+        String a = id();
+        shelves.insert(new Shelf.New(a, "with books", 0));
+        aggregates.insert(Shelf.key(a).books(), new Book.New("978-1", "A title", new java.math.BigDecimal("9.50")));
+        Shelf s = aggregates.tree(Shelf.key(a));
+        Book b = s.books().get(0);
+        assertEquals("Shelf/" + a + "/Book/978-1", b.path().text());
+        assertEquals("Shelf/" + a, s.path().text());
+        aggregates.delete(b.node());
+        assertTrue(aggregates.tree(Shelf.key(a)).books().isEmpty(), "deleted by the path the child carried");
     }
 
     @Test

@@ -77,6 +77,35 @@ class OliviaDbClientTest {
     }
 
     @Test
+    void operatorRoutesUseTheHttpRights() {
+        String adminKey = System.getenv("OLIVIADB_ADMIN_KEY");
+        String agentKey = System.getenv("OLIVIADB_API_KEY");
+        OliviaDbClient admin = client(adminKey);
+        assertTrue(admin.adminReport("stats").path("trees").isArray());
+        assertEquals("clean", admin.adminReport("check").path("result").asText());
+        assertTrue(admin.adminLayouts().path("layouts").isArray());
+        assertThrows(IllegalArgumentException.class, () -> admin.adminReport("typo"));
+        if (!agentKey.equals(adminKey)) {
+            OliviaDbClient agent = client(agentKey);
+            assertEquals(
+                    403,
+                    assertThrows(OliviaDbException.class, () -> agent.adminReport("stats"))
+                            .status());
+            assertEquals(
+                    403,
+                    assertThrows(OliviaDbException.class, agent::adminLayouts).status());
+            assertEquals(
+                    403,
+                    assertThrows(OliviaDbException.class, () -> agent.aggEraseSubject("Shelf", "S1"))
+                            .status());
+            assertEquals(
+                    403,
+                    assertThrows(OliviaDbException.class, agent::memoryIndexPurge)
+                            .status());
+        }
+    }
+
+    @Test
     void errorsAreProblems() {
         OliviaDbException e =
                 assertThrows(OliviaDbException.class, () -> client("wrong").recall("x", 100));

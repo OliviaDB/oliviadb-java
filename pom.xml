@@ -6,11 +6,12 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-java-build</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
   <packaging>pom</packaging>
   <name>OliviaDB for Java (all modules)</name>
   <modules>
     <module>oliviadb-client</module>
+    <module>examples</module>
     <module>adapters/langchain4j</module>
     <module>adapters/spring-ai</module>
     <module>dli</module>
