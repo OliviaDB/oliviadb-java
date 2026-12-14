@@ -14,6 +14,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 import org.junit.jupiter.api.Test;
@@ -36,7 +40,11 @@ class NativePoolTest {
         /** An ERROR frame, 503 with retryable true, then the connection ends. */
         REFUSE_RETRY,
         /** Not used by a test that needs a quiet connection. */
-        UNUSED
+        UNUSED,
+        /** 200 after 40 ms, or 429 when more than READY's max_streams are in flight. */
+        SLOW,
+        /** Accepts the connection and says nothing at all. */
+        SILENT
     }
 
     /** A server whose n-th connection behaves as {@code modes} says; counts connections and requests. */
@@ -45,8 +53,19 @@ class NativePoolTest {
         final AtomicInteger connections = new AtomicInteger();
         final AtomicInteger requests = new AtomicInteger();
         final List<Socket> sockets = new CopyOnWriteArrayList<>();
+        int maxFrame = 1 << 20;
+        int maxStreams = 0;
+        final AtomicInteger inflight = new AtomicInteger();
+        final AtomicInteger peak = new AtomicInteger();
 
         Server(IntFunction<Mode> modes) throws IOException {
+            this(modes, 1 << 20, 0);
+        }
+
+        /** READY gives {@code maxFrame} and, when above 0, {@code max_streams}. */
+        Server(IntFunction<Mode> modes, int maxFrame, int maxStreams) throws IOException {
+            this.maxFrame = maxFrame;
+            this.maxStreams = maxStreams;
             ss = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
             Thread t = new Thread(() -> {
                 try {
@@ -69,12 +88,28 @@ class NativePoolTest {
         private void serve(Socket s, Mode mode) {
             try (s) {
                 s.setSoTimeout(30_000);
+                if (mode == Mode.SILENT) {
+                    s.getInputStream().read(); // until the client gives up
+                    return;
+                }
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 OutputStream out = s.getOutputStream();
                 NativeFailuresTest.readFrame(in);
                 NativeFailuresTest.readFrame(in);
-                out.write(
-                        NativeFailuresTest.frame(0x02, 1, new byte[] {0, 1, 4, 't', 'e', 's', 't', 0, 0x10, 0, 0, 0}));
+                java.io.ByteArrayOutputStream ready = new java.io.ByteArrayOutputStream();
+                ready.write(new byte[] {0, 1, 4, 't', 'e', 's', 't'});
+                ready.write(java.nio.ByteBuffer.allocate(4).putInt(maxFrame).array());
+                if (maxStreams > 0) {
+                    byte[] v = Integer.toString(maxStreams).getBytes();
+                    ready.write(1);
+                    ready.write(11);
+                    ready.write("max_streams".getBytes());
+                    ready.write(v.length);
+                    ready.write(v);
+                } else {
+                    ready.write(0);
+                }
+                out.write(NativeFailuresTest.frame(0x02, 1, ready.toByteArray()));
                 out.write(NativeFailuresTest.frame(0x04, 1, new byte[] {1, 't', 1, 'p'}));
                 out.flush();
                 while (true) {
@@ -88,6 +123,27 @@ class NativePoolTest {
                     requests.incrementAndGet();
                     switch (mode) {
                         case OK -> out.write(NativeFailuresTest.frame(0x13, f[1], ok()));
+                        case SLOW -> {
+                            int now = inflight.incrementAndGet();
+                            peak.accumulateAndGet(now, Math::max);
+                            int stream = f[1];
+                            Thread t = new Thread(() -> {
+                                try {
+                                    Thread.sleep(40);
+                                    inflight.decrementAndGet();
+                                    synchronized (out) {
+                                        byte[] body = now > maxStreams ? status429() : ok();
+                                        out.write(
+                                                NativeFailuresTest.frame(now > maxStreams ? 0x14 : 0x13, stream, body));
+                                        out.flush();
+                                    }
+                                } catch (IOException | InterruptedException e) {
+                                    // the test ended
+                                }
+                            });
+                            t.setDaemon(true);
+                            t.start();
+                        }
                         case NOT_FOUND ->
                             out.write(NativeFailuresTest.frame(
                                     0x14, f[1], NativeFailuresTest.status(404, "not-found", "x")));
@@ -117,6 +173,15 @@ class NativePoolTest {
             } catch (IOException e) {
                 // the test ended
             }
+        }
+
+        static byte[] status429() {
+            byte[] j = "{\"status\":429,\"type\":\"too-many\",\"detail\":\"x\",\"retryable\":true}".getBytes();
+            return java.nio.ByteBuffer.allocate(3 + j.length)
+                    .putShort((short) 429)
+                    .put((byte) j.length)
+                    .put(j)
+                    .array();
         }
 
         static byte[] ok() {
@@ -214,6 +279,22 @@ class NativePoolTest {
     }
 
     @Test
+    void anAsyncTransactionWithNoAnswerIsNeverResent() throws Exception {
+        try (Server s = new Server(n -> n == 0 ? Mode.CLOSE : Mode.OK);
+                NativePool p = pool(s, 1)) {
+            var result = p.txnAsync(empty());
+            assertInstanceOf(
+                    OliviaDbException.OutcomeUnknownException.class,
+                    assertThrows(
+                                    java.util.concurrent.ExecutionException.class,
+                                    () -> result.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                            .getCause());
+            assertEquals(1, s.connections.get());
+            assertEquals(1, s.requests.get());
+        }
+    }
+
+    @Test
     void aWriteTheServerRefusedIsNotSentAgainUnlessItSaysItMayBe() throws Exception {
         // 503 with retryable false, then the connection ends: the refusal was an answer, the
         // ended connection is not a request that never left.
@@ -254,6 +335,223 @@ class NativePoolTest {
         down.close();
         try (NativePool p = NativePool.tcp(List.of("127.0.0.1:" + port), "token", "k", 1)) {
             assertThrows(OliviaDbException.UnavailableException.class, () -> p.write("POST", "Shelf/x", empty()));
+        }
+    }
+
+    /** Refs OliviaDB/oliviadb#158, #111: the wait before a connect grows with each failure, within the cap, with jitter. */
+    @Test
+    void connectsAfterFailuresWaitLongerAndLongerUpToTheCapWithJitter() throws Exception {
+        Server down = new Server(n -> Mode.OK);
+        int port = down.port();
+        down.close();
+        List<ReconnectEvent> events = new CopyOnWriteArrayList<>();
+        try (NativePool p = NativePool.tcp(List.of("127.0.0.1:" + port), "token", "k", 1)
+                .backoff(Duration.ofMillis(40), Duration.ofMillis(160))
+                .onReconnect(e -> {
+                    events.add(e);
+                    throw new IllegalStateException("a hook cannot fail a request");
+                })) {
+            for (int i = 0; i < 7; i++) {
+                assertThrows(OliviaDbException.UnavailableException.class, () -> p.get("Shelf/x", Map.of()));
+            }
+        }
+        assertEquals(7, events.size());
+        long[] base = {0, 40, 80, 160, 160, 160, 160};
+        for (int i = 0; i < events.size(); i++) {
+            ReconnectEvent e = events.get(i);
+            assertEquals(i + 1, e.attempt());
+            assertNotNull(e.failure(), "no server: every attempt fails");
+            long ms = e.delay().toMillis();
+            assertTrue(
+                    ms <= base[i] && ms >= base[i] / 2,
+                    "attempt " + e.attempt() + " waited " + ms + " ms, base " + base[i]);
+        }
+        // Jitter: the waits of the capped attempts are not all the same.
+        assertTrue(
+                events.subList(3, 7).stream()
+                                .map(ReconnectEvent::delay)
+                                .distinct()
+                                .count()
+                        > 1,
+                events.toString());
+        // Growing: what the pool waited in all is at least the sum of the lower bounds.
+        assertTrue(events.stream().mapToLong(e -> e.delay().toMillis()).sum() >= 20 + 40 + 80 * 4, events.toString());
+    }
+
+    /** A connect that works resets the wait, and is reported without a failure. */
+    @Test
+    void aConnectThatWorksIsReportedAndResetsTheWait() throws Exception {
+        try (Server s = new Server(n -> Mode.NOT_FOUND)) {
+            List<ReconnectEvent> events = new CopyOnWriteArrayList<>();
+            try (NativePool p = pool(s, 1).onReconnect(events::add)) {
+                assertThrows(OliviaDbException.NotFoundException.class, () -> p.get("Shelf/x", Map.of()));
+            }
+            assertEquals(1, events.size());
+            assertNull(events.get(0).failure());
+            assertEquals(Duration.ZERO, events.get(0).delay());
+            assertEquals(1, events.get(0).attempt());
+        }
+    }
+
+    /** Refs OliviaDB/oliviadb#111: a request sent again on a new connection is reported. */
+    @Test
+    void aRequestSentAgainOnANewConnectionIsReported() throws Exception {
+        try (Server s = new Server(n -> n == 0 ? Mode.CLOSE : Mode.NOT_FOUND)) {
+            List<NativePool.RetryEvent> retries = new CopyOnWriteArrayList<>();
+            try (NativePool p = pool(s, 1).onRetry(retries::add)) {
+                assertThrows(OliviaDbException.NotFoundException.class, () -> p.get("Shelf/x", Map.of()));
+            }
+            assertEquals(1, retries.size());
+            assertTrue(retries.get(0).cause().retryable());
+        }
+    }
+
+    /** Refs OliviaDB/oliviadb#111, #158: several onReconnect and onRetry listeners all hear, even when one throws. */
+    @Test
+    void severalListenersForReconnectAndRetryAllHearWhenOneThrows() throws Exception {
+        try (Server s = new Server(n -> n == 0 ? Mode.CLOSE : Mode.NOT_FOUND)) {
+            List<ReconnectEvent> firstReconnect = new CopyOnWriteArrayList<>();
+            List<ReconnectEvent> secondReconnect = new CopyOnWriteArrayList<>();
+            List<NativePool.RetryEvent> firstRetry = new CopyOnWriteArrayList<>();
+            List<NativePool.RetryEvent> secondRetry = new CopyOnWriteArrayList<>();
+            try (NativePool p = pool(s, 1)
+                    .onReconnect(e -> {
+                        firstReconnect.add(e);
+                        throw new IllegalStateException("first reconnect hook");
+                    })
+                    .onReconnect(secondReconnect::add)
+                    .onRetry(e -> {
+                        firstRetry.add(e);
+                        throw new IllegalStateException("first retry hook");
+                    })
+                    .onRetry(secondRetry::add)) {
+                assertThrows(OliviaDbException.NotFoundException.class, () -> p.get("Shelf/x", Map.of()));
+            }
+            assertEquals(2, firstReconnect.size());
+            assertEquals(firstReconnect, secondReconnect);
+            assertEquals(0, secondReconnect.get(0).slot());
+            assertTrue(secondReconnect.get(0).connected());
+            assertEquals(1, firstRetry.size());
+            assertEquals(firstRetry, secondRetry);
+            assertTrue(secondRetry.get(0).cause().retryable());
+        }
+    }
+
+    @Test
+    void closeDoesNotWaitForAConnectingVirtualThread() throws Exception {
+        // Tests compile to Java 17, but check.sh runs them on JDK 21.
+        org.junit.jupiter.api.Assumptions.assumeTrue(Runtime.version().feature() >= 21);
+        try (Server s = new Server(n -> Mode.OK)) {
+            ExecutorService threads = (ExecutorService)
+                    Executors.class.getMethod("newVirtualThreadPerTaskExecutor").invoke(null);
+            CountDownLatch connecting = new CountDownLatch(1);
+            CountDownLatch allowConnect = new CountDownLatch(1);
+            try (NativePool pool = NativePool.of(
+                    () -> {
+                        connecting.countDown();
+                        try {
+                            if (!allowConnect.await(10, TimeUnit.SECONDS)) {
+                                throw new AssertionError("connection was not released");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                        return NativeClient.connectTcp("127.0.0.1", s.port(), "token", "k")
+                                .keepalive(null);
+                    },
+                    1)) {
+                var pending = threads.submit(() -> assertThrows(
+                        OliviaDbException.UnavailableException.class, () -> pool.get("Shelf/x", Map.of())));
+                try {
+                    assertTrue(connecting.await(5, TimeUnit.SECONDS));
+                    threads.submit(pool::close).get(5, TimeUnit.SECONDS);
+                } finally {
+                    allowConnect.countDown();
+                }
+                pending.get(5, TimeUnit.SECONDS);
+                assertEquals(0, pool.open());
+                assertEquals(0, s.requests.get());
+            } finally {
+                threads.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    void aRequestLargerThanMaxFrameIsRefusedLocallyAndTheConnectionGoesOn() throws Exception {
+        // Issue 175: the server closed the connection on it and every thread lost it.
+        try (Server s = new Server(n -> Mode.OK, 4096, 0);
+                NativePool p = pool(s, 1)) {
+            JsonNode big = ConcurrencyTest.empty().deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode) big).put("memo", "x".repeat(10_000));
+            OliviaDbException e = assertThrows(OliviaDbException.class, () -> p.write("POST", "Shelf/x", big));
+            assertEquals(413, e.status());
+            assertFalse(e instanceof OliviaDbException.OutcomeUnknownException);
+            assertEquals(0, s.requests.get(), "nothing was sent");
+            assertEquals(200, p.write("POST", "Shelf/x", empty()).status);
+            assertEquals(1, s.connections.get());
+        }
+    }
+
+    @Test
+    void requestsInFlightStayWithinTheMaxStreamsOfReady() throws Exception {
+        // Issue 176: more requests than max_streams were sent and the excess was answered 429.
+        try (Server s = new Server(n -> Mode.SLOW, 1 << 20, 2);
+                NativePool p = pool(s, 1)) {
+            var ex = java.util.concurrent.Executors.newFixedThreadPool(8);
+            try {
+                List<java.util.concurrent.Future<Integer>> fs = new java.util.ArrayList<>();
+                for (int i = 0; i < 8; i++) {
+                    fs.add(ex.submit(() -> p.write("POST", "Shelf/x", empty()).status));
+                }
+                for (var f : fs) {
+                    assertEquals(200, f.get());
+                }
+            } finally {
+                ex.shutdownNow();
+            }
+            assertTrue(s.peak.get() <= 2, s.peak.get() + " requests in flight at once");
+            assertEquals(8, s.requests.get());
+        }
+    }
+
+    @Test
+    void aNodeThatAcceptsAndStaysSilentIsPassedOverAfterTheConnectTimeout() throws Exception {
+        // Issue 159: the handshake had no timeout; the pool never reached the second node.
+        try (Server silent = new Server(n -> Mode.SILENT);
+                Server up = new Server(n -> Mode.OK);
+                NativePool p = NativePool.tcp(
+                        List.of("127.0.0.1:" + silent.port(), "127.0.0.1:" + up.port()),
+                        "token",
+                        "k",
+                        1,
+                        Duration.ofMillis(300))) {
+            long t0 = System.nanoTime();
+            assertEquals(200, p.write("POST", "Shelf/x", empty()).status);
+            assertTrue(Duration.ofNanos(System.nanoTime() - t0).toSeconds() < 10, "waited far too long");
+            assertEquals(1, up.connections.get());
+        }
+    }
+
+    @Test
+    void aSlotIsNotHeldWhileANodeIsConnectingSoThePoolCanClose() throws Exception {
+        try (Server silent = new Server(n -> Mode.SILENT)) {
+            NativePool p =
+                    NativePool.tcp(List.of("127.0.0.1:" + silent.port()), "token", "k", 1, Duration.ofSeconds(20));
+            Thread t = new Thread(() -> {
+                try {
+                    p.write("POST", "Shelf/x", empty());
+                } catch (RuntimeException e) {
+                    // refused when the pool closes
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            Thread.sleep(300);
+            long t0 = System.nanoTime();
+            p.close(); // took the slot's lock, which the connect held
+            assertTrue(Duration.ofNanos(System.nanoTime() - t0).toSeconds() < 5, "close waited for the connect");
         }
     }
 

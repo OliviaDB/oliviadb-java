@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Run by tools/liquibase-jar-test.sh with Liquibase's own command line and the built jar. The
+# schema half and the data half are two contexts, run one after the other with the server
+# restarted on the deployed schema file in between (a running server has no call that replaces
+# its schema).
+databaseChangeLog:
+  - changeSet:
+      id: 001-deploy-v2
+      author: oliviadb
+      context: schema
+      changes:
+        - deploySchema:
+            path: ../schemas/bank-v2.olv
+            relativeToChangelogFile: true
+            checkProfiles: true
+  - changeSet:
+      id: 002-backfill-balance-v2
+      author: oliviadb
+      context: data
+      changes:
+        - backfillField:
+            type: Customer/Account
+            from: balance
+            to: balance_v2
+            stepName: V001_jar_balance_v2
+            pageSize: 10
+            concurrency: 2

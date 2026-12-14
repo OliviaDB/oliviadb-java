@@ -12,10 +12,19 @@ import java.util.function.Function;
  * @param conv the conversion of its JSON value (null: not of the type)
  * @param required every read shows it
  * @param cases a discriminator: per member, its case (null otherwise)
+ * @param limit the type's constraint as the type descriptor writes it ({@code string(40)}, {@code
+ *     decimal(18,2)}, {@code int32}, {@code uint8}, {@code bytes(4)}), checked by {@link Limits} before a value is
+ *     sent; null: none
  */
-public record F(String name, Function<JsonNode, Object> conv, boolean required, Map<String, CaseType> cases) {
+public record F(
+        String name, Function<JsonNode, Object> conv, boolean required, Map<String, CaseType> cases, String limit) {
     public static F of(String name, Function<JsonNode, Object> conv, boolean required) {
-        return new F(name, conv, required, null);
+        return new F(name, conv, required, null, null);
+    }
+
+    /** The field of a type: its conversion and the type's constraint. */
+    static F of(String name, FieldType<?> type, boolean required) {
+        return new F(name, type.conv(), required, null, Limits.of(type.text()));
     }
 
     /**

@@ -19,7 +19,7 @@ class RowTest {
 
     record Entry(long seq, String memo) {}
 
-    record Account(String number, long nextSeq, String note, List<Entry> entries) {}
+    record Account(String number, long nextSeq, String note, Children<Entry> entries) {}
 
     static final ModelType<Entry> ENTRY = ModelType.<Entry>of("Account/Entry", "sha256:e")
             .key("seq", FieldType.INT64)
@@ -101,6 +101,30 @@ class RowTest {
         // a listing that was not cut has no next
         JsonNode whole = json("{" + ROOT + ",\"fields\":{\"next_seq\":3},\"children\":{\"Entry\":[]}}");
         assertNull(Children.page(ACCOUNT.decode(whole).entries()).next());
+    }
+
+    @Test
+    void childrenAnswerForThemselvesWithoutStaticHelpers() {
+        // OliviaDB/oliviadb#92 item 12: the component is a Children, whose methods are on it.
+        Account a = ACCOUNT.decode(json("{" + ROOT + ",\"fields\":{\"next_seq\":3}}"));
+        assertFalse(a.entries().isRead());
+        Account t = ACCOUNT.decode(json("{" + ROOT
+                + ",\"fields\":{\"next_seq\":3},\"next\":{\"Account/A-1/Entry\":\"2\"},\"children\":{\"Entry\":[]}}"));
+        assertTrue(t.entries().isRead());
+        assertEquals("2", t.entries().next());
+        assertEquals(7, t.entries().page().version());
+        assertTrue(Children.of(List.of(new Entry(1, "a"))).isRead());
+    }
+
+    @Test
+    void aPathClassRefusesAPathOfAnotherType() {
+        // OliviaDB/oliviadb#92 item 11.
+        Path node = Path.root("Customer").level("C1").child("Account").level("A1");
+        node.requireType("Customer/Account", true);
+        assertThrows(IllegalArgumentException.class, () -> node.requireType("Customer", true));
+        assertThrows(IllegalArgumentException.class, () -> node.requireType("Customer/Account", false));
+        Path.root("Customer").level("C1").child("Account").requireType("Customer/Account", false);
+        Path.root("Customer").requireType("Customer", false);
     }
 
     @Test

@@ -103,3 +103,9 @@ jobs:
             -pl oliviadb-dli-mapping,oliviadb-codegen-maven-plugin,oliviadb-spring-boot-starter,oliviadb-spring-boot-starter-test,spring-data-oliviadb
           mvn -B -f adapters/spring-ai/pom.xml -P release -DskipTests deploy
           mvn -B -f adapters/langchain4j/pom.xml -P release -DskipTests deploy
+          # The test container, the code-first Maven plugin and the Liquibase extension depend on
+          # oliviadb-client only (the extension on the container for its tests: the container
+          # first; its deploy installs it).
+          mvn -B -f oliviadb-testcontainers/pom.xml -P release -DskipTests deploy
+          mvn -B -f oliviadb-maven-plugin/pom.xml -P release -DskipTests deploy
+          mvn -B -f oliviadb-liquibase/pom.xml -P release -DskipTests deploy

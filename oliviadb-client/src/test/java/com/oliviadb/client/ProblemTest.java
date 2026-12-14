@@ -64,6 +64,23 @@ class ProblemTest {
     }
 
     @Test
+    void forbiddenNamesTheScopeAndTheRecordsACrossingTransactionWrote() {
+        OliviaDbException e = OliviaDbException.of(
+                403, json("{\"scope\":\"aggregate\",\"records\":[\"Account/A-1\",\"Account/A-2\"]}"));
+        assertInstanceOf(OliviaDbException.ForbiddenException.class, e);
+        assertEquals("aggregate", e.scope().orElseThrow());
+        assertEquals(java.util.List.of("Account/A-1", "Account/A-2"), e.records());
+        OliviaDbException big =
+                OliviaDbException.of(413, json("{\"scope\":\"cross\",\"grant\":\"txn scope cross\",\"limit\":10}"));
+        assertEquals("cross", big.scope().orElseThrow());
+        assertEquals(10, big.limit().getAsLong());
+        assertTrue(big.records().isEmpty());
+        OliviaDbException plain = OliviaDbException.of(403, json("{}"));
+        assertTrue(plain.scope().isEmpty());
+        assertTrue(plain.records().isEmpty());
+    }
+
+    @Test
     void invalidReferenceNamesTheFieldAndTheTarget() {
         OliviaDbException e = OliviaDbException.of(422, json("{\"field\":\"customer\",\"target\":\"Customer/NOPE\"}"));
         assertEquals("customer", e.field().orElseThrow());

@@ -208,8 +208,12 @@ public final class ModelType<M> {
 
     /**
      * Whether a value written as type {@code written} reads as type {@code model} under the same
-     * field number: the same type, an enum the model's widens (every member, name and stored value,
-     * still there), or a reference (its value is the target's key, as {@link Ref} says, either way).
+     * field number: the same type, an enum one of the two widens (every member of the narrower,
+     * name and stored value, is in the wider: the model's widens the written one when new code
+     * reads an older node, the written one widens the model's when code a version behind reads a
+     * newer node), or a reference (its value is the target's path either way). A node of the
+     * second kind is read only if it holds none of the members the model lacks, see {@link
+     * #adapt}.
      */
     public static boolean compatible(String written, String model) {
         if (written.equals(model)) {
@@ -221,19 +225,33 @@ public final class ModelType<M> {
             return false;
         }
         if (w.path("enum").isArray() && m.path("enum").isArray()) {
-            for (JsonNode a : w.path("enum")) {
-                boolean found = false;
-                for (JsonNode b : m.path("enum")) {
-                    found |= a.path("name").equals(b.path("name"))
-                            && a.path("value").equals(b.path("value"));
-                }
-                if (!found) {
-                    return false;
-                }
-            }
-            return true;
+            return members(w.path("enum"), m.path("enum")) || members(m.path("enum"), w.path("enum"));
         }
         return w.has("ref") && m.has("ref");
+    }
+
+    /** Whether every member (name and stored value) of {@code a} is in {@code b}. */
+    private static boolean members(JsonNode a, JsonNode b) {
+        for (JsonNode x : a) {
+            boolean found = false;
+            for (JsonNode y : b) {
+                found |=
+                        x.path("name").equals(y.path("name")) && x.path("value").equals(y.path("value"));
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasMember(JsonNode enumType, JsonNode name) {
+        for (JsonNode y : enumType.path("enum")) {
+            if (y.path("name").equals(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -245,6 +263,17 @@ public final class ModelType<M> {
      * {@link SchemaMismatchException} naming it and both types.
      */
     public JsonNode adapt(JsonNode v, Function<String, List<Numbered>> layouts) {
+        try {
+            return adaptNode(v, layouts);
+        } catch (SchemaMismatchException e) {
+            // Name the node, not only the type: a listing fails as a whole, and the caller must be able to find
+            // the node that holds the unknown member (OliviaDB/oliviadb#85).
+            String at = v.path("path").asText("");
+            throw at.isEmpty() ? e : e.at(at);
+        }
+    }
+
+    private JsonNode adaptNode(JsonNode v, Function<String, List<Numbered>> layouts) {
         String got = v.path("layout").asText("");
         if (got.equals(layout)) {
             return v;
@@ -268,9 +297,21 @@ public final class ModelType<M> {
                             + "; the generated code has " + n.type());
                 }
                 if (had.has(w.name())) {
-                    out.set(n.name(), had.get(w.name()));
+                    JsonNode value = had.get(w.name());
+                    JsonNode me = json(n.type());
+                    if (me != null && me.path("enum").isArray() && value.isTextual() && !hasMember(me, value)) {
+                        // The written enum widens the model's (the code is a version behind): a
+                        // member the code lacks is refused, not guessed (spec/sdk-dsl.md 1).
+                        throw new SchemaMismatchException(tpath + "." + n.name() + " (field " + n.number()
+                                + "): the node, written with layout " + got + ", holds the enum member "
+                                + value.asText() + ", which the generated code (layout " + layout
+                                + ") does not have; regenerate it");
+                    }
+                    out.set(n.name(), value);
                 }
             } else {
+                // A field the writer's layout lacks: what the server showed (null for an optional
+                // field it has no value for), else its type's default.
                 out.set(n.name(), had.has(n.name()) ? had.get(n.name()) : defaultOf(n.type()));
             }
         }
@@ -300,10 +341,18 @@ public final class ModelType<M> {
         }
         Object out = f.conv().apply(x);
         if (out == null) {
+            if (x.isTextual() && f.conv() instanceof FieldType.EnumDecoder) {
+                throw unknownMember(v, f, x);
+            }
             throw new DecodeException(where(v) + "." + f.name() + ": " + x
                     + " is not of the field's type (a masked value: generate the code with the caller's profile)");
         }
         return out;
+    }
+
+    private static DecodeException unknownMember(JsonNode v, F f, Object value) {
+        return new DecodeException(where(v) + "." + f.name() + ": enum member " + value
+                + " is unknown to the generated code; regenerate from the server schema and profile");
     }
 
     private static void readFields(JsonNode v, Map<String, F> defs, Map<String, Object> out) {
@@ -317,7 +366,7 @@ public final class ModelType<M> {
             if (f.cases() != null) {
                 F.CaseType c = f.cases().get((String) x);
                 if (c == null) {
-                    throw new DecodeException(where(v) + "." + f.name() + ": " + x + " is no member");
+                    throw unknownMember(v, f, JsonNodeFactory.instance.textNode((String) x));
                 }
                 Map<String, Object> kw = new HashMap<>();
                 readFields(v, c.fields(), kw);
@@ -413,10 +462,20 @@ public final class ModelType<M> {
 
     /** Values by the language's names as the network API's {@code fields} (a case with its discriminator). */
     static ObjectNode encode(Map<String, F> defs, Map<String, ?> values, ObjectNode out) {
+        return encode(defs, values, out, true);
+    }
+
+    /** As {@link #encode(Map, Map, ObjectNode)}; {@code check} false skips the types' constraints (a delta to add). */
+    static ObjectNode encode(Map<String, F> defs, Map<String, ?> values, ObjectNode out, boolean check) {
         for (Map.Entry<String, ?> e : values.entrySet()) {
             F f = defs.get(e.getKey());
             Object x = e.getValue();
             if (f == null || x == null) {
+                continue;
+            }
+            if (x == Patch.CLEAR) {
+                // An optional field cleared by a patch: null on the wire.
+                out.putNull(f.name());
                 continue;
             }
             if (f.cases() != null) {
@@ -427,8 +486,11 @@ public final class ModelType<M> {
                 for (String p : ct.fields().keySet()) {
                     kw.put(p, component(x, p));
                 }
-                encode(ct.fields(), kw, out);
+                encode(ct.fields(), kw, out, check);
             } else {
+                if (check) {
+                    Limits.check(f.name(), f.limit(), x);
+                }
                 out.set(f.name(), Values.toJson(x));
             }
         }
@@ -567,7 +629,7 @@ public final class ModelType<M> {
 
         private Fields add(int number, String name, FieldType<?> t, boolean required, boolean masked) {
             last = ModelType.property(name);
-            table.put(last, F.of(name, masked ? Values.STR : t.conv(), required));
+            table.put(last, masked ? F.of(name, Values.STR, required) : F.of(name, t, required));
             if (numbering) {
                 numbered.add(new Numbered(number, name, t.text()));
             }
@@ -646,7 +708,7 @@ public final class ModelType<M> {
             String p = ModelType.property(name);
             last = p;
             lastTable = show ? shown : declared;
-            F real = F.of(name, t.conv(), required);
+            F real = F.of(name, t, required);
             if (show) {
                 shown.put(p, mask ? F.of(name, Values.STR, required) : real);
                 numbers.put(number, new Numbered(number, name, t.text()));
@@ -706,7 +768,7 @@ public final class ModelType<M> {
                 cases.putAll(f.cases());
             }
             cases.put(member, c);
-            return new F(f.name(), f.conv(), f.required(), cases);
+            return new F(f.name(), f.conv(), f.required(), cases, f.limit());
         }
 
         /**

@@ -6,7 +6,6 @@ import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.AbstractMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -141,7 +140,7 @@ public final class Row extends AbstractMap<String, Object> {
 
     /** A child listing of a tree read ({@link Children}). */
     @SuppressWarnings("unchecked")
-    public <T> List<T> list(String name) {
-        return (List<T>) req(name, List.class);
+    public <T> Children<T> list(String name) {
+        return (Children<T>) req(name, Children.class);
     }
 }

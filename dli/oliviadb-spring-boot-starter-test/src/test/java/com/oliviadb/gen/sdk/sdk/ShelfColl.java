@@ -8,6 +8,7 @@ import com.oliviadb.client.dsl.CollPath;
 import com.oliviadb.client.dsl.ModelType;
 import com.oliviadb.client.dsl.Path;
 import java.util.Map;
+import java.util.OptionalInt;
 
 /** The {@code Shelf} nodes under one parent (the aggregate's roots). Profile {@code sdk} grants on this listing: list (limit 100), insert, watch; any other call does not compile. */
 public record ShelfColl(Path path) implements CollPath<Shelf, Shelf.New>, CanList, CanInsert, CanWatch<ShelfChange> {
@@ -18,8 +19,8 @@ public record ShelfColl(Path path) implements CollPath<Shelf, Shelf.New>, CanLis
 
     /** The profile's limit for a listing: what a listing without {@code limit(n)} asks for. */
     @Override
-    public Integer grantLimit() {
-        return 100;
+    public OptionalInt grantLimit() {
+        return OptionalInt.of(100);
     }
 
     @Override

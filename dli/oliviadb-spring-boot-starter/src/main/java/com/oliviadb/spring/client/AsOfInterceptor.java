@@ -48,6 +48,11 @@ public final class AsOfInterceptor implements MethodInterceptor {
         }
         Long before = VERSION.get();
         Object v = inv.getArguments()[i];
+        if (v != null && (Long) v < 0) {
+            // A version is unsigned on the wire: a negative one would be sent as a huge number.
+            throw new IllegalArgumentException("@AsOf on " + m + ": the version is " + v
+                    + "; versions are 0 or more (null reads the current data)");
+        }
         if (v == null) {
             VERSION.remove();
         } else {

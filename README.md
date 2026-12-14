@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.4.0` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.5.0` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.4.0
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.5.0
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.4.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.5.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -86,7 +86,7 @@ try (NativeClient db = NativeClient.connectTls("localhost", 7655, tls, "token", 
 
 `com.oliviadb.client.dsl` is the runtime of the source set `oliviadb codegen --lang java`
 generates from a schema (the specification's `sdk-dsl.md`): the schema's types as records, paths
-built from keys, and requests that take them and end with `send()`, over HTTP or the native
+built from keys, and reads that take them and end with `send()`, over HTTP or the native
 protocol. An operation the profile does not grant does not compile.
 
 ```java
@@ -101,7 +101,10 @@ Optional<Customer> owner = db.lookup(Index.cardByPan("5500000000000004")).send()
 ```
 
 A model keeps the path the answer named for it: `entry.path()`, and `entry.node()` for the typed
-path, so a child read in a tree can be addressed (`db.delete(entry.node())`).
+path, so a child read in a tree can be addressed (`db.delete(entry.node())`). Typed inserts,
+updates and deletes run immediately and return `Written`. Typed transactions can check field
+values and bind an atomic increment as the key of a later insert; see
+[typed transactions](oliviadb-client/README.md#typed-transactions).
 
 A watch is a batch of changes over HTTP and a stream over the native protocol, and the generated
 classes keep them apart: `BankHttpDb.watch(..).send()` and `BankNativeDb.watch(..).stream()` (both
@@ -112,6 +115,8 @@ Over the native protocol, a service that outlives server restarts takes a pool i
 connection: it opens connections when requests need them, replaces one that ended, tries the
 nodes in order (the new primary after a failover), sends a read again once and never a write
 that was sent and got no answer (that is an `OutcomeUnknownException`: read before you write again).
+Concurrent callers share the connection attempt for their slot without holding a monitor.
+TCP connect and TLS/native handshake reads have 10-second timeouts, separate from request timeouts.
 
 ```java
 try (var pool = NativePool.tcp(List.of("db1:7000", "db2:7000"), "token", key, 4)) {
@@ -120,13 +125,29 @@ try (var pool = NativePool.tcp(List.of("db1:7000", "db2:7000"), "token", key, 4)
 }
 ```
 
+For Java modules, the network client jar has the stable module name `com.oliviadb.client`.
+See [the client README](oliviadb-client/README.md#install) for the module-path setup.
+
+Generated Java packages use JSpecify nullness; use the SDK's transitive `org.jspecify:jspecify`
+dependency when compiling them. See [model nullability](oliviadb-client/README.md#model-nullability).
+
+Typed requests support [`sendAsync()` and async transactions](oliviadb-client/README.md#asynchronous-requests)
+over HTTP and native connections. An ambiguous write is never retried.
+
+[Flow change feeds](oliviadb-client/README.md#flow-change-feeds) use native watches
+for a live tail or HTTP batches for demand-driven catch-up.
+
+Typed listings support lazy snapshot iteration (`all()` and `stream()`). An open native
+watch supports for-each and a stream view. See [listing and watching](oliviadb-client/README.md#listing-and-watching).
+
 ## What is here
 
 | Directory | What | Licence |
 |---|---|---|
 | `oliviadb-client/` | `com.olivia-db:oliviadb-client`, the client of OliviaDB's network API (memory, paths, agent state, native aggregates, change streams; failover over a list of nodes) | Apache-2.0 (`LICENSE`) |
+| `oliviadb-liquibase/` | `com.olivia-db:oliviadb-liquibase`, [Liquibase extension](oliviadb-liquibase/README.md) for `.olv` schema versioning (`deploySchema`), guarded backfills (`backfillField`), and changelog lock/history in OliviaDB agent state | Apache-2.0 (`LICENSE`) |
 | `adapters/langchain4j/`, `adapters/spring-ai/` | LangChain4j and Spring AI memory backed by OliviaDB | Apache-2.0 |
-| `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, the Spring Boot starter and its test support, Spring Data OliviaDB, the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
+| `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, the Spring Boot starter and its test support, [Spring Data for typed aggregates and DL/I](dli/spring-data-oliviadb/README.md), the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
 | `docs/` | `java.md` (DL/I API, starter, mapping), `spring-data.md` | as the part they describe |
 
 Everything in this repository is Apache-2.0 (`LICENSE`); `dli/` binds to the DL/I native library of the OliviaDB core, which is Apache-2.0 too. The published jar `com.olivia-db:oliviadb-dli` contains that native library and is `Apache-2.0` as a whole ([its README](dli/oliviadb-dli/README.md)). OliviaDB Enterprise is a separate commercial product; the name "OliviaDB" is not licensed by Apache-2.0 (the core's `TRADEMARKS.md`).
@@ -135,6 +156,32 @@ The network client's contract is the network API of the specification repository
 (`oliviadb-spec`, `oliviadb-api.openapi.json`); the DL/I modules' contract is the C ABI of the
 native library (`oliviadb_dli.h`, ABI version checked at load). `COMPATIBILITY.md` in
 `oliviadb-spec` lists which versions work together.
+
+## Testing
+
+`com.olivia-db:oliviadb-testcontainers` has `OliviaDbContainer`, a Testcontainers 2 module: the server with your
+schema and keys, a client of each protocol per principal, `restartWith`, `cli`, restart-free `freshTenant`,
+NDJSON fixtures and a Spring Boot `@ServiceConnection`. Three ways to a server in a test (the core's
+[testing page](https://olivia-db.com/testing/) has the details):
+
+```java
+// 1. A container: data survives restartWith(...), for tests of a schema's evolution.
+@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.0")
+        .withSchema(Path.of("src/main/resources/ledger.olv"))
+        .withKey("teller", Map.of());
+
+// 2. An ephemeral container (server 0.5.0 or newer): the same, with the store in a temporary directory,
+//    no syncs, thrown away when the server ends. restartWith is refused.
+@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.0")
+        .withSchema(Path.of("src/main/resources/ledger.olv"))
+        .withKey("teller", Map.of())
+        .ephemeral();
+```
+
+3. **In process:** Java has no embedded mode for aggregates (the aggregates' engine is the server's, in Rust; only
+   the DL/I engine is embedded, through `oliviadb-dli`). The in-process mode is the Rust crate
+   `oliviadb-embedded`; for Java use the ephemeral container, or run the release's `oliviadb-server --config
+   FILE --ephemeral` (`"dir": ":memory:"`) from the test's setup, which needs no Docker.
 
 ## Checks
 

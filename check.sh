@@ -41,4 +41,27 @@ mkdir -p "dli/oliviadb-dli/natives/$os-$arch"
 cp "$OLIVIADB_JNI_LIB" "dli/oliviadb-dli/natives/$os-$arch/liboliviadb_dli_jni.${OLIVIADB_JNI_LIB##*.}"
 export OLIVIADB_REQUIRE_NATIVE_JAR=1
 mvn -B -q install
+echo "== Liquibase changelog from the built jar, against a live server"
+sh tools/liquibase-jar-test.sh
+echo "== Java modules"
+# The client has a module descriptor (module-info.java) and runs on the module path.
+deps=$(mktemp -d)
+mvn -B -q -pl oliviadb-client dependency:copy-dependencies -DoutputDirectory="$deps" -DincludeScope=runtime
+sh tools/check-jpms.sh "$(ls "$PWD"/oliviadb-client/target/oliviadb-client-*.jar | grep -v -e sources -e javadoc | head -1)" "$deps"
+rm -rf "$deps"
+# The DL/I jar: the slim jar has no library, the jar of this platform's classifier has only its library
+# (OliviaDB/oliviadb#135).
+d=dli/oliviadb-dli/target
+[ "$(unzip -l "$d"/oliviadb-dli-*-slim.jar | grep -c ' native/')" = 0 ] || { echo "slim jar holds a library" >&2; exit 1; }
+unzip -l "$d/oliviadb-dli-$(sed -n 's|.*<version>\(.*\)</version>.*|\1|p' dli/oliviadb-dli/pom.xml | head -1)-$os-$arch.jar" | grep -q "native/$os-$arch/liboliviadb_dli_jni" ||
+  { echo "no $os-$arch jar with the library" >&2; exit 1; }
+# The other jars are automatic modules with a name of their own (an explicit one: the file name is not one).
+for j in dli/oliviadb-dli:com.oliviadb.dli dli/oliviadb-dli-mapping:com.oliviadb.dli.mapping \
+  dli/oliviadb-spring-boot-starter:com.oliviadb.spring dli/oliviadb-spring-boot-starter-test:com.oliviadb.spring.test \
+  dli/spring-data-oliviadb:com.oliviadb.data adapters/langchain4j:com.oliviadb.langchain4j adapters/spring-ai:com.oliviadb.springai; do
+  dir=${j%%:*} want=${j##*:}
+  jar=$(ls "$dir"/target/*.jar | grep -v -e sources -e javadoc -e tests -e slim -e -linux- -e -macos- | head -1)
+  unzip -p "$jar" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx "Automatic-Module-Name: $want" ||
+    { echo "$jar: no Automatic-Module-Name: $want" >&2; exit 1; }
+done
 echo "check.sh: all passed"

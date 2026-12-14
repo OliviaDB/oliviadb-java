@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+schema bank version 2
+
+aggregate Customer {
+  key id: string(12)
+  1 name: string(80)
+
+  child Account [number: string(20)] unique {
+    1 balance:    decimal(18,2)
+    2 balance_v2: decimal(18,4)
+  }
+}
+
+profile migrator for service "migrator" {
+  consistency strong
+  get    Customer/{id}/**
+  list   Customer limit 100
+  list   Customer/{id}/Account limit 100
+  insert Customer
+  insert Customer/{id}/Account
+  update Customer/{id}/Account/{n} fields(balance, balance_v2)
+}

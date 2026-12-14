@@ -7,17 +7,31 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.oliviadb.client.NativeClient;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
+import com.oliviadb.client.internal.Async;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * A typed database over HTTP ({@link OliviaDbClient}) or the native protocol ({@link NativeClient});
- * the generated {@code <Schema>Db} is one. Requests are built and end with {@code send()}.
+ * the generated {@code <Schema>Db} is one. Reads end with {@code send()}; writes run immediately.
  *
  * <p><b>Threads.</b> A {@code Db} is thread-safe: create one per process over a shared client and
  * use it from every thread. The request builders it returns ({@code get}, {@code list}, ...) and
@@ -51,6 +65,15 @@ public class Db {
     }
 
     /** Read a node with its subtree when asked ({@code tree()}). */
+    /**
+     * The page after {@code page} (OliviaDB/oliviadb#99): the same listing after its {@code next}, read at the
+     * page's version so the pages are one snapshot; empty after the last page. Only a page a listing read has a
+     * continuation ({@link IllegalStateException} for one built by hand).
+     */
+    public <T> java.util.Optional<Page<T>> next(Page<T> page) {
+        return page.following();
+    }
+
     public <M, P extends CanTree & NodePath<M>> TreeGet<M> get(P p) {
         return new TreeGet<>(conn, p);
     }
@@ -60,9 +83,122 @@ public class Db {
         return new Get<>(conn, p);
     }
 
+    /**
+     * Several nodes in one request and one snapshot ({@code POST /v1/aggregates:batchGet}): one
+     * item per path in the order given, so a node the profile does not grant, or that is not
+     * there, fails alone ({@link Batch.Item#error()}). At most 100 paths (10 with {@code tree()}).
+     * Every path is of one model type. A read: it is sent again after a lost answer. An empty
+     * collection makes no request.
+     */
+    public <M, P extends CanGet & NodePath<M>> BatchGet<M> getAll(java.util.Collection<? extends P> paths) {
+        return new BatchGet<>(conn, List.copyOf(paths));
+    }
+
     /** A page of a listing. */
     public <M, C extends CanList & CollPath<M, ?>> ListReq<M> list(C c) {
-        return new ListReq<>(conn, c.path(), n -> c.type().decode(n, conn::layoutFields), c.grantLimit());
+        return new ListReq<>(
+                conn,
+                c.path(),
+                c.type()::decode,
+                c.grantLimit().isPresent() ? c.grantLimit().getAsInt() : null);
+    }
+
+    /**
+     * A listing filtered by field values: {@code db.list(Entries, w -> w.memo("m"))}. The page
+     * holds the matches among the {@code limit} nodes <b>examined</b>, and its {@code next}
+     * continues behind the last one examined, also when none matched (native-protocol.md 4.6).
+     */
+    public <M, W extends Where, C extends CanFilter<W> & CollPath<M, ?>> ListReq<M> list(
+            C c, java.util.function.UnaryOperator<W> where) {
+        return list(c).where(where.apply(c.where()));
+    }
+
+    /**
+     * A range of an index that is not unique: {@code db.range(Index.bookByTitlePriceRange(t)).from(2).to(3).page()}.
+     * The key's parts are equal; {@code from}, {@code to} (both ends included) or {@code prefix}
+     * bound the parts after them (native-protocol.md 4.5).
+     */
+    public <R> RangeReq<R> range(Many<R> k) {
+        return new RangeReq<>(conn, k);
+    }
+
+    /** A range of an index. */
+    public static final class RangeReq<R> {
+        private final Conn conn;
+        private final Many<R> k;
+        private final Map<String, String> params = new LinkedHashMap<>();
+
+        RangeReq(Conn conn, Many<R> k) {
+            this.conn = conn;
+            this.k = k;
+            if (!k.key().isEmpty()) {
+                params.put("key", k.key());
+            }
+        }
+
+        /** The entries whose parts after the key's sort at or after these. */
+        public RangeReq<R> from(Object... parts) {
+            params.put("from", Path.levelOf(parts));
+            return this;
+        }
+
+        /** At or before these; fewer parts than the index has left include every entry that starts with them. */
+        public RangeReq<R> to(Object... parts) {
+            params.put("to", Path.levelOf(parts));
+            return this;
+        }
+
+        /** Instead of from and to: the first part after the key's is an ascending string that starts with this. */
+        public RangeReq<R> prefix(String text) {
+            params.put("prefix", Path.enc(text));
+            return this;
+        }
+
+        /** After a page's {@code next}, as given. */
+        public RangeReq<R> afterNext(String next) {
+            params.put("after", next);
+            return this;
+        }
+
+        /** At most {@code n} hits per page, from 1 to 1000. */
+        public RangeReq<R> limit(int n) {
+            if (n < 1 || n > 1000) {
+                throw new IllegalArgumentException("limit " + n + ": expected 1 to 1000");
+            }
+            params.put("limit", Integer.toString(n));
+            return this;
+        }
+
+        public RangeReq<R> asOf(long v) {
+            params.put("as_of", Long.toUnsignedString(v));
+            return this;
+        }
+
+        /**
+         * One page. The server examines at most 10 000 entries per call, so a page may hold fewer
+         * than {@code limit} hits and still have a {@code next}.
+         */
+        public LookupPage<R> page() {
+            Conn.HitPage p = conn.lookupPage(k.index(), params);
+            return new LookupPage<>(hits(k.root(), p.hits(), conn::layoutFields), p.next(), p.version());
+        }
+
+        /** How many entries of the range the profile shows: the sum of the pages, at one version. */
+        public long count() {
+            Map<String, String> q = new LinkedHashMap<>(params);
+            q.remove("after");
+            long total = 0;
+            while (true) {
+                JsonNode v = conn.count(true, k.index(), q);
+                total += v.path("count").asLong(0);
+                JsonNode n = v.get("next");
+                if (n == null || !n.isTextual()) {
+                    return total;
+                }
+                q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
+                q.put("after", n.textValue());
+            }
+        }
     }
 
     /**
@@ -71,27 +207,39 @@ public class Db {
      * not show it, as with {@link #lookup(Many)}.
      */
     public <R> Request<Optional<LookupHit<R>>> lookup(Unique<R> k) {
-        return () -> {
-            List<Conn.Hit> hits = conn.lookup(k.index(), k.key());
-            if (hits.isEmpty()) {
-                return Optional.empty();
-            }
-            Conn.Hit h = hits.get(0);
-            return Optional.of(new LookupHit<>(
-                    h.path(), h.record(), h.root() == null ? null : k.root().decode(h.root(), conn::layoutFields)));
-        };
+        return request(
+                () -> firstHit(k.root(), conn.lookup(k.index(), k.key()), conn::layoutFields),
+                () -> Async.compose(
+                        conn.lookupAsync(k.index(), k.key()),
+                        hits -> conn.decodeAsync(layouts -> firstHit(k.root(), hits, layouts))));
     }
 
     /** Every node an index that is not unique finds. */
     public <R> Request<List<LookupHit<R>>> lookup(Many<R> k) {
-        return () -> {
-            List<LookupHit<R>> out = new ArrayList<>();
-            for (Conn.Hit h : conn.lookup(k.index(), k.key())) {
-                out.add(new LookupHit<>(
-                        h.path(), h.record(), h.root() == null ? null : k.root().decode(h.root(), conn::layoutFields)));
-            }
-            return out;
-        };
+        return request(
+                () -> hits(k.root(), conn.lookup(k.index(), k.key()), conn::layoutFields),
+                () -> Async.compose(
+                        conn.lookupAsync(k.index(), k.key()),
+                        found -> conn.decodeAsync(layouts -> hits(k.root(), found, layouts))));
+    }
+
+    private static <R> LookupHit<R> hit(
+            ModelType<R> root, Conn.Hit h, Function<String, List<ModelType.Numbered>> layouts) {
+        return new LookupHit<>(h.path(), h.record(), h.root() == null ? null : root.decode(h.root(), layouts));
+    }
+
+    private static <R> Optional<LookupHit<R>> firstHit(
+            ModelType<R> root, List<Conn.Hit> hits, Function<String, List<ModelType.Numbered>> layouts) {
+        return hits.isEmpty() ? Optional.empty() : Optional.of(hit(root, hits.get(0), layouts));
+    }
+
+    private static <R> List<LookupHit<R>> hits(
+            ModelType<R> root, List<Conn.Hit> hits, Function<String, List<ModelType.Numbered>> layouts) {
+        List<LookupHit<R>> out = new ArrayList<>();
+        for (Conn.Hit h : hits) {
+            out.add(hit(root, h, layouts));
+        }
+        return out;
     }
 
     /** Ranked text search over an aggregate. */
@@ -99,8 +247,111 @@ public class Db {
         return new SearchReq<>(conn, s, text);
     }
 
-    public <M, N, C extends CanInsert & CollPath<M, N>> Insert insert(C c, N n) {
-        return new Insert(conn, c, n);
+    /**
+     * Set the node: insert it when it does not exist, update it when it does, in one transaction
+     * ({@code put} operation; OliviaDB/oliviadb#115). {@code path} names the node and {@code
+     * collection} gives the insert model; the key of {@code node} must be {@code path}'s. The
+     * server checks the insert or update grant as applicable, and an update sets every field of
+     * {@code node} (existing children stay). Written.results()[0].op() says which it was ({@code
+     * insert} or {@code update}). Not sent again after a lost answer (it writes).
+     */
+    public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> Written put(P path, C collection, N node) {
+        Txn t = begin();
+        t.put(path, collection, node);
+        return commit(t);
+    }
+
+    /** Insert a node immediately. */
+    public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n) {
+        return insert(c, n, null);
+    }
+
+    /** Insert a node immediately, placing it among twins with its key. */
+    public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n, Position position) {
+        InsertOp op = insertOp(c, n, position);
+        return written(conn.write("POST", op.path(), op.body()));
+    }
+
+    /** {@link #insertMany(CollPath, List, int, int)} with chunks of 100, one after another. */
+    public <M, N, C extends CanInsert & CollPath<M, N>> InsertedMany insertMany(C c, List<N> items) {
+        return insertMany(c, items, 100, 1);
+    }
+
+    /**
+     * Insert many nodes: they are cut into chunks (at most 1000 nodes), each chunk one transaction
+     * ({@code POST /v1/txn}), all or none, so a failed chunk fails its nodes together. A chunk must fit the profile's bound
+     * on a transaction ({@code txn scope ... max N records}): a larger one is refused (413) and its
+     * nodes fail, so set {@code chunk} to the bound. The outcome
+     * of every node comes back in the order given. With {@code concurrency} 1 the chunks go one
+     * after another and the first failed chunk stops the rest ({@code sent} false for the nodes
+     * not sent); with more, up to that many chunks are in flight, every chunk is attempted, and the
+     * nodes are inserted in no fixed order. A write that was sent and got no answer is not sent
+     * again: its chunk fails with {@code OutcomeUnknownException}, read before you write again. A
+     * busy server (429, 503) is waited for by the client's own retry rules; nothing else is retried
+     * here, so a bulk load slows itself by lowering {@code concurrency}.
+     */
+    public <M, N, C extends CanInsert & CollPath<M, N>> InsertedMany insertMany(
+            C c, List<N> items, int chunk, int concurrency) {
+        List<ObjectNode> ops = new java.util.ArrayList<>();
+        for (N n : items) {
+            InsertOp op = insertOp(c, n, null);
+            ObjectNode o =
+                    Conn.object().put("op", "insert").put("path", op.path().text());
+            o.setAll(op.body());
+            ops.add(o);
+        }
+        int size = Math.max(1, Math.min(chunk, 1000));
+        int chunks = (ops.size() + size - 1) / size;
+        InsertedMany.Item[] outcomes = new InsertedMany.Item[chunks];
+        java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable worker = () -> {
+            while (true) {
+                if (concurrency <= 1 && stop.get()) {
+                    return;
+                }
+                int i = next.getAndIncrement();
+                if (i >= chunks) {
+                    return;
+                }
+                ObjectNode body = Conn.object();
+                ArrayNode arr = body.putArray("ops");
+                ops.subList(i * size, Math.min(ops.size(), (i + 1) * size)).forEach(arr::add);
+                try {
+                    conn.txn(body);
+                    outcomes[i] = new InsertedMany.Item(true, true, null);
+                } catch (RuntimeException e) {
+                    stop.set(true);
+                    outcomes[i] = new InsertedMany.Item(false, true, e);
+                }
+            }
+        };
+        int threads = Math.max(1, Math.min(concurrency, chunks));
+        List<Thread> started = new java.util.ArrayList<>();
+        for (int k = 1; k < threads; k++) {
+            Thread t = new Thread(worker, "oliviadb-insert-many");
+            t.setDaemon(true);
+            t.start();
+            started.add(t);
+        }
+        worker.run();
+        for (Thread t : started) {
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while inserting", e);
+            }
+        }
+        List<InsertedMany.Item> out = new java.util.ArrayList<>();
+        for (int i = 0; i < chunks; i++) {
+            int n = Math.min(ops.size(), (i + 1) * size) - i * size;
+            InsertedMany.Item item = outcomes[i] != null ? outcomes[i] : new InsertedMany.Item(false, false, null);
+            for (int k = 0; k < n; k++) {
+                out.add(item);
+            }
+        }
+        return new InsertedMany(out);
     }
 
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
@@ -112,8 +363,16 @@ public class Db {
         return updateWith(p, f.apply(p.patch()));
     }
 
-    public <M, P extends CanDelete & NodePath<M>> Delete delete(P p) {
-        return new Delete(conn, p.path());
+    /** Delete a node immediately, failing if it does not exist. */
+    public <M, P extends CanDelete & NodePath<M>> Written delete(P p) {
+        return written(conn.write("DELETE", p.path(), Conn.object()));
+    }
+
+    /** Delete a node immediately. A missing node deletes nothing instead of answering 404. */
+    public <M, P extends CanDelete & NodePath<M>> Written deleteIfExists(P p) {
+        Txn t = begin();
+        t.deleteIfExists(p);
+        return commit(t);
     }
 
     /** A node of any type, by an untyped path. */
@@ -123,15 +382,9 @@ public class Db {
 
     /** A page of a listing, by an untyped path. */
     public ListReq<Node> listUntyped(Path p) {
-        return new ListReq<>(conn, p, Node::of, null);
+        return new ListReq<>(conn, p, (n, layouts) -> Node.of(n), null);
     }
 
-    /**
-     * Operations as one transaction, all or none: {@code f} collects them (reads in it are sent at
-     * once), then they are sent as one {@code POST /v1/txn}. An answer 412 (a precondition of
-     * {@code unchangedSince} or {@code updateChecked} failed) runs {@code f} again, at most {@link
-     * #TXN_RETRIES} times.
-     */
     /**
      * A transaction whose operations the caller collects over several calls (a framework's
      * transaction bound to a thread, such as Spring's) and sends with {@link #commit}: the same
@@ -149,13 +402,28 @@ public class Db {
      * again.
      */
     public Written commit(Txn t) {
+        return sendTxn(t);
+    }
+
+    private Written sendTxn(Txn t) {
+        t.seal();
         if (t.ops.isEmpty()) {
-            return null;
+            return new Written(0, null);
         }
+        return resolve(t, conn.txn(txnBody(t)));
+    }
+
+    private static ObjectNode txnBody(Txn t) {
         ObjectNode body = Conn.object();
         ArrayNode ops = body.putArray("ops");
         t.ops.forEach(ops::add);
-        return written(conn.txn(body));
+        return body;
+    }
+
+    private static Written resolve(Txn t, JsonNode json) {
+        Written answer = written(json);
+        t.bindings.forEach(bound -> bound.resolve(answer));
+        return answer;
     }
 
     /** Tell {@code o} of every request this {@code Db} makes from now on (null: none). */
@@ -164,6 +432,40 @@ public class Db {
         return this;
     }
 
+    /** Add an observer without replacing other observers or the one set by {@link #observe}. */
+    public Db addObserver(RequestObserver o) {
+        conn.observers.addIfAbsent(java.util.Objects.requireNonNull(o));
+        return this;
+    }
+
+    /**
+     * Add a hook that is told when each request starts and ends and can make a span or an
+     * observation current while it is sent ({@link RequestInstrumentation}).
+     */
+    public Db instrument(RequestInstrumentation i) {
+        conn.instrumentation.addIfAbsent(java.util.Objects.requireNonNull(i));
+        return this;
+    }
+
+    /** Remove a hook added by {@link #instrument}. */
+    public Db removeInstrumentation(RequestInstrumentation i) {
+        conn.instrumentation.remove(i);
+        return this;
+    }
+
+    /** Remove an observer added by {@link #addObserver}. */
+    public Db removeObserver(RequestObserver o) {
+        conn.observers.remove(o);
+        return this;
+    }
+
+    /**
+     * Operations as one transaction, all or none: {@code f} collects them (reads in it are sent at
+     * once), then they are sent as one {@code POST /v1/txn}. A failed {@code unchangedSince} or
+     * {@code updateChecked} can run {@code f} again, at most {@link #TXN_RETRIES} times. A failed
+     * field check is returned without retrying. No operations return a write with version zero
+     * and no results, without contacting the server.
+     */
     public Written txn(Consumer<Txn> f) {
         return txnValue(t -> {
                     f.accept(t);
@@ -179,23 +481,113 @@ public class Db {
      * Written#results} has the path (and a twin's ordinal) of every operation.
      */
     public <T> Written.Done<T> txnValue(java.util.function.Function<Txn, T> f) {
-        OliviaDbException last = null;
-        for (int i = 0; i <= TXN_RETRIES; i++) {
+        return txnValue(f, TXN_RETRIES);
+    }
+
+    /**
+     * Collect and commit a transaction with at most {@code retries} additional attempts
+     * (zero disables retries). Retries after an unchanged precondition use a short jittered delay.
+     */
+    public <T> Written.Done<T> txnValue(java.util.function.Function<Txn, T> f, int retries) {
+        if (retries < 0) {
+            throw new IllegalArgumentException("retries must be nonnegative");
+        }
+        for (int remaining = retries; ; remaining--) {
             Txn t = new Txn(this);
             T value = f.apply(t);
-            ObjectNode body = Conn.object();
-            ArrayNode ops = body.putArray("ops");
-            t.ops.forEach(ops::add);
             try {
-                return new Written.Done<>(value, written(conn.txn(body)));
+                return new Written.Done<>(value, sendTxn(t));
             } catch (OliviaDbException e) {
-                if (e.status() != 412) {
+                if (remaining == 0 || !retryUnchanged(t, e)) {
                     throw e;
                 }
-                last = e;
+                try {
+                    Thread.sleep(retryDelay());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("interrupted while waiting to retry the transaction", interrupted);
+                }
             }
         }
-        throw last;
+    }
+
+    /** Like {@link #txn}, assembling and committing without blocking the caller. */
+    public CompletableFuture<Written> txnAsync(Consumer<Txn> f) {
+        return Async.map(
+                txnValueAsync(t -> {
+                    f.accept(t);
+                    return null;
+                }),
+                Written.Done::written);
+    }
+
+    /** Like {@link #txnValue}, with the default retry budget. */
+    public <T> CompletableFuture<Written.Done<T>> txnValueAsync(Function<Txn, T> f) {
+        return txnValueAsync(f, TXN_RETRIES);
+    }
+
+    /**
+     * Assembles a transaction on a worker; reads made inside the function still block that worker.
+     * Each unchanged-precondition retry collects a new transaction. A timeout or cancellation
+     * does not roll back a write; verify its outcome before trying it again.
+     */
+    public <T> CompletableFuture<Written.Done<T>> txnValueAsync(Function<Txn, T> f, int retries) {
+        if (retries < 0) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("retries must be nonnegative"));
+        }
+        var result = new CompletableFuture<Written.Done<T>>();
+        CompletableFuture.runAsync(() -> txnAttempt(f, retries, result));
+        return result;
+    }
+
+    private <T> void txnAttempt(Function<Txn, T> f, int remaining, CompletableFuture<Written.Done<T>> result) {
+        if (result.isDone()) {
+            return;
+        }
+        Txn t = begin();
+        try {
+            T value = f.apply(t);
+            if (result.isDone()) {
+                return;
+            }
+            if (t.ops.isEmpty()) {
+                result.complete(new Written.Done<>(value, new Written(0, null)));
+                return;
+            }
+            var active = Async.map(conn.txnAsync(txnBody(t)), json -> resolve(t, json));
+            Async.track(result, active);
+            active.whenComplete((answer, failure) -> {
+                if (result.isDone()) {
+                    return;
+                }
+                Throwable cause = Async.cause(failure);
+                if (cause == null) {
+                    result.complete(new Written.Done<>(value, answer));
+                } else if (remaining > 0 && cause instanceof OliviaDbException e && retryUnchanged(t, e)) {
+                    CompletableFuture.delayedExecutor(retryDelay(), TimeUnit.MILLISECONDS)
+                            .execute(() -> txnAttempt(f, remaining - 1, result));
+                } else {
+                    result.completeExceptionally(cause);
+                }
+            });
+        } catch (Throwable failure) {
+            result.completeExceptionally(failure);
+        }
+    }
+
+    private static long retryDelay() {
+        return java.util.concurrent.ThreadLocalRandom.current().nextLong(1, 11);
+    }
+
+    private static boolean retryUnchanged(Txn txn, OliviaDbException failure) {
+        String type = failure.type();
+        String kind = type.substring(type.lastIndexOf('/') + 1);
+        return failure.status() == 412
+                && ("precondition-failed".equals(kind) || "not-yet-visible".equals(kind))
+                && !failure.problem().has("field")
+                && !failure.problem().has("op")
+                && txn.ops.stream()
+                        .anyMatch(op -> "unchanged".equals(op.path("op").asText()));
     }
 
     <M> Versioned<M> readOne(NodePath<M> p, Map<String, String> params) {
@@ -220,7 +612,11 @@ public class Db {
                     r.hasNonNull("path") ? r.path("path").asText() : null,
                     r));
         }
-        return new Written(version(v), p != null && p.isTextual() ? p.textValue() : null, List.copyOf(results));
+        return new Written(
+                version(v),
+                p != null && p.isTextual() ? p.textValue() : null,
+                List.copyOf(results),
+                v.path("results_omitted").asBoolean(false));
     }
 
     /** An insert's path (the collection's, with the new node's level) and body. */
@@ -243,19 +639,24 @@ public class Db {
                     + ": " + t.key().keySet());
         }
         String level = parts.isEmpty() ? null : Path.levelOf(parts.toArray());
-        Map<String, Object> rest = new LinkedHashMap<>();
-        for (var rc : n.getClass().getRecordComponents()) {
-            if (!t.key().containsKey(rc.getName())) {
-                rest.put(rc.getName(), ModelType.component(n, rc.getName()));
-            }
-        }
         ObjectNode body = Conn.object();
-        body.set("fields", ModelType.encode(t.decl(), rest, Conn.object()));
+        body.set("fields", ModelType.encode(t.decl(), newFields(t, n), Conn.object()));
         JsonNode pos = position == null ? null : position.json(level);
         if (pos != null) {
             body.set("position", pos);
         }
         return new InsertOp(level == null ? c.path() : c.path().level(level), body);
+    }
+
+    static Map<String, Object> newFields(ModelType<?> type, Object value) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        for (var component : value.getClass().getRecordComponents()) {
+            String name = component.getName();
+            if (!type.key().containsKey(name)) {
+                fields.put(name, ModelType.component(value, name));
+            }
+        }
+        return fields;
     }
 
     /**
@@ -266,6 +667,29 @@ public class Db {
     @FunctionalInterface
     public interface Request<T> {
         T send();
+
+        /**
+         * Start the request and return its future. The built-in requests use async I/O and
+         * snapshot options at submission. An application-defined request defaults to offloading
+         * its blocking {@link #send}; it can override this method.
+         */
+        default CompletableFuture<T> sendAsync() {
+            return CompletableFuture.supplyAsync(this::send, Async.SOCKET_IO);
+        }
+    }
+
+    private static <T> Request<T> request(Supplier<T> sync, Supplier<CompletableFuture<T>> async) {
+        return new Request<>() {
+            @Override
+            public T send() {
+                return sync.get();
+            }
+
+            @Override
+            public CompletableFuture<T> sendAsync() {
+                return async.get();
+            }
+        };
     }
 
     /** A node read. */
@@ -290,10 +714,140 @@ public class Db {
             return sendVersioned().model();
         }
 
+        @Override
+        public CompletableFuture<M> sendAsync() {
+            return Async.map(sendVersionedAsync(), Versioned::model);
+        }
+
+        /** Asynchronously read the model and its version. */
+        public CompletableFuture<Versioned<M>> sendVersionedAsync() {
+            return Async.compose(
+                    conn.readAsync(p.path(), Map.copyOf(params), false),
+                    v -> conn.decodeAsync(layouts -> new Versioned<>(p.type().decode(v, layouts), version(v))));
+        }
+
         /** The model and the version it was read at. */
         public Versioned<M> sendVersioned() {
             JsonNode v = conn.read(p.path(), params, false);
             return new Versioned<>(p.type().decode(v, conn::layoutFields), version(v));
+        }
+    }
+
+    /** A listing page with the targets of a reference field ({@link ListReq#include}). */
+    public static final class IncludeReq<M, T> implements Request<Included<M, T>> {
+        private static final int BATCH = 100;
+        private final Conn conn;
+        private final ListReq<M> list;
+        private final Function<M, Ref<T>> field;
+        private final Function<Ref<T>, ? extends NodePath<T>> target;
+
+        IncludeReq(
+                Conn conn, ListReq<M> list, Function<M, Ref<T>> field, Function<Ref<T>, ? extends NodePath<T>> target) {
+            this.conn = conn;
+            this.list = list;
+            this.field = field;
+            this.target = target;
+        }
+
+        @Override
+        public Included<M, T> send() {
+            Page<M> page = list.send();
+            Map<String, NodePath<T>> asked = new LinkedHashMap<>();
+            for (M m : page.nodes()) {
+                Ref<T> ref = field.apply(m);
+                if (ref != null && !ref.isNone() && !asked.containsKey(ref.text())) {
+                    asked.put(ref.text(), target.apply(ref));
+                }
+            }
+            Map<String, T> targets = new LinkedHashMap<>();
+            Map<String, OliviaDbException> failed = new LinkedHashMap<>();
+            List<Map.Entry<String, NodePath<T>>> entries = List.copyOf(asked.entrySet());
+            for (int i = 0; i < entries.size(); i += BATCH) {
+                var chunk = entries.subList(i, Math.min(entries.size(), i + BATCH));
+                Batch<T> batch = new BatchGet<T>(
+                                conn, chunk.stream().map(Map.Entry::getValue).toList())
+                        .asOf(page.version())
+                        .send();
+                for (int k = 0; k < chunk.size(); k++) {
+                    Batch.Item<T> item = batch.items().get(k);
+                    if (item.ok()) {
+                        targets.put(chunk.get(k).getKey(), item.node());
+                    } else {
+                        failed.put(chunk.get(k).getKey(), item.error());
+                    }
+                }
+            }
+            return new Included<>(page, Map.copyOf(targets), Map.copyOf(failed));
+        }
+    }
+
+    /** A batch of node reads ({@link Db#getAll}). */
+    public static final class BatchGet<M> implements Request<Batch<M>> {
+        private final Conn conn;
+        private final List<? extends NodePath<M>> paths;
+        private final Map<String, Object> options = new LinkedHashMap<>();
+
+        BatchGet(Conn conn, List<? extends NodePath<M>> paths) {
+            this.conn = conn;
+            this.paths = paths;
+        }
+
+        /** Each node with its subtree (at most 10 paths). */
+        public BatchGet<M> tree() {
+            options.put("tree", true);
+            return this;
+        }
+
+        /** With {@code tree()}: cut a listing with more than {@code n} children. */
+        public BatchGet<M> each(int n) {
+            options.put("tree", true);
+            options.put("each", n);
+            return this;
+        }
+
+        /** At a version. */
+        public BatchGet<M> asOf(long v) {
+            options.put("as_of", Long.toUnsignedString(v));
+            return this;
+        }
+
+        @Override
+        public Batch<M> send() {
+            if (paths.isEmpty()) {
+                return new Batch<>(List.of(), 0);
+            }
+            ObjectNode body = Conn.object();
+            var asked = body.putArray("paths");
+            paths.forEach(p -> asked.add(p.path().text()));
+            options.forEach((k, v) -> {
+                if (v instanceof Boolean b) {
+                    body.put(k, b);
+                } else if (v instanceof Integer i) {
+                    body.put(k, i);
+                } else {
+                    body.put(k, v.toString());
+                }
+            });
+            JsonNode answer = conn.batchGet(body);
+            JsonNode results = answer.get("results");
+            if (results == null || !results.isArray() || results.size() != paths.size()) {
+                throw new DecodeException("batchGet: " + results + " for " + paths.size() + " paths");
+            }
+            List<Batch.Item<M>> items = new ArrayList<>();
+            for (int i = 0; i < paths.size(); i++) {
+                JsonNode r = results.get(i);
+                String path = r.path("path").asText("");
+                int status = r.path("status").asInt(0);
+                if (status == 200) {
+                    items.add(new Batch.Item<>(
+                            path, paths.get(i).type().decode(r.get("node"), conn::layoutFields), null));
+                } else {
+                    JsonNode problem = r.path("error");
+                    items.add(new Batch.Item<>(
+                            path, null, OliviaDbException.of(status, problem.isObject() ? problem : Conn.object())));
+                }
+            }
+            return new Batch<>(List.copyOf(items), version(answer));
         }
     }
 
@@ -309,8 +863,9 @@ public class Db {
             return this;
         }
 
-        /** At most {@code n} children of every listing in the subtree. */
+        /** Read the subtree, with at most {@code n} children of each kind. */
         public TreeGet<M> each(int n) {
+            tree();
             params.put("each", Integer.toString(n));
             return this;
         }
@@ -326,12 +881,16 @@ public class Db {
     public static final class ListReq<M> implements Request<Page<M>> {
         private final Conn conn;
         private final Path path;
-        private final java.util.function.Function<JsonNode, M> decode;
+        private final BiFunction<JsonNode, Function<String, List<ModelType.Numbered>>, M> decode;
         private final Map<String, String> params = new LinkedHashMap<>();
 
         private final Integer grant;
 
-        ListReq(Conn conn, Path path, java.util.function.Function<JsonNode, M> decode, Integer grant) {
+        ListReq(
+                Conn conn,
+                Path path,
+                BiFunction<JsonNode, Function<String, List<ModelType.Numbered>>, M> decode,
+                Integer grant) {
             this.conn = conn;
             this.path = path;
             this.decode = decode;
@@ -363,8 +922,11 @@ public class Db {
             return this;
         }
 
-        /** At most {@code n} nodes; above the profile's grant it throws {@link IllegalArgumentException} (the server would refuse it). */
+        /** At most {@code n} nodes, from 1 to 1000 and within the profile's grant. */
         public ListReq<M> limit(int n) {
+            if (n < 1 || n > 1000) {
+                throw new IllegalArgumentException("limit " + n + ": expected 1 to 1000 nodes");
+            }
             if (grant != null && n > grant) {
                 throw new IllegalArgumentException(
                         "limit " + n + ": the profile grants at most " + grant + " nodes per call of this listing");
@@ -378,16 +940,284 @@ public class Db {
             return this;
         }
 
+        /** Keep the nodes that hold these values; {@code limit} is then the nodes examined. */
+        public ListReq<M> where(Where w) {
+            params.put("where", w.text());
+            return this;
+        }
+
+        /**
+         * How many nodes of the listing the profile shows (matching a {@code where}): the sum of
+         * the pages of {@code limit} nodes examined, read at one version (native-protocol.md 4.6).
+         */
+        public long count() {
+            Map<String, String> q = new LinkedHashMap<>(params);
+            q.remove("after");
+            long total = 0;
+            while (true) {
+                JsonNode v = conn.count(false, path.text(), q);
+                total += v.path("count").asLong(0);
+                JsonNode n = v.get("next");
+                if (n == null || !n.isTextual()) {
+                    return total;
+                }
+                q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
+                q.put("after", n.textValue());
+            }
+        }
+
+        /**
+         * The least value of a field over the listing, empty for no value (an empty range, nothing
+         * matching, every value absent): the minimum of the pages' minimums, each page {@code limit}
+         * nodes examined, read at one version (native-protocol.md 4.7).
+         */
+        public <T extends Comparable<? super T>> Optional<T> min(OrderedField<M, T> field) {
+            return extreme("min", field, -1);
+        }
+
+        /** The greatest value of a field over the listing, empty for no value (see {@link #min}). */
+        public <T extends Comparable<? super T>> Optional<T> max(OrderedField<M, T> field) {
+            return extreme("max", field, 1);
+        }
+
+        /**
+         * The exact sum of an integer field over the listing, empty for no value: the sum of the
+         * pages' sums at one version. A total that does not fit the server's 38 digits is 422
+         * {@code aggregate overflow}, never a wrapped number.
+         */
+        public <T extends Comparable<? super T>> Optional<java.math.BigInteger> sum(IntegerField<M, T> field) {
+            java.math.BigInteger total = null;
+            for (JsonNode v : aggregate("sum", field.name())) {
+                java.math.BigInteger x = v.isNumber() ? v.bigIntegerValue() : new java.math.BigInteger(v.asText());
+                total = total == null ? x : total.add(x);
+            }
+            return Optional.ofNullable(total);
+        }
+
+        /** The exact sum of a decimal field over the listing, empty for no value (see the integer {@code sum}). */
+        public Optional<java.math.BigDecimal> sum(DecimalField<M> field) {
+            java.math.BigDecimal total = null;
+            for (JsonNode v : aggregate("sum", field.name())) {
+                java.math.BigDecimal x = new java.math.BigDecimal(v.asText());
+                total = total == null ? x : total.add(x);
+            }
+            return Optional.ofNullable(total);
+        }
+
+        private <T extends Comparable<? super T>> Optional<T> extreme(String op, OrderedField<M, T> field, int keep) {
+            T best = null;
+            for (JsonNode v : aggregate(op, field.name())) {
+                T x = field.read(v);
+                if (best == null || Integer.signum(x.compareTo(best)) == keep) {
+                    best = x;
+                }
+            }
+            return Optional.ofNullable(best);
+        }
+
+        /** The non-null {@code value} of each page's aggregate, the pages read at one version. */
+        private List<JsonNode> aggregate(String op, String field) {
+            Map<String, String> q = new LinkedHashMap<>(params);
+            if (!q.containsKey("limit") && grant != null) {
+                q.put("limit", Integer.toString(grant));
+            }
+            q.put("aggregate", op + ":" + field);
+            List<JsonNode> out = new ArrayList<>();
+            while (true) {
+                JsonNode v = conn.count(false, path.text(), q);
+                JsonNode a = v.path("aggregate");
+                if (!a.isObject()) {
+                    throw new DecodeException(op + " of " + field + ": no aggregate in the answer " + v);
+                }
+                JsonNode value = a.get("value");
+                if (value != null && !value.isNull()) {
+                    out.add(value);
+                }
+                JsonNode n = v.get("next");
+                if (n == null || !n.isTextual()) {
+                    return out;
+                }
+                q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
+                q.put("after", n.textValue());
+            }
+        }
+
+        /**
+         * Also read the nodes a reference field of the listed nodes names (OliviaDB/oliviadb#116):
+         * {@code db.list(Account.all()).include(Account::customer, Customer::of).send()} is one
+         * listing and one batch read of the distinct customers at the listing's version, not one
+         * read per account. {@code target} is the generated {@code of} of the target type, which
+         * exists only where the profile grants a read of it. A target that cannot be read (not
+         * granted, gone) is in {@link Included#failed()} and does not fail the page.
+         */
+        public <T, P extends CanGet & NodePath<T>> IncludeReq<M, T> include(
+                Function<M, Ref<T>> field, Function<Ref<T>, P> target) {
+            return new IncludeReq<>(conn, this, field, target);
+        }
+
+        /**
+         * All matching nodes, fetched a page at a time on iteration. Further pages read at the
+         * first page's version, so the profile must allow {@code as_of} to continue. Each iterator
+         * starts an independent scan with the options set when this method was called.
+         */
+        public Iterable<M> all() {
+            Map<String, String> initial = Map.copyOf(params);
+            return () -> new Iterator<>() {
+                private final Map<String, String> query = new LinkedHashMap<>(initial);
+                private final Set<String> seen = new HashSet<>();
+                private Iterator<M> items = List.<M>of().iterator();
+                private boolean last;
+
+                {
+                    if (query.containsKey("after")) {
+                        seen.add(query.get("after"));
+                    }
+                }
+
+                @Override
+                public boolean hasNext() {
+                    while (!items.hasNext() && !last) {
+                        Page<M> page = readPage(query);
+                        String cursor = page.next();
+                        if (cursor == null) {
+                            last = true;
+                        } else {
+                            if (!seen.add(cursor)) {
+                                last = true;
+                                throw new DecodeException(path + ": listing repeated cursor " + cursor);
+                            }
+                            query.put("after", cursor);
+                            query.putIfAbsent("as_of", Long.toUnsignedString(page.version()));
+                        }
+                        items = page.nodes().iterator();
+                    }
+                    return items.hasNext();
+                }
+
+                @Override
+                public M next() {
+                    if (!hasNext()) {
+                        throw new NoSuchElementException();
+                    }
+                    return items.next();
+                }
+            };
+        }
+
+        /**
+         * The listing a page at a time, for a backfill that must survive a crash
+         * (OliviaDB/oliviadb#118): each page is read when the loop asks for it, and its {@link
+         * Page#next()} is the checkpoint. When the page's nodes have been processed, store {@code
+         * next}; after a crash start again with {@link #resume(String)} of the stored value and the
+         * walk goes on after the last processed page. Ends after the page whose {@code next} is
+         * null. Unlike {@link #all()} the pages are not one snapshot (no {@code as_of}, so the
+         * profile need not allow it): a cursor is a key position, so nodes written meanwhile that
+         * sort after it are read, and the ones the loop itself updates are not read again. A
+         * crash between processing a page and storing its {@code next} repeats that page: make the
+         * work of a page idempotent. A {@code next} that repeats is a {@link DecodeException}.
+         *
+         * <pre>{@code
+         * String token = loadCheckpoint();            // null on the first run
+         * ListReq<Account> list = db.list(Account.all()).limit(100);
+         * for (Page<Account> page : (token == null ? list : list.resume(token)).pages()) {
+         *     page.nodes().forEach(this::backfill);
+         *     if (page.next() != null) {
+         *         storeCheckpoint(page.next());
+         *     }
+         * }
+         * }</pre>
+         */
+        public Iterable<Page<M>> pages() {
+            Map<String, String> initial = Map.copyOf(params);
+            return () -> new Iterator<>() {
+                private final Map<String, String> query = new LinkedHashMap<>(initial);
+                private final Set<String> seen = new HashSet<>();
+                private boolean last;
+
+                {
+                    if (query.containsKey("after")) {
+                        seen.add(query.get("after"));
+                    }
+                }
+
+                @Override
+                public boolean hasNext() {
+                    return !last;
+                }
+
+                @Override
+                public Page<M> next() {
+                    if (last) {
+                        throw new NoSuchElementException();
+                    }
+                    Page<M> page;
+                    try {
+                        page = readPage(query);
+                    } catch (RuntimeException | Error e) {
+                        last = true;
+                        throw e;
+                    }
+                    String cursor = page.next();
+                    if (cursor == null) {
+                        last = true;
+                    } else if (!seen.add(cursor)) {
+                        last = true;
+                        throw new DecodeException(path + ": listing repeated cursor " + cursor);
+                    } else {
+                        query.put("after", cursor);
+                    }
+                    return page;
+                }
+            };
+        }
+
+        /**
+         * The listing continued from a {@code next} stored by an earlier run ({@link
+         * Page#next()}): the same as {@link #afterNext(String)}.
+         */
+        public ListReq<M> resume(String token) {
+            return afterNext(token);
+        }
+
+        /** A lazy sequential view of {@link #all()}; no remote iterator needs closing. */
+        public Stream<M> stream() {
+            return StreamSupport.stream(
+                    Spliterators.spliteratorUnknownSize(all().iterator(), Spliterator.ORDERED), false);
+        }
+
         @Override
         public Page<M> send() {
-            JsonNode v = conn.read(path, params, true);
+            return readPage(params);
+        }
+
+        @Override
+        public CompletableFuture<Page<M>> sendAsync() {
+            Map<String, String> query = Map.copyOf(params);
+            return Async.compose(
+                    conn.readAsync(path, query, true), v -> conn.decodeAsync(layouts -> page(v, layouts, query)));
+        }
+
+        private Page<M> readPage(Map<String, String> query) {
+            Map<String, String> sent = Map.copyOf(query);
+            return page(conn.read(path, sent, true), conn::layoutFields, sent);
+        }
+
+        /** The page, with what continues it: the same query after its {@code next}, at its version. */
+        private Page<M> page(
+                JsonNode v, Function<String, List<ModelType.Numbered>> layouts, Map<String, String> query) {
             List<M> nodes = new ArrayList<>();
             for (JsonNode n : v.path("nodes")) {
-                nodes.add(decode.apply(n));
+                nodes.add(decode.apply(n, layouts));
             }
             JsonNode next = v.get("next");
-            return new Page<>(
-                    List.copyOf(nodes), next != null && next.isTextual() ? next.textValue() : null, version(v));
+            String cursor = next != null && next.isTextual() ? next.textValue() : null;
+            long version = version(v);
+            return new Page<>(List.copyOf(nodes), cursor, version, () -> {
+                Map<String, String> following = new LinkedHashMap<>(query);
+                following.put("after", cursor);
+                following.putIfAbsent("as_of", Long.toUnsignedString(version));
+                return readPage(following);
+            });
         }
     }
 
@@ -415,77 +1245,29 @@ public class Db {
 
         @Override
         public List<Scored<H>> send() {
+            return scored(conn.search(s.aggregate(), body), conn::layoutFields);
+        }
+
+        @Override
+        public CompletableFuture<List<Scored<H>>> sendAsync() {
+            return Async.compose(
+                    conn.searchAsync(s.aggregate(), body.deepCopy()),
+                    results -> conn.decodeAsync(layouts -> scored(results, layouts)));
+        }
+
+        private List<Scored<H>> scored(
+                List<Map.Entry<JsonNode, Double>> results, Function<String, List<ModelType.Numbered>> layouts) {
             List<Scored<H>> out = new ArrayList<>();
-            for (Map.Entry<JsonNode, Double> e : conn.search(s.aggregate(), body)) {
+            for (Map.Entry<JsonNode, Double> e : results) {
                 String t = e.getKey().path("type").asText("");
                 ModelType<? extends H> m = s.hits().get(t);
                 if (m == null) {
                     throw new DecodeException("a search hit of type " + t + ", which the generated code does not know");
                 }
                 out.add(new Scored<>(
-                        m.decode(e.getKey(), conn::layoutFields),
-                        e.getKey().path("path").asText(""),
-                        e.getValue()));
+                        m.decode(e.getKey(), layouts), e.getKey().path("path").asText(""), e.getValue()));
             }
             return out;
-        }
-    }
-
-    /** An insert. */
-    public static final class Insert implements Request<Written> {
-        private final Conn conn;
-        private final CollPath<?, ?> c;
-        private final Object n;
-        private Position position;
-
-        Insert(Conn conn, CollPath<?, ?> c, Object n) {
-            this.conn = conn;
-            this.c = c;
-            this.n = n;
-        }
-
-        /** Where a new twin goes among the twins with its key. */
-        public Insert position(Position p) {
-            this.position = p;
-            return this;
-        }
-
-        @Override
-        public Written send() {
-            InsertOp op = insertOp(c, n, position);
-            return written(conn.write("POST", op.path(), op.body()));
-        }
-    }
-
-    /** A delete. */
-    public static final class Delete implements Request<Written> {
-        private final Conn conn;
-        private final Path p;
-        private boolean ifExists;
-
-        Delete(Conn conn, Path p) {
-            this.conn = conn;
-            this.p = p;
-        }
-
-        /** A missing node deletes nothing instead of answering 404 (in a transaction). */
-        public Delete ifExists() {
-            this.ifExists = true;
-            return this;
-        }
-
-        @Override
-        public Written send() {
-            if (ifExists) {
-                ObjectNode body = Conn.object();
-                body.putArray("ops")
-                        .addObject()
-                        .put("op", "delete")
-                        .put("path", p.text())
-                        .put("if_exists", true);
-                return written(conn.txn(body));
-            }
-            return written(conn.write("DELETE", p, Conn.object()));
         }
     }
 
@@ -540,11 +1322,45 @@ public class Db {
          */
         @Override
         public Changes<C> send() {
-            JsonNode v = conn.changes(texts(), from, limit);
-            Map<String, ModelType<? extends C>> t = types();
+            return batch(conn.changes(texts(), from, limit), types(), conn::layoutFields);
+        }
+
+        @Override
+        public CompletableFuture<Changes<C>> sendAsync() {
+            var models = types();
+            return Async.compose(
+                    conn.changesAsync(texts(), from, limit),
+                    v -> conn.decodeAsync(layouts -> batch(v, models, layouts)));
+        }
+
+        /**
+         * A cold HTTP catch-up publisher. It fetches batches only on demand (default upper bound:
+         * 100 per request, configurable with {@link #limit}) and completes at the first empty batch.
+         * Use a native watch for a live tail.
+         */
+        public java.util.concurrent.Flow.Publisher<Change<C>> publisher() {
+            int max = limit == null ? 100 : limit;
+            if (max < 1 || max > 1000) {
+                throw new IllegalArgumentException("change limit must be from 1 to 1000");
+            }
+            var models = types();
+            var watchPaths = texts();
+            String start = from;
+            return subscriber -> new ChangePages<>(
+                            subscriber,
+                            start,
+                            max,
+                            (position, n) -> Async.compose(
+                                    conn.changesAsync(watchPaths, position, n),
+                                    v -> conn.decodeAsync(layouts -> batch(v, models, layouts))))
+                    .subscribe();
+        }
+
+        private Changes<C> batch(
+                JsonNode v, Map<String, ModelType<? extends C>> t, Function<String, List<ModelType.Numbered>> layouts) {
             List<Change<C>> out = new ArrayList<>();
             for (JsonNode c : v.path("changes")) {
-                out.add(Change.of(c, t, conn::layoutFields));
+                out.add(Change.of(c, t, layouts));
             }
             return new Changes<>(List.copyOf(out), v.path("position").asText(""));
         }
@@ -566,6 +1382,21 @@ public class Db {
             return this;
         }
 
+        /** A cold publisher of changes, buffered up to {@link NativeClient#CHANGE_BUFFER} frames. */
+        public java.util.concurrent.Flow.Publisher<Change<C>> publisher() {
+            return publisher(NativeClient.CHANGE_BUFFER);
+        }
+
+        /**
+         * Each subscription opens its own watch with the current options. The client delivers
+         * only requested items and cancels with an error on buffer overflow; resume from the
+         * last delivered position explicitly. Cancelling never cancels other streams.
+         */
+        public java.util.concurrent.Flow.Publisher<Change<C>> publisher(int capacity) {
+            var models = types();
+            return conn.publisher(texts(), from, capacity, raw -> Change.of(raw.toJson(), models, conn::layoutFields));
+        }
+
         /** The changes as they come, until the stream is closed (it is then cancelled). */
         public ChangeStream<C> stream() {
             return new ChangeStream<>(conn.stream(texts(), from), types(), conn::layoutFields);
@@ -573,7 +1404,7 @@ public class Db {
     }
 
     /** The change stream over the native protocol. */
-    public static final class ChangeStream<C> implements java.util.Iterator<Change<C>>, AutoCloseable {
+    public static final class ChangeStream<C> implements Iterator<Change<C>>, Iterable<Change<C>>, AutoCloseable {
         private final NativeClient.Changes inner;
         private final Map<String, ModelType<? extends C>> types;
         private final java.util.function.Function<String, List<ModelType.Numbered>> layouts;
@@ -590,6 +1421,17 @@ public class Db {
         @Override
         public boolean hasNext() {
             return inner.hasNext();
+        }
+
+        /** The open stream is its own iterator; it cannot be traversed a second time. */
+        @Override
+        public Iterator<Change<C>> iterator() {
+            return this;
+        }
+
+        /** A sequential view of the remaining changes. Closing the view cancels the watch. */
+        public Stream<Change<C>> asStream() {
+            return StreamSupport.stream(spliterator(), false).onClose(this::close);
         }
 
         @Override
@@ -627,6 +1469,11 @@ public class Db {
         @Override
         public Node send() {
             return Node.of(conn.read(p, params, false));
+        }
+
+        @Override
+        public CompletableFuture<Node> sendAsync() {
+            return Async.map(conn.readAsync(p, Map.copyOf(params), false), Node::of);
         }
     }
 }

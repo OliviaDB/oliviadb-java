@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -234,6 +235,34 @@ class NativeClientTest {
                 java.io.UncheckedIOException.class,
                 () -> NativeClient.connectTls(a[0], Integer.parseInt(a[1]), other, "token", key));
         assertTrue(e.getMessage().contains("TLS handshake"), e.getMessage());
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "OLIVIADB_NATIVE_ADDR", matches = ".+")
+    void aTreeReadThatEachCutsIsTheHttpAnswerWithItsNext() throws Exception {
+        // Core issue 84: the last ROWS frame sets flag bit 5 and carries the cut listings
+        // (spec native-protocol.md section 6); a client that did not read it failed with P13.
+        try (NativeClient n = connect()) {
+            String shelf = "Shelf/c" + ProcessHandle.current().pid();
+            http("POST", "/v1/aggregates/" + shelf, fields("label", "Cut shelf", "count", 1));
+            for (int i = 1; i <= 3; i++) {
+                http("POST", "/v1/aggregates/" + shelf + "/Log", fields("note", "note " + i));
+            }
+            // The ISBN is unique over the whole server (index book_by_isbn): not "1", which other tests use.
+            String book = "c" + ProcessHandle.current().pid();
+            http("POST", "/v1/aggregates/" + shelf + "/Book/" + book, fields("title", "Book", "price", "1.00"));
+            NativeClient.Rows rows = n.get(shelf, Map.of("tree", "true", "each", "2"));
+            JsonNode viaHttp = http("GET", "/v1/aggregates/" + shelf + "?tree=true&each=2", null);
+            assertEquals(Set.of(shelf + "/Log"), rows.cuts.keySet());
+            assertEquals(viaHttp.path("next"), rows.toJson(false).path("next"));
+            assertEquals(viaHttp, rows.toJson(false));
+            // Two notes only: the third is behind the cut, the book is not cut.
+            assertEquals(2, rows.toJson(false).path("children").path("Log").size());
+            // No cut: the bit is clear and there is no next.
+            NativeClient.Rows whole = n.get(shelf, Map.of("tree", "true", "each", "3"));
+            assertTrue(whole.cuts.isEmpty());
+            assertTrue(whole.toJson(false).path("next").isMissingNode());
+        }
     }
 
     @Test

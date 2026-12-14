@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -156,7 +157,8 @@ class ConcurrencyTest {
         assertTrue(e.getMessage().contains("closed by the client"), e.getMessage());
     }
 
-    @Test
+    // EOF can race the transition from the handshake to the background reader.
+    @RepeatedTest(16)
     void aRequestOnAConnectionTheServerClosedFails() throws Exception {
         BlockingQueue<String> seen = new LinkedBlockingQueue<>();
         int port = server(true, seen);

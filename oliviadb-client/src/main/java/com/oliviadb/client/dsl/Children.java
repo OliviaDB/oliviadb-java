@@ -19,8 +19,8 @@ public final class Children<T> extends AbstractList<T> {
 
     /** The shared empty list of a model that was read without its subtree. */
     @SuppressWarnings("unchecked")
-    public static <T> List<T> notRead() {
-        return (List<T>) NOT_READ;
+    public static <T> Children<T> notRead() {
+        return (Children<T>) NOT_READ;
     }
 
     private final List<T> items;
@@ -48,6 +48,29 @@ public final class Children<T> extends AbstractList<T> {
     @Override
     public int size() {
         return items.size();
+    }
+
+    /**
+     * Children built locally, as a model that was read with its subtree has them: {@link #isRead}
+     * is true, there is no position to continue from.
+     */
+    public static <T> Children<T> of(List<T> items) {
+        return read(items, null, 0);
+    }
+
+    /** Whether the model was read with its subtree (an empty list may be a listing with no children). */
+    public boolean isRead() {
+        return read;
+    }
+
+    /** The position after the last child when {@code each} cut the listing, else null: give it to {@code afterNext}. */
+    public String next() {
+        return next;
+    }
+
+    /** These children as a page of their listing (its {@code next} is null for a listing that was not cut). */
+    public Page<T> page() {
+        return new Page<>(this, next, version);
     }
 
     /** Whether the model was read with its subtree (an empty list may be a listing with no children). */

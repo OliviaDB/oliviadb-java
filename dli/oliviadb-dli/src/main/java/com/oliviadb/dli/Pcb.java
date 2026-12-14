@@ -105,6 +105,112 @@ public final class Pcb {
         return DliStatus.of(prog.call(index, String.format("%-4s", func).getBytes(prog.rt.charset), mask, args));
     }
 
+    /**
+     * Send one ordered group to the DL/I server (C ABI 17). Either a run of ISRTs, or
+     * REPL/DLET followed by GHU/GHN/GHNP. Each member has its own argument areas
+     * (I/O area then SSAs, encoded in the program's runtime). The next member executes
+     * only after a blank status; there is no implicit commit and no automatic retry.
+     *
+     * @param statuses space for one raw return code per member (0 blank, positive
+     *                 DL/I status, -1 server refusal, -2 abend)
+     * @param masks space for one PCB mask per member (each the length of {@link #mask()})
+     * @return the number of member results; only their output arrays were written
+     */
+    public int callGroup(String[] funcs, byte[][][] args, int[] statuses, byte[][] masks) {
+        return group(funcs, args, statuses, masks, null, 17);
+    }
+
+    /**
+     * {@link #callGroup} for a run of ISRTs, one REPL or one DLET, closed by a commit point in the
+     * same request (C ABI 18). When every member returned a blank status the server makes the
+     * commit point {@link DliProgram#sync()} makes, durable before it answers; when a member
+     * stopped the group nothing was committed and the program decides what comes next. After a
+     * {@link DliException.LostException} the commit point's outcome is unknown: ask the server,
+     * never repeat the group.
+     *
+     * @return the number of member results; {@code committed[0]} is 1 when the commit point was made
+     */
+    public int callGroupSync(String[] funcs, byte[][][] args, int[] statuses, byte[][] masks, int[] committed) {
+        if (committed.length != 1) {
+            throw new IllegalArgumentException("callGroupSync: committed has one element");
+        }
+        return group(funcs, args, statuses, masks, committed, 18);
+    }
+
+    /**
+     * Independent reads through distinct database PCBs of one program, sent in one request (C ABI
+     * 19, spec {@code dli-programs.md} 3.8). Member {@code i} is {@code funcs[i]} (GU, GN or GNP;
+     * no get-hold, no writes) on {@code pcbs[i]} with the areas {@code args[i]} (I/O area
+     * first, then SSAs); each PCB's mask is updated as after a single call and {@code statuses[i]}
+     * gets the raw return code (0 blank, positive DL/I status, -1 server refusal, -2 abend). The
+     * members run in order on the server; the call needs two to 64 members.
+     *
+     * @return the number of members answered, fewer than sent when the request stopped early
+     */
+    public static int callReads(Pcb[] pcbs, String[] funcs, byte[][][] args, int[] statuses) {
+        int n = pcbs.length;
+        if (n < 2 || n > 64 || funcs.length != n || args.length != n || statuses.length != n) {
+            throw new IllegalArgumentException("callReads: two to 64 members, one entry per member");
+        }
+        DliProgram prog = pcbs[0].prog;
+        int[] ids = new int[n];
+        byte[][] masks = new byte[n][];
+        byte[] codes = new byte[4 * n];
+        for (int i = 0; i < n; i++) {
+            if (pcbs[i].prog != prog) {
+                throw new IllegalArgumentException("callReads: the PCBs belong to different programs");
+            }
+            for (int j = 0; j < i; j++) {
+                if (pcbs[j].index == pcbs[i].index) {
+                    throw new IllegalArgumentException("callReads: the PCBs must be distinct");
+                }
+            }
+            byte[] code = String.format("%-4s", funcs[i]).getBytes(prog.rt.charset);
+            if (code.length != 4) {
+                throw new IllegalArgumentException("callReads: expected a four-byte function code");
+            }
+            System.arraycopy(code, 0, codes, 4 * i, 4);
+            ids[i] = pcbs[i].index;
+            masks[i] = pcbs[i].mask;
+        }
+        if (prog.sys.observer != null) {
+            throw new IllegalStateException("callReads: use individual calls with a call observer");
+        }
+        if (com.oliviadb.dli.jni.Jni.abiVersion() < 19) {
+            throw new IllegalStateException("callReads requires DL/I C ABI 19");
+        }
+        int r = com.oliviadb.dli.jni.Jni.callReads(prog.handle, ids, codes, masks, args, statuses);
+        OliviaDbSystem.check(r < 0 ? r : 0, "callReads");
+        return r;
+    }
+
+    private int group(String[] funcs, byte[][][] args, int[] statuses, byte[][] masks, int[] committed, int abi) {
+        String who = committed == null ? "callGroup" : "callGroupSync";
+        if (prog.sys.observer != null) {
+            throw new IllegalStateException(who + ": use individual calls with a call observer");
+        }
+        if (com.oliviadb.dli.jni.Jni.abiVersion() < abi) {
+            throw new IllegalStateException(who + " requires DL/I C ABI " + abi);
+        }
+        if (funcs.length != args.length || funcs.length == 0 || funcs.length > 4096) {
+            throw new IllegalArgumentException(who + ": bad call count");
+        }
+        byte[] codes = new byte[4 * funcs.length];
+        for (int i = 0; i < funcs.length; i++) {
+            byte[] code = String.format("%-4s", funcs[i]).getBytes(prog.rt.charset);
+            if (code.length != 4) {
+                throw new IllegalArgumentException(who + ": expected a four-byte function code");
+            }
+            System.arraycopy(code, 0, codes, 4 * i, 4);
+        }
+        int n = committed == null
+                ? com.oliviadb.dli.jni.Jni.callGroup(prog.handle, index, codes, mask, args, statuses, masks)
+                : com.oliviadb.dli.jni.Jni.callGroupSync(
+                        prog.handle, index, codes, mask, args, statuses, masks, committed);
+        OliviaDbSystem.check(n < 0 ? n : 0, who);
+        return n;
+    }
+
     private Path get(String func, SsaList ssas) {
         byte[] io = new byte[Math.max(ioSize(), 1)];
         DliStatus st = call(func, io, ssas.bytes(prog.rt));

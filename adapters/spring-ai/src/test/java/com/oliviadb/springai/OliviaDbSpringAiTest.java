@@ -45,6 +45,68 @@ class OliviaDbSpringAiTest {
         repository.deleteByConversationId(id);
     }
 
+    /**
+     * #167: {@code saveAll} replaces the conversation as one step. Six parallel calls of three
+     * messages each used to leave 15 to 18 interleaved messages (delete, then appends).
+     */
+    @Test
+    void parallelSaveAllLeavesOneCompleteList() throws Exception {
+        List<String> root = root();
+        OliviaDbChatMemoryRepository repo = new OliviaDbChatMemoryRepository(oliviadb(), root);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(6);
+        try {
+            List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
+            for (int w = 0; w < 6; w++) {
+                int writer = w;
+                fs.add(pool.submit(() -> repo.saveAll(
+                        "shared",
+                        List.of(
+                                new UserMessage("w" + writer + "-a"),
+                                new AssistantMessage("w" + writer + "-b"),
+                                new UserMessage("w" + writer + "-c")))));
+            }
+            for (var f : fs) {
+                f.get();
+            }
+        } finally {
+            pool.shutdown();
+        }
+        List<String> got = repo.findByConversationId("shared").stream()
+                .map(Message::getText)
+                .toList();
+        assertEquals(3, got.size(), got.toString());
+        String w = got.get(0).substring(0, 2);
+        assertEquals(List.of(w + "-a", w + "-b", w + "-c"), got);
+        // Only the generation the pointer names is left (and the pointer): no leaked messages.
+        repo.saveAll("shared", List.of(new UserMessage("last")));
+        assertEquals(
+                List.of("last"),
+                repo.findByConversationId("shared").stream()
+                        .map(Message::getText)
+                        .toList());
+        repo.deleteByConversationId("shared");
+        assertTrue(repo.findByConversationId("shared").isEmpty());
+    }
+
+    /** A conversation written before generations (messages in the namespace itself) is read, then replaced. */
+    @Test
+    void aConversationWrittenBeforeGenerationsIsReadAndReplaced() {
+        List<String> root = root();
+        OliviaDbClient client = oliviadb();
+        OliviaDbChatMemoryRepository repo = new OliviaDbChatMemoryRepository(client, root);
+        List<String> ns = new java.util.ArrayList<>(root);
+        ns.add("old");
+        client.stateAppend(ns, Map.of("type", "USER", "text", "before", "metadata", Map.of()));
+        assertEquals(
+                List.of("before"),
+                repo.findByConversationId("old").stream().map(Message::getText).toList());
+        repo.saveAll("old", List.of(new UserMessage("after")));
+        assertEquals(
+                List.of("after"),
+                repo.findByConversationId("old").stream().map(Message::getText).toList());
+        assertEquals(List.of("old"), repo.findConversationIds());
+    }
+
     @Test
     void chatMemoryRepositoryAndWindow() {
         List<String> root = root();
@@ -173,6 +235,69 @@ class OliviaDbSpringAiTest {
                                 .build())
                         .get(0)
                         .getId());
+    }
+
+    /** OliviaDB/oliviadb#167: server ranking scores are near 0.03, a threshold of 0.5 cut everything. */
+    @Test
+    void similarityThresholdWithServerRankingIsRelativeToTheBestHit() {
+        OliviaDbVectorStore vs = new OliviaDbVectorStore(oliviadb(), root());
+        vs.add(docs());
+        List<Document> all = vs.similaritySearch(
+                SearchRequest.builder().query("shipping Bulgaria").topK(5).build());
+        assertTrue(all.size() >= 2);
+        assertEquals("d2", all.get(0).getId());
+        List<Document> mid = vs.similaritySearch(SearchRequest.builder()
+                .query("shipping Bulgaria")
+                .topK(5)
+                .similarityThreshold(0.5)
+                .build());
+        assertEquals(List.of("d2"), mid.stream().map(Document::getId).toList());
+        assertTrue(mid.get(0).getScore() >= 0.5);
+        List<Document> refundsMid = vs.similaritySearch(SearchRequest.builder()
+                .query("refunds")
+                .topK(5)
+                .similarityThreshold(0.5)
+                .build());
+        assertEquals(List.of("d1", "d3"), sorted(refundsMid));
+        List<Document> top = vs.similaritySearch(SearchRequest.builder()
+                .query("shipping Bulgaria")
+                .topK(5)
+                .similarityThreshold(1.0)
+                .build());
+        assertEquals(List.of("d2"), top.stream().map(Document::getId).toList());
+        assertEquals(1.0, top.get(0).getScore(), 1e-9);
+    }
+
+    /** OliviaDB/oliviadb#167: the store [a, b] does not return the documents of [a, b, c]. */
+    @Test
+    void aStoreDoesNotSeeTheStoresNestedBelowIt() {
+        List<String> root = root();
+        OliviaDbVectorStore outer = new OliviaDbVectorStore(oliviadb(), root);
+        OliviaDbVectorStore inner = new OliviaDbVectorStore(oliviadb(), List.of(root.get(0), root.get(1), "other"));
+        outer.add(List.of(new Document("o1", "refund policy of the shop", Map.of())));
+        inner.add(List.of(
+                new Document("n1", "refund policy nested one", Map.of()),
+                new Document("n2", "refund policy nested two", Map.of())));
+        var request = SearchRequest.builder().query("refund policy").topK(1).build();
+        assertEquals(
+                List.of("o1"),
+                outer.similaritySearch(request).stream().map(Document::getId).toList());
+        assertEquals(
+                List.of("o1"),
+                outer
+                        .similaritySearch(SearchRequest.builder()
+                                .query("refund policy")
+                                .topK(5)
+                                .build())
+                        .stream()
+                        .map(Document::getId)
+                        .toList());
+        outer.delete(List.of("o1"));
+        assertEquals(
+                2,
+                inner.similaritySearch(
+                                SearchRequest.builder().query("refund").topK(5).build())
+                        .size());
     }
 
     @Test

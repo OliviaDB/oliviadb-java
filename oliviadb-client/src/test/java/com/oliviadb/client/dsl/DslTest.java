@@ -2,6 +2,7 @@
 package com.oliviadb.client.dsl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -161,6 +162,13 @@ class DslTest {
         ObjectNode other = ((ObjectNode) v).deepCopy();
         other.put("layout", "sha256:other");
         assertThrows(SchemaMismatchException.class, () -> ACCOUNT.decode(other, layouts));
+        // The error names the node, so that a listing that fails as a whole can be traced to it.
+        ObjectNode located = other.deepCopy();
+        located.put("path", "Customer/C1/Account/A2");
+        SchemaMismatchException named =
+                assertThrows(SchemaMismatchException.class, () -> ACCOUNT.decode(located, layouts));
+        assertEquals("Customer/C1/Account/A2", named.nodePath());
+        assertTrue(named.getMessage().startsWith("Customer/C1/Account/A2: "), named.getMessage());
         SchemaMismatchException e = assertThrows(
                 SchemaMismatchException.class,
                 () -> ACCOUNT.decode(v, id -> List.of(new ModelType.Numbered(1, "balance", "decimal(18,3)"))));
@@ -169,6 +177,55 @@ class DslTest {
                         && e.getMessage().contains("decimal(18,3)")
                         && e.getMessage().contains("decimal(18,2)"),
                 e.getMessage());
+    }
+
+    @Test
+    void olderEnumModelReadsKnownMembersAndIdentifiesAnUnknownMember() throws Exception {
+        var model = ModelType.<FieldTypeTest.Status>of("Account", "sha256:old")
+                .field(3, "status", FieldType.enumOf(FieldTypeTest.Status.class))
+                .build(r -> r.req("status", FieldTypeTest.Status.class));
+        var writer = List.of(new ModelType.Numbered(
+                3,
+                "status",
+                "{\"enum\":[{\"name\":\"open\",\"value\":\"O\"},{\"name\":\"closed\",\"value\":\"C\"},"
+                        + "{\"name\":\"frozen\",\"value\":\"F\"}]}"));
+        ObjectNode v = (ObjectNode)
+                new ObjectMapper()
+                        .readTree(
+                                "{\"type\":\"Account\",\"path\":\"Account/A-1\",\"layout\":\"sha256:new\",\"fields\":{\"status\":\"open\"}}");
+        assertEquals(FieldTypeTest.Status.OPEN, model.decode(v, id -> writer));
+        ((ObjectNode) v.get("fields")).put("status", "frozen");
+        // Core issue 85 (spec/schema.md): a node that holds a member the code lacks is a
+        // SchemaMismatch naming the field and the member.
+        SchemaMismatchException e = assertThrows(SchemaMismatchException.class, () -> model.decode(v, id -> writer));
+        assertTrue(e.getMessage().contains("status (field 3)"), e.getMessage());
+        assertTrue(e.getMessage().contains("frozen"), e.getMessage());
+        assertTrue(e.getMessage().contains("regenerate"), e.getMessage());
+    }
+
+    @Test
+    void codeAVersionBehindReadsNodesOfAWidenedEnum() throws Exception {
+        // Core issue 85: `schema plan` called the change "enum widened"; the model has one member
+        // less than the layout the nodes were written with.
+        List<ModelType.Numbered> written = List.of(
+                new ModelType.Numbered(1, "balance", "decimal(18,2)"),
+                new ModelType.Numbered(
+                        2,
+                        "kind",
+                        "{\"enum\":[{\"name\":\"a\",\"value\":\"A\"},{\"name\":\"b\",\"value\":\"B\"},{\"name\":\"frozen\",\"value\":\"F\"}]}"),
+                new ModelType.Numbered(3, "x_val", "string(4)"));
+        java.util.function.Function<String, List<ModelType.Numbered>> layouts =
+                id -> id.equals("sha256:new") ? written : null;
+        ObjectMapper om = new ObjectMapper();
+        // A node that holds a member the code has reads, as a node with a new member does not.
+        JsonNode ok = om.readTree("{\"type\": \"Account\", \"layout\": \"sha256:new\", \"key\": {\"number\": \"1\"},"
+                + " \"fields\": {\"balance\": \"1.00\", \"kind\": \"b\"}}");
+        assertEquals(new Account("1", new BigDecimal("1.00"), new Kind.B()), ACCOUNT.decode(ok, layouts));
+        JsonNode frozen =
+                om.readTree("{\"type\": \"Account\", \"layout\": \"sha256:new\", \"key\": {\"number\": \"2\"},"
+                        + " \"fields\": {\"balance\": \"1.00\", \"kind\": \"frozen\"}}");
+        SchemaMismatchException e = assertThrows(SchemaMismatchException.class, () -> ACCOUNT.decode(frozen, layouts));
+        assertTrue(e.getMessage().contains("kind (field 2)") && e.getMessage().contains("frozen"), e.getMessage());
     }
 
     @Test
@@ -182,8 +239,13 @@ class DslTest {
         String e1 = "{\"enum\":[{\"name\":\"open\",\"value\":\"O\"}]}";
         String e2 = "{\"enum\":[{\"name\":\"open\",\"value\":\"O\"},{\"name\":\"closed\",\"value\":\"C\"}]}";
         assertEquals("open", ModelType.defaultOf(e2).textValue());
-        // Widening an enum is compatible, narrowing is not.
-        assertTrue(ModelType.compatible(e1, e2) && !ModelType.compatible(e2, e1));
+        // An enum one side widens is compatible both ways (new code reads an older node, code a
+        // version behind a newer one); an enum whose members differ is not.
+        assertTrue(ModelType.compatible(e1, e2) && ModelType.compatible(e2, e1));
+        String e3 = "{\"enum\":[{\"name\":\"open\",\"value\":\"X\"}]}";
+        assertTrue(!ModelType.compatible(e1, e3) && !ModelType.compatible(e3, e1));
+        assertFalse(ModelType.compatible(e2, e1.replace("\"O\"", "\"X\"")));
+        assertFalse(ModelType.compatible(e2, e1.replace("\"open\"", "\"opened\"")));
         assertTrue(!ModelType.compatible("string(80)", "string(120)") && !ModelType.compatible("int32", "int64"));
     }
 

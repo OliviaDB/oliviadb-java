@@ -1,2 +1,3 @@
 com.oliviadb.spring.OliviaDbAutoConfiguration
 com.oliviadb.spring.client.OliviaDbClientAutoConfiguration
+com.oliviadb.spring.client.OliviaDbJacksonAutoConfiguration

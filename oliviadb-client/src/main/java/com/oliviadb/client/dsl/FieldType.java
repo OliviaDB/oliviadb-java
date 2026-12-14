@@ -105,7 +105,15 @@ public final class FieldType<T> {
                     .append(quote(members[i].code()))
                     .append('}');
         }
-        return new FieldType<>(b.append("]}").toString(), Values.enumOf(members));
+        return new FieldType<>(b.append("]}").toString(), new EnumDecoder(Values.enumOf(members)));
+    }
+
+    /** Lets the model distinguish an unknown enum member from other invalid field values. */
+    record EnumDecoder(Function<JsonNode, Object> decoder) implements Function<JsonNode, Object> {
+        @Override
+        public Object apply(JsonNode value) {
+            return decoder.apply(value);
+        }
     }
 
     /**

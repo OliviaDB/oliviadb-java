@@ -12,9 +12,20 @@ requests from several threads, rows decoded only when a field is read). Java 17 
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.4.0</version>
+  <version>0.5.0</version>
 </dependency>
 ```
+
+If your application uses the Java module path, put the client and its dependencies on the
+module path and declare `requires com.oliviadb.client;` in your `module-info.java`. The jar has
+an explicit module descriptor: it exports `com.oliviadb.client` and `com.oliviadb.client.dsl`
+(`internal` stays private), `requires transitive com.fasterxml.jackson.databind` (its API uses
+`JsonNode`) and `java.net.http`, and `jlink` can build an image from it. The other jars of this
+repository (the Spring Boot starter, Spring Data, the DL/I binding and mapping, the adapters) are
+automatic modules with a name of their own: `com.oliviadb.spring`, `com.oliviadb.data`,
+`com.oliviadb.dli`, `com.oliviadb.dli.mapping`, `com.oliviadb.langchain4j`,
+`com.oliviadb.springai`. Generated typed code in your own module reads the client, so the
+module that holds it needs `requires com.oliviadb.client;`.
 
 ## Example
 
@@ -55,7 +66,113 @@ try (OliviaDbClient db = OliviaDbClient.builder(uri).apiKey(key).caFile(pem).bui
 
 A request on a closed client throws `IllegalStateException`. (`HttpClientSetupTest`.)
 
+## Listing and watching
+
+A typed listing's `send()` reads one page. To read more, use `all()` in a for-each loop
+or use the lazy stream:
+
+```java
+try (var accounts = db.list(customer.accounts()).limit(50).stream()) {
+    accounts.limit(100).forEach(System.out::println);
+}
+```
+
+`limit(50)` sets the page size, not the total number of models. Further pages follow
+the cursor at the first page's version, using `as_of`; without that grant, use `send()`
+and `afterNext(page.next())` without `asOf` to read live pages, not one snapshot.
+
+To read one page at a time yourself, `db.next(page)` is the page after `page`: the same listing after its
+`next`, at the first page's version (an `Optional`, empty after the last page):
+
+```java
+var page = db.list(customer.accounts()).limit(50).send();
+while (true) {
+    page.nodes().forEach(System.out::println);
+    var more = db.next(page);
+    if (more.isEmpty()) break;
+    page = more.get();
+}
+```
+
+> **Ask your agent:** "Replace my `afterNext(page.next())` loops with `db.next(page)` where the profile allows `as_of`."
+
+An open native change stream is also an `Iterable`. To use stream operators instead,
+call `asStream()` on the open watch and close the returned stream to cancel the watch.
+It consumes the same cursor as iteration; it does not open a second watch.
+
+## Model nullability
+
+Generated packages are JSpecify `@NullMarked`. The client brings in `org.jspecify:jspecify`
+on the compile classpath; on the module path put that module there too and add
+`requires org.jspecify;` to the module holding your generated code. No codegen switch
+or runtime option is needed.
+
+An optional read component is `@Nullable`: for example, check a retail case's
+`birthDate()` for null when its profile can omit it. A profile that hides a component
+entirely has no such accessor. A masked value that is shown is a string. A detached
+model has a null `path()`; `node()` requires a server path. A reference whose value
+is explicitly “none” remains a non-null `Ref` with `isNone() == true`; a missing
+optional reference is null. A required field absent from an older writer layout is
+filled according to the schema's evolution rules, not treated as optional.
+
+## Asynchronous requests
+
+Use the same typed requests over HTTP or native, ending with `sendAsync()`:
+
+```java
+CompletableFuture<Page<Account>> pending = db.list(Customer.key("C1").accounts())
+    .limit(10).sendAsync();
+```
+
+The HTTP client uses `HttpClient.sendAsync`; native replies share the connection's reader.
+Callbacks do not run on the native reader. Use `thenApplyAsync(fn, executor)` for work
+you want on a particular executor. Request options are copied when you submit them.
+For a raw HTTP route, use `OliviaDbClient.requestAsync(method, path, body)`.
+
+Use `db.txnAsync(t -> ...)` or `db.txnValueAsync(t -> ...)` to commit a transaction.
+The collection function runs on a worker; synchronous reads inside it block that worker.
+The overload `txnValueAsync(f, retries)` sets the same retry budget as `txnValue`.
+Transport loss after a write may have reached the server fails with
+`OutcomeUnknownException` and is never retried. Call `cancel(true)` or apply
+`orTimeout` to the SDK's returned future (not a dependent stage) to stop waiting and
+attempt to cancel the exchange. Cancellation is not rollback: read to verify a write
+before submitting it again. The client timeout still applies unless disabled.
+
+## Flow change feeds
+
+Use a native watch for live delivery (also works over a `NativePool`):
+
+```java
+Flow.Publisher<Change<CustomerChange>> changes = nativeDb.watch(Customer.any())
+    .from(position).publisher();
+```
+
+Each subscriber opens its own watch and receives no more than it requests. A native
+watch buffers up to 256 change frames by default; `publisher(capacity)` sets the
+per-subscriber bound. If a subscriber falls behind, the client cancels that stream
+and calls `onError`; other streams continue. The native wire protocol has no per-watch
+credits. Save the last processed position if you need to resume; the pool does not
+automatically replay a terminated subscription. Cancelling a subscription sends a
+native CANCEL and does not signal completion.
+
+With `httpDb.watch(...).from(position).publisher()`, the client catches up using
+HTTP batches and completes on the first empty batch. It does not tail or poll while
+idle. `limit(n)` controls the maximum batch size (default 100, from 1 to 1000); each
+actual request also respects current demand.
+
+## Typed requests
+
+`db.get(path).each(5)` requests a tree with up to five children of each kind.
+A listing's `limit(n)` must be between 1 and 1000 and not exceed the profile's grant.
+For request metrics or tracing, use `addObserver` and `removeObserver`; `observe`
+still sets a separate, replaceable observer. Observers must not throw.
+
 ## Typed transactions
+
+An empty transaction returns a `Written` with no results and version zero without
+contacting the server. Use `txnValue(f, retries)` to change the number of retries
+after a failed unchanged precondition (zero disables them). Retries add a small
+random delay. A patch cannot both set and add to the same field.
 
 `Db.txn(Consumer<Txn>)` collects operations and sends them as one transaction (it runs the
 function again after a 412). `txnValue` takes a function that returns something, and gives it back
@@ -75,6 +192,24 @@ String ordinal = done.written().results().get(0).ordinal(); // a twin's ordinal,
 `Written.results()` has the operation and path the server gave each operation, in the order they
 were collected (`TypedRequestsTest` runs this against a stub of `POST /v1/txn`).
 
+With generated code, use `t.check(path, where -> where.status(AccountStatus.OPEN))` for a
+field precondition. Unlike a version check, it needs no read and a failure is returned to the
+caller without rerunning the callback. The generated predicates cover only fields the profile
+can read unmasked. Numbers, strings, dates and timestamps also support ordered comparisons.
+
+For a generated numeric add result, call
+`t.updateAs(path, patch -> patch.addNextSeq(1), Account.Added.NEXT_SEQ)`. The returned
+`Bound<Long>` can supply a later insert's single numeric key via
+`t.insert(path.entries(), seq, new Entry.NewFields("posted"))`; the generated `NewFields`
+contains just the non-key fields. Return `seq` from `txnValue` and call `done.value().value()`
+after commit to read the allocated number. The bound key placeholder itself works only
+in the transaction that allocated it.
+
+A write whose answer is too large for one frame of the native protocol still commits: the server
+answers with `results_omitted`, and `Written.resultsOmitted()` is true. `results()` then throws
+`IllegalStateException` (an empty list would hide that the write was applied); the write is not
+sent again, and the data is read back with `get` to see what it did.
+
 ## Errors
 
 Every failure is an `OliviaDbException`; its subtype says what to do, so code need not compare
@@ -85,14 +220,14 @@ Every failure is an `OliviaDbException`; its subtype says what to do, so code ne
 | `NotFoundException` | 404 | the node, index or route does not exist | no |
 | `ConflictException` | 409 | a version conflict, or a unique index that has the key: `index()`, `existing()` | after reading |
 | `PreconditionFailedException` | 412 | an `expected_version` or `check` did not hold | after reading |
-| `ForbiddenException` | 403 | the access profile refuses: `grant()`, `limit()` | no |
+| `ForbiddenException` | 403 | the access profile refuses: `grant()`, `limit()`, `scope()`, `records()` | no |
 | `InvalidRequestException` | 400, 422 | the request is wrong: `field()`, `target()` | no |
 | `UnavailableException` | 503 | **not applied**: not ready, or no connection could be made | yes |
 | `OutcomeUnknownException` | 504 | a write that may have been applied | **read first** |
 
 ```java
 try {
-    db.insert(Entry.of(account, 5), entry).send();
+    db.insert(Entry.of(account, 5), entry);
 } catch (OliviaDbException.ConflictException e) {
     // a unique index named in e.index() already has this key, on e.existing()
     String where = e.existing().orElseThrow();
@@ -100,8 +235,11 @@ try {
 ```
 
 The extra members of the problem document are read by `index()`, `existing()`, `grant()`,
-`limit()`, `field()` and `target()` (each is empty when the problem has none); `problem()` is the
-whole document.
+`limit()`, `field()`, `target()`, `scope()` and `records()` (each is empty when the problem has none).
+A transaction that writes across the profile's `txn scope` is a `ForbiddenException` with `scope()`
+(`aggregate`, `cross` or `agent`) and `records()` (the paths it crossed with): the signal to switch
+to a saga or to a profile with `txn scope cross`, which needs no parsing of `detail()`. Over a bound
+of records the server answers 413 with `scope()` and `limit()`. `problem()` is the whole document.
 
 ## Timeouts, failures and retries
 

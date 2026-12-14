@@ -56,6 +56,23 @@ final class Native {
     /** One call: status as (c1 << 8) | c2, 0 for blank, -1 error, -2 abend, -3 wait. */
     static native int call(long prog, int pcb, byte[] func, byte[] mask, byte[][] args);
 
+    static native int callGroup(
+            long prog, int pcb, byte[] funcs, byte[] mask, byte[][][] args, int[] statuses, byte[][] masks);
+
+    /** As {@link #callGroup}, closed by a commit point; {@code committed[0]} is 1 when it was made. */
+    static native int callGroupSync(
+            long prog,
+            int pcb,
+            byte[] funcs,
+            byte[] mask,
+            byte[][][] args,
+            int[] statuses,
+            byte[][] masks,
+            int[] committed);
+
+    /** Independent reads through distinct database PCBs in one request (C ABI 19). */
+    static native int callReads(long prog, int[] pcbs, byte[] funcs, byte[][] masks, byte[][][] args, int[] statuses);
+
     static native int sync(long prog);
 
     static native int backout(long prog);

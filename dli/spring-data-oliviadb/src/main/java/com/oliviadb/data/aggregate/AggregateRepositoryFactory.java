@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.data.aggregate;
+
+import com.oliviadb.spring.client.AggregateTemplate;
+import com.oliviadb.spring.client.AggregateTransactionManager;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.springframework.data.auditing.DateTimeProvider;
+import org.springframework.data.domain.AuditorAware;
+import org.springframework.data.repository.core.EntityInformation;
+import org.springframework.data.repository.core.RepositoryInformation;
+import org.springframework.data.repository.core.RepositoryMetadata;
+import org.springframework.data.repository.core.support.AbstractEntityInformation;
+import org.springframework.data.repository.core.support.RepositoryFactorySupport;
+import org.springframework.data.repository.query.QueryLookupStrategy;
+import org.springframework.data.repository.query.QueryMethod;
+import org.springframework.data.repository.query.ValueExpressionDelegate;
+
+/** Resolves the typed path mapping and validates indexed query methods at repository creation. */
+final class AggregateRepositoryFactory extends RepositoryFactorySupport {
+    private final AggregateTemplate<?> template;
+    private final AggregateTransactionManager manager;
+    private final AuditorAware<?> auditorAware;
+    private final DateTimeProvider dateTimeProvider;
+    private final Map<Class<?>, AggregateMapping<?, ?>> mappings = new LinkedHashMap<>();
+
+    AggregateRepositoryFactory(
+            AggregateTemplate<?> template,
+            AggregateTransactionManager manager,
+            List<AggregateMapping<?, ?>> mappings,
+            AuditorAware<?> auditorAware,
+            DateTimeProvider dateTimeProvider) {
+        this.template = template;
+        this.manager = manager;
+        this.auditorAware = auditorAware;
+        this.dateTimeProvider = dateTimeProvider;
+        for (AggregateMapping<?, ?> mapping : mappings) {
+            if (this.mappings.putIfAbsent(mapping.modelType, mapping) != null) {
+                throw new IllegalArgumentException("more than one AggregateMapping for " + mapping.modelType.getName());
+            }
+        }
+    }
+
+    @Override
+    public <M, ID> EntityInformation<M, ID> getEntityInformation(Class<M> type) {
+        AggregateMapping<M, ID> mapping = mapping(type);
+        return new AbstractEntityInformation<M, ID>(type) {
+            @Override
+            public ID getId(M entity) {
+                return mapping.id.apply(entity);
+            }
+
+            @Override
+            public Class<ID> getIdType() {
+                return mapping.idType;
+            }
+        };
+    }
+
+    @Override
+    protected Object getTargetRepository(RepositoryInformation information) {
+        return new SimpleAggregateRepository<>(mapping(information), template, manager, auditorAware, dateTimeProvider);
+    }
+
+    @Override
+    protected Class<?> getRepositoryBaseClass(RepositoryMetadata metadata) {
+        return SimpleAggregateRepository.class;
+    }
+
+    @Override
+    protected Optional<QueryLookupStrategy> getQueryLookupStrategy(
+            QueryLookupStrategy.Key key, ValueExpressionDelegate delegate) {
+        return Optional.of((method, metadata, projections, named) -> {
+            if (key == QueryLookupStrategy.Key.USE_DECLARED_QUERY
+                    || named.hasQuery(metadata.getDomainType().getSimpleName() + "." + method.getName())) {
+                throw new IllegalArgumentException("aggregate repository named queries are unsupported: " + method);
+            }
+            return new AggregateDerivedQuery<>(
+                    method, new QueryMethod(method, metadata, projections), mapping(metadata), template);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private <M, ID> AggregateMapping<M, ID> mapping(Class<M> type) {
+        var mapping = mappings.get(type);
+        if (mapping == null) {
+            throw new IllegalArgumentException("no AggregateMapping bean for " + type.getName());
+        }
+        return (AggregateMapping<M, ID>) mapping;
+    }
+
+    private AggregateMapping<?, ?> mapping(RepositoryMetadata metadata) {
+        var mapping = mapping(metadata.getDomainType());
+        if (!mapping.idType.equals(metadata.getIdType())) {
+            throw new IllegalArgumentException(metadata.getRepositoryInterface().getName() + ": repository id type "
+                    + metadata.getIdType().getName() + " does not match mapping id type " + mapping.idType.getName());
+        }
+        return mapping;
+    }
+}

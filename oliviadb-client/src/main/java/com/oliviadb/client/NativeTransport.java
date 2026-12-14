@@ -4,6 +4,8 @@ package com.oliviadb.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 /**
  * What the typed client ({@link com.oliviadb.client.dsl.Db}) needs of a native connection: the
@@ -19,6 +21,14 @@ public interface NativeTransport extends AutoCloseable {
     /** A lookup in an index. */
     NativeClient.Rows lookup(String index, Map<String, String> params);
 
+    /**
+     * A {@code count=true} read of a listing ({@code lookup} false) or an index: the JSON answer
+     * (a count is not rows on the native protocol).
+     */
+    default JsonNode count(boolean lookup, String path, Map<String, String> params) {
+        throw new UnsupportedOperationException("this transport does not read counts");
+    }
+
     /** A search of an aggregate. */
     NativeClient.Rows search(String aggregate, JsonNode body);
 
@@ -28,11 +38,48 @@ public interface NativeTransport extends AutoCloseable {
     /** A transaction. */
     NativeClient.Ack txn(JsonNode body);
 
+    /** {@code POST /v1/aggregates:batchGet}: several nodes in one snapshot (a read). */
+    NativeClient.Ack batchGet(JsonNode body);
+
+    /**
+     * Asynchronous requests. The built-in transports use native multiplexing; implementations
+     * predating this API may override these defaults to avoid an executor wrapping a blocking call.
+     */
+    default CompletableFuture<NativeClient.Rows> getAsync(String path, Map<String, String> params) {
+        return blocking(() -> get(path, params));
+    }
+
+    default CompletableFuture<NativeClient.Rows> lookupAsync(String index, Map<String, String> params) {
+        return blocking(() -> lookup(index, params));
+    }
+
+    default CompletableFuture<NativeClient.Rows> searchAsync(String aggregate, JsonNode body) {
+        return blocking(() -> search(aggregate, body));
+    }
+
+    default CompletableFuture<NativeClient.Ack> txnAsync(JsonNode body) {
+        return blocking(() -> txn(body));
+    }
+
+    private static <T> CompletableFuture<T> blocking(Supplier<T> request) {
+        return CompletableFuture.supplyAsync(request, com.oliviadb.client.internal.Async.SOCKET_IO);
+    }
+
     /** The fields of a writer layout a descriptor of this transport described, or null. */
     List<String[]> layoutFields(String layout);
 
     /** The change stream's records as they come, until the returned stream is closed. */
     NativeClient.Changes changes(List<String> paths, String from);
+
+    /**
+     * A cold change publisher with a bounded buffer (frames per subscription). Built-in clients
+     * isolate demand, delivery and cancellation by stream. Implementations without a native
+     * publisher may continue to use {@link #changes}.
+     */
+    default <T> java.util.concurrent.Flow.Publisher<T> changesPublisher(
+            List<String> paths, String from, int capacity, java.util.function.Function<NativeClient.Change, T> decode) {
+        throw new UnsupportedOperationException("this native transport does not support Flow change streams");
+    }
 
     /** Whether no request can succeed any more (a pool: it is closed). */
     boolean isClosed();

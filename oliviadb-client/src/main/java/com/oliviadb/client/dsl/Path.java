@@ -71,6 +71,28 @@ public final class Path {
         return new Path(text + "/" + encoded);
     }
 
+    /**
+     * Refuses a path that does not name what a generated path class stands for: the type names of
+     * its levels joined by {@code /} must be {@code typePath} ({@code Customer/Account}), and it must
+     * name a node (an even number of segments) or a listing (an odd number), as {@code node} says.
+     *
+     * @throws IllegalArgumentException with the path and what was expected
+     */
+    public Path requireType(String typePath, boolean node) {
+        String[] seg = text.split("/", -1);
+        StringBuilder types = new StringBuilder();
+        for (int i = 0; i < seg.length; i += 2) {
+            if (types.length() > 0) {
+                types.append('/');
+            }
+            types.append(seg[i]);
+        }
+        if (!typePath.contentEquals(types) || (seg.length % 2 == 0) != node) {
+            throw new IllegalArgumentException(text + ": not " + (node ? "a node" : "a listing") + " of " + typePath);
+        }
+        return this;
+    }
+
     public String text() {
         return text;
     }

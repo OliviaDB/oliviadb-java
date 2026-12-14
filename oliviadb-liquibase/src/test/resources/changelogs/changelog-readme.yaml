@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+databaseChangeLog:
+  - changeSet:
+      id: 001-deploy-v2
+      author: oliviadb
+      changes:
+        - deploySchema:
+            path: schemas/bank-v2.olv
+            checkProfiles: true
+  - changeSet:
+      id: 002-backfill-balance-v2
+      author: oliviadb
+      changes:
+        - backfillField:
+            type: Customer/Account
+            from: balance
+            to: balance_v2
+            onlyDefault: true
+            stepName: V001_yaml_balance_v2
+            pageSize: 50
+            concurrency: 2

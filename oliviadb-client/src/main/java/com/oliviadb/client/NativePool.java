@@ -3,10 +3,17 @@ package com.oliviadb.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.UncheckedIOException;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -26,26 +33,101 @@ import java.util.function.Supplier;
  * it was applied. A request that fails with a server's answer (conflict, not found, ...) is not
  * sent again.
  *
+ * <p><b>Back-off.</b> After a connect that failed, the next one waits first: 50 ms, doubling with
+ * each consecutive failure up to 2 s, and the wait is drawn between half of that and all of it
+ * (jitter, so that many clients that lost the same server do not return together); a connect that
+ * succeeds resets it. {@link #backoff(Duration, Duration)} changes the first wait and the cap.
+ * {@link #onReconnect} is told of every connect attempt (slot, attempt, wait, and the failure when
+ * there was one) and {@link #onRetry} of every request sent again on a new connection; several
+ * hooks may be added to each, and a hook that throws does not stop the others or fail the request.
+ *
  * <p>The pool does not keep connections busy: it opens one only when a request needs it. Its
  * default size is 1 (one connection carries many concurrent requests; see {@link NativeClient}).
  */
 public final class NativePool implements NativeTransport {
     private final Supplier<NativeClient> connector;
-    private final NativeClient[] slots;
-    private final Object[] locks;
+    private final AtomicReferenceArray<CompletableFuture<NativeClient>> slots;
     private final AtomicInteger next = new AtomicInteger();
     private volatile boolean closed;
+    private volatile long backoffInitialNanos = Duration.ofMillis(50).toNanos();
+    private volatile long backoffMaxNanos = Duration.ofSeconds(2).toNanos();
+    private final List<Consumer<ReconnectEvent>> reconnectHooks = new CopyOnWriteArrayList<>();
+    private final List<Consumer<RetryEvent>> retryHooks = new CopyOnWriteArrayList<>();
+    /** Consecutive failed connects; 0 after a success. */
+    private final AtomicInteger failures = new AtomicInteger();
 
+    /**
+     * A request sent again on a new connection because the first one had ended; {@code cause} is
+     * what the first try failed with.
+     */
+    public record RetryEvent(OliviaDbException.UnavailableException cause) {}
+
+    /**
+     * The back-off before a connect that follows failed ones: {@code initial} for the second
+     * attempt, doubling with each failure, at most {@code max}, drawn between half of that and
+     * all of it. Defaults 50 ms and 2 s (the other clients' values).
+     */
+    public NativePool backoff(Duration initial, Duration max) {
+        if (initial.isNegative() || max.compareTo(initial) < 0) {
+            throw new IllegalArgumentException("0 <= initial <= max, not " + initial + " and " + max);
+        }
+        this.backoffInitialNanos = initial.toNanos();
+        this.backoffMaxNanos = max.toNanos();
+        return this;
+    }
+
+    /**
+     * Told after every connect attempt, from the thread that made it (OliviaDB/oliviadb#111, #158):
+     * a {@link ReconnectEvent}. Several hooks may be added; one that throws does not keep the
+     * others from hearing it.
+     */
+    public NativePool onReconnect(Consumer<ReconnectEvent> hook) {
+        reconnectHooks.add(Objects.requireNonNull(hook));
+        return this;
+    }
+
+    /**
+     * Told when a request is sent again on a new connection, before it is (OliviaDB/oliviadb#111):
+     * a {@link RetryEvent}. Several hooks may be added; one that throws does not keep the others
+     * from hearing it.
+     */
+    public NativePool onRetry(Consumer<RetryEvent> hook) {
+        retryHooks.add(Objects.requireNonNull(hook));
+        return this;
+    }
+
+    /** The wait before a connect that follows {@code failed} failed ones. */
+    private Duration delayAfter(int failed) {
+        if (failed == 0) {
+            return Duration.ZERO;
+        }
+        long base = backoffInitialNanos;
+        for (int i = 1; i < failed && base < backoffMaxNanos; i++) {
+            base = base > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : base * 2;
+        }
+        base = Math.min(base, backoffMaxNanos);
+        long half = base / 2;
+        return Duration.ofNanos(
+                half + (base - half > 0 ? ThreadLocalRandom.current().nextLong(base - half + 1) : 0));
+    }
+
+    private static <E> void tell(List<Consumer<E>> hooks, E event) {
+        for (Consumer<E> hook : hooks) {
+            try {
+                hook.accept(event);
+            } catch (RuntimeException ignored) {
+                // a hook cannot fail a request
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
     private NativePool(Supplier<NativeClient> connector, int size) {
         if (size < 1) {
             throw new IllegalArgumentException("a pool needs at least one connection, not " + size);
         }
         this.connector = connector;
-        this.slots = new NativeClient[size];
-        this.locks = new Object[size];
-        for (int i = 0; i < size; i++) {
-            locks[i] = new Object();
-        }
+        this.slots = new AtomicReferenceArray<>(size);
     }
 
     /**
@@ -62,13 +144,39 @@ public final class NativePool implements NativeTransport {
      * that answered first).
      */
     public static NativePool tcp(List<String> nodes, String scheme, String credential, int size) {
-        return of(inOrder(nodes, hp -> NativeClient.connectTcp(host(hp), port(hp), scheme, credential)), size);
+        return tcp(nodes, scheme, credential, size, NativeClient.CONNECT_TIMEOUT);
+    }
+
+    /**
+     * As {@link #tcp(List, String, String, int)}; {@code connectTimeout} bounds the connect and the
+     * handshake of each node, after which the pool goes on to the next node.
+     */
+    public static NativePool tcp(
+            List<String> nodes, String scheme, String credential, int size, java.time.Duration connectTimeout) {
+        return of(
+                inOrder(nodes, hp -> NativeClient.connectTcp(host(hp), port(hp), scheme, credential, connectTimeout)),
+                size);
     }
 
     /** As {@link #tcp}, over TLS ({@link NativeClient#connectTls(String, int, NativeClient.TlsOptions, String, String)}). */
     public static NativePool tls(
             List<String> nodes, NativeClient.TlsOptions tls, String scheme, String credential, int size) {
-        return of(inOrder(nodes, hp -> NativeClient.connectTls(host(hp), port(hp), tls, scheme, credential)), size);
+        return tls(nodes, tls, scheme, credential, size, NativeClient.CONNECT_TIMEOUT);
+    }
+
+    /** As {@link #tls(List, NativeClient.TlsOptions, String, String, int)} with a connect and handshake timeout per node. */
+    public static NativePool tls(
+            List<String> nodes,
+            NativeClient.TlsOptions tls,
+            String scheme,
+            String credential,
+            int size,
+            java.time.Duration connectTimeout) {
+        return of(
+                inOrder(
+                        nodes,
+                        hp -> NativeClient.connectTls(host(hp), port(hp), tls, scheme, credential, connectTimeout)),
+                size);
     }
 
     private static String host(String hp) {
@@ -108,31 +216,131 @@ public final class NativePool implements NativeTransport {
         };
     }
 
-    /** The connection of slot {@code i}: the open one, or a new one in its place. */
+    /**
+     * The connection of slot {@code i}: the open one, or a new one in its place. The slot's lock is
+     * held only to look and to install, never while connecting: a node that accepts and stays
+     * silent holds up the threads that wait for this connection (they share one connect), not
+     * those of the other slots, and not the pool's close.
+     */
     private NativeClient connection(int i) {
-        if (closed) {
-            throw OliviaDbException.unavailable("the pool is closed", null);
-        }
-        synchronized (locks[i]) {
-            NativeClient c = slots[i];
-            if (c == null || c.isClosed()) {
-                if (c != null) {
-                    c.close();
+        while (!closed) {
+            CompletableFuture<NativeClient> existing = slots.get(i);
+            if (existing != null && !existing.isCompletedExceptionally()) {
+                NativeClient current = awaitConnection(existing);
+                if (!current.isClosed()) {
+                    return current;
                 }
-                try {
-                    c = connector.get();
-                } catch (UncheckedIOException e) {
-                    throw OliviaDbException.unavailable("no connection: " + e.getMessage(), e);
-                }
-                slots[i] = c;
             }
-            return c;
+            CompletableFuture<NativeClient> attempt = new CompletableFuture<>();
+            if (slots.compareAndSet(i, existing, attempt)) {
+                connect(attempt, i);
+                return awaitConnection(attempt);
+            }
+        }
+        throw poolClosed();
+    }
+
+    private CompletableFuture<NativeClient> connectionAsync(int i) {
+        while (!closed) {
+            var existing = slots.get(i);
+            if (existing != null && !existing.isCompletedExceptionally()) {
+                try {
+                    NativeClient current = existing.getNow(null);
+                    if (current == null || !current.isClosed()) {
+                        return existing;
+                    }
+                } catch (CompletionException racedFailure) {
+                    return existing;
+                }
+            }
+            var attempt = new CompletableFuture<NativeClient>();
+            if (slots.compareAndSet(i, existing, attempt)) {
+                com.oliviadb.client.internal.Async.SOCKET_IO.execute(() -> connect(attempt, i));
+                return attempt;
+            }
+        }
+        return CompletableFuture.failedFuture(poolClosed());
+    }
+
+    private static OliviaDbException poolClosed() {
+        return OliviaDbException.unavailable("the pool is closed", null);
+    }
+
+    private void connect(CompletableFuture<NativeClient> attempt, int slot) {
+        try {
+            if (closed) {
+                throw poolClosed();
+            }
+            int failed = failures.get();
+            Duration delay = delayAfter(failed);
+            if (!delay.isZero()) {
+                try {
+                    java.util.concurrent.TimeUnit.NANOSECONDS.sleep(delay.toNanos());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw OliviaDbException.unavailable("interrupted while waiting to connect again", e);
+                }
+                if (closed) {
+                    throw poolClosed();
+                }
+            }
+            NativeClient client;
+            try {
+                client = Objects.requireNonNull(connector.get(), "connector returned no connection");
+            } catch (RuntimeException e) {
+                if (!closed) {
+                    failures.incrementAndGet();
+                    if (!reconnectHooks.isEmpty()) {
+                        tell(reconnectHooks, new ReconnectEvent(slot, failed + 1, delay, e));
+                    }
+                }
+                throw e;
+            }
+            if (closed) {
+                client.close();
+                attempt.completeExceptionally(poolClosed());
+                return;
+            }
+            failures.set(0);
+            if (!reconnectHooks.isEmpty()) {
+                tell(reconnectHooks, new ReconnectEvent(slot, failed + 1, delay, null));
+            }
+            if (!attempt.complete(client)) {
+                client.close();
+                attempt.completeExceptionally(poolClosed());
+            }
+        } catch (UncheckedIOException e) {
+            attempt.completeExceptionally(OliviaDbException.unavailable("no connection: " + e.getMessage(), e));
+        } catch (RuntimeException | Error e) {
+            attempt.completeExceptionally(e);
+        }
+    }
+
+    private static NativeClient awaitConnection(CompletableFuture<NativeClient> connection) {
+        try {
+            return connection.join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException failure) {
+                throw failure;
+            }
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
+            throw e;
+        }
+    }
+
+    private static NativeClient connected(CompletableFuture<NativeClient> connection) {
+        try {
+            return connection == null ? null : connection.getNow(null);
+        } catch (CompletionException e) {
+            return null;
         }
     }
 
     /** One request, sent again once on a new connection when the failure says it could not have been applied. */
     private <T> T call(Function<NativeClient, T> request) {
-        int i = Math.floorMod(next.getAndIncrement(), slots.length);
+        int i = Math.floorMod(next.getAndIncrement(), slots.length());
         NativeClient c = connection(i);
         try {
             return request.apply(c);
@@ -145,8 +353,80 @@ public final class NativePool implements NativeTransport {
             if (!c.isClosed() || !e.retryable()) {
                 throw e;
             }
+            if (!retryHooks.isEmpty()) {
+                tell(retryHooks, new RetryEvent(e));
+            }
             return request.apply(connection(i));
         }
+    }
+
+    private <T> CompletableFuture<T> callAsync(Function<NativeClient, CompletableFuture<T>> request) {
+        var result = new CompletableFuture<T>();
+        int i = Math.floorMod(next.getAndIncrement(), slots.length());
+        callAsync(result, i, request, true);
+        return result;
+    }
+
+    private <T> void callAsync(
+            CompletableFuture<T> result, int i, Function<NativeClient, CompletableFuture<T>> request, boolean retry) {
+        connectionAsync(i).whenCompleteAsync((client, connectFailure) -> {
+            if (result.isDone()) {
+                return;
+            }
+            if (connectFailure != null) {
+                result.completeExceptionally(com.oliviadb.client.internal.Async.cause(connectFailure));
+                return;
+            }
+            try {
+                var active = request.apply(client);
+                com.oliviadb.client.internal.Async.track(result, active);
+                active.whenComplete((v, failure) -> {
+                    if (result.isDone()) {
+                        return;
+                    }
+                    var cause = com.oliviadb.client.internal.Async.cause(failure);
+                    if (retry
+                            && cause instanceof OliviaDbException.UnavailableException e
+                            && e.retryable()
+                            && client.isClosed()) {
+                        if (!retryHooks.isEmpty()) {
+                            tell(retryHooks, new RetryEvent(e));
+                        }
+                        callAsync(result, i, request, false);
+                    } else if (failure != null) {
+                        result.completeExceptionally(cause);
+                    } else {
+                        result.complete(v);
+                    }
+                });
+            } catch (RuntimeException e) {
+                result.completeExceptionally(e);
+            }
+        });
+    }
+
+    @Override
+    public CompletableFuture<NativeClient.Rows> getAsync(String path, Map<String, String> params) {
+        Map<String, String> query = Map.copyOf(params);
+        return callAsync(c -> c.getAsync(path, query));
+    }
+
+    @Override
+    public CompletableFuture<NativeClient.Rows> lookupAsync(String index, Map<String, String> params) {
+        Map<String, String> query = Map.copyOf(params);
+        return callAsync(c -> c.lookupAsync(index, query));
+    }
+
+    @Override
+    public CompletableFuture<NativeClient.Rows> searchAsync(String aggregate, JsonNode body) {
+        JsonNode snapshot = body.deepCopy();
+        return callAsync(c -> c.searchAsync(aggregate, snapshot));
+    }
+
+    @Override
+    public CompletableFuture<NativeClient.Ack> txnAsync(JsonNode body) {
+        JsonNode snapshot = body == null ? null : body.deepCopy();
+        return callAsync(c -> c.txnAsync(snapshot));
     }
 
     @Override
@@ -170,19 +450,36 @@ public final class NativePool implements NativeTransport {
     }
 
     @Override
+    public NativeClient.Ack batchGet(JsonNode body) {
+        return call(c -> c.batchGet(body));
+    }
+
+    @Override
     public NativeClient.Ack txn(JsonNode body) {
         return call(c -> c.txn(body));
     }
 
     @Override
     public List<String[]> layoutFields(String layout) {
-        for (NativeClient c : slots.clone()) {
+        for (int i = 0; i < slots.length(); i++) {
+            NativeClient c = connected(slots.get(i));
             List<String[]> f = c == null ? null : c.layoutFields(layout);
             if (f != null) {
                 return f;
             }
         }
         return null;
+    }
+
+    @Override
+    public <T> java.util.concurrent.Flow.Publisher<T> changesPublisher(
+            List<String> paths, String from, int capacity, Function<NativeClient.Change, T> decode) {
+        return NativeClient.watchPublisher(
+                paths,
+                from,
+                capacity,
+                decode,
+                () -> connectionAsync(Math.floorMod(next.getAndIncrement(), slots.length())));
     }
 
     /** The stream runs on one connection; a pool does not resume it on another after a restart. */
@@ -196,10 +493,16 @@ public final class NativePool implements NativeTransport {
         return closed;
     }
 
+    /** Ensure an authenticated connection is open, without requiring permission for a data request. */
+    public void connect() {
+        connection(0);
+    }
+
     /** The number of connections open now (for tests and health checks). */
     public int open() {
         int n = 0;
-        for (NativeClient c : slots.clone()) {
+        for (int i = 0; i < slots.length(); i++) {
+            NativeClient c = connected(slots.get(i));
             if (c != null && !c.isClosed()) {
                 n++;
             }
@@ -210,15 +513,14 @@ public final class NativePool implements NativeTransport {
     @Override
     public void close() {
         closed = true;
-        List<NativeClient> cs = new ArrayList<>();
-        for (int i = 0; i < slots.length; i++) {
-            synchronized (locks[i]) {
-                if (slots[i] != null) {
-                    cs.add(slots[i]);
-                    slots[i] = null;
+        for (int i = 0; i < slots.length(); i++) {
+            CompletableFuture<NativeClient> connection = slots.getAndSet(i, null);
+            if (connection != null && !connection.completeExceptionally(poolClosed())) {
+                NativeClient client = connected(connection);
+                if (client != null) {
+                    client.close();
                 }
             }
         }
-        cs.forEach(NativeClient::close);
     }
 }

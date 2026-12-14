@@ -88,7 +88,7 @@ class JdbcTest {
                 {"listen": "127.0.0.1:%d", "replica": "replica", "library": "%s",
                  "users": [
                    {"name": "analyst", "password": "plain:s3cret", "psb": "all.psb"},
-                   {"name": "teller", "password": "plain:t3ller", "psb": "teller.psb", "attrs": {"h": "C00002"}, "scan_rows": 1000}
+                   {"name": "teller", "password": "plain:t3ller", "psb": "teller.psb", "profile": true, "attrs": {"h": "C00002"}, "scan_rows": 1000}
                  ]}""".formatted(port, ref().resolve("oracle/ims/suites/ul1"));
         // The replica holds the ul1 database as the suite's LOAD step builds it (the reference
         // run's READ step, which the expected rows come from, read the database that step
@@ -363,6 +363,15 @@ class JdbcTest {
             assertTrue(
                     plan.contains("Limits: a scan without a key reads at most 1000 rows; time limit 30000 ms"),
                     plan.toString());
+        }
+        // EXPLAIN needs the profile right (core docs/observability.md); analyst has none: SQLSTATE 42501.
+        try (Connection c = connect("analyst", "s3cret", "")) {
+            assertEquals(
+                    "42501",
+                    assertThrows(
+                                    SQLException.class,
+                                    () -> c.createStatement().executeQuery("EXPLAIN SELECT * FROM udb1.cust"))
+                            .getSQLState());
         }
         assertEquals(
                 "28P01",

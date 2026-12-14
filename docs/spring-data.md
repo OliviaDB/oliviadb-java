@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Spring Data OliviaDB
 
+This page covers DL/I. For Spring Data repositories over the typed network
+client, see [Typed aggregates in Spring](spring-aggregates.md#spring-data-repositories).
+
 Hierarchic records as aggregates, with Spring Data repositories. Module `spring-data-oliviadb`
 (`com.olivia-db:spring-data-oliviadb`, with `oliviadb-spring-boot-starter`); the full description is in
 [java.md](java.md#spring-data-oliviadb).

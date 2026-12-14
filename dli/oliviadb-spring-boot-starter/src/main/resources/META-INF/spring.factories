@@ -1,0 +1,3 @@
+org.springframework.context.ApplicationListener=com.oliviadb.spring.BootVersionCheck
+org.springframework.boot.autoconfigure.service.connection.ConnectionDetailsFactory=\
+  com.oliviadb.spring.client.OliviaDbContainerConnectionDetailsFactory

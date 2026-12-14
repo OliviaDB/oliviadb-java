@@ -90,6 +90,8 @@ abstract class ClientTests {
                 .tag("outcome", "412")
                 .timer();
         assertTrue(t != null && t.count() >= 1, "the 412 is measured");
+        // The same request as a Micrometer observation (OliviaDB/oliviadb#111).
+        assertTrue(ClientApp.OBSERVED.contains("oliviadb.client.request:txn:412"), "observed: " + ClientApp.OBSERVED);
     }
 
     @Test

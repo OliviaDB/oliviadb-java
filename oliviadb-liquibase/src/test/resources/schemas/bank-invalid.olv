@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+schema bank version 4
+
+aggregate Customer {
+  key id: string(12)
+  1 name: string(80)
+  1 duplicate_num: string(20)
+}

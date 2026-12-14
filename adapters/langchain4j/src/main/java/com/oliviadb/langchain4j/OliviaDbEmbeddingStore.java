@@ -132,13 +132,18 @@ public class OliviaDbEmbeddingStore implements EmbeddingStore<TextSegment> {
         // Every match, in pages of 1000 followed by the server's cursors (spec server-limits.md
         // 9): deleting what is behind a cursor does not move the pages after it.
         for (JsonNode i : oliviadb.stateSearchAll(args)) {
-            remove(i.path("key").asText());
+            if (i.path("namespace").size() == ns.size()) {
+                remove(i.path("key").asText());
+            }
         }
     }
 
     @Override
     public void removeAll() {
-        oliviadb.stateDelete(ns, null, true);
+        // Not a prefix delete: that would also remove the stores nested below this one.
+        for (JsonNode i : oliviadb.stateListAll(ns, false)) {
+            oliviadb.stateDelete(ns, i.path("key").asText(), false);
+        }
     }
 
     @Override
@@ -146,17 +151,20 @@ public class OliviaDbEmbeddingStore implements EmbeddingStore<TextSegment> {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("namespace_prefix", ns);
         args.put("vector", request.queryEmbedding().vector());
-        args.put("limit", request.maxResults());
+        args.put("limit", Math.min(1000, Math.max(1, request.maxResults())));
         if (request.filter() != null) {
             args.put("filter", toFilter(request.filter()));
         }
         List<EmbeddingMatch<TextSegment>> out = new ArrayList<>();
-        // One page when it fits (1000, spec server-limits.md 9), else pages followed by the
-        // server's cursors until maxResults.
+        // Pages followed by the server's cursors (1000 a page, spec server-limits.md 9) until
+        // maxResults. The prefix also matches stores nested below this one ([a, b] and
+        // [a, b, c]): their hits are dropped here, by the length of the namespace.
         int want = request.maxResults();
-        Iterable<JsonNode> hits = want <= 1000 ? oliviadb.stateSearch(args) : oliviadb.stateSearchAll(args);
         int seen = 0;
-        for (JsonNode i : hits) {
+        for (JsonNode i : oliviadb.stateSearchAll(args)) {
+            if (i.path("namespace").size() != ns.size()) {
+                continue;
+            }
             if (seen++ == want) {
                 break;
             }

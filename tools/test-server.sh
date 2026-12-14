@@ -84,7 +84,7 @@ elif [ -n "${OLIVIADB_IMAGE:-}" ]; then
     -e OLIVIADB_API_KEY=contract-key -e OLIVIADB_ADMIN_KEY=contract-admin-key -e OLIVIADB_TENANT=acme -e OLIVIADB_PRINCIPAL=sdk-agent \
     -e OLIVIADB_DEMO_CUSTOMERS=10 -e OLIVIADB_DEMO_DAYS=2 \
     -e OLIVIADB_SCHEMA=in/sdk.olv -e OLIVIADB_NATIVE=1 \
-    -e OLIVIADB_DLI_STORE=dli-store -e OLIVIADB_DLI_LIBRARY=in/dli -e OLIVIADB_DLI_PROGRAMS=LOADPSB,READPSB \
+    -e OLIVIADB_DLI_STORE=dli-store -e OLIVIADB_DLI_LIBRARY=in/dli -e OLIVIADB_DLI_PROGRAMS=LOADPSB,READPSB,READ2PSB \
     -v "$OLIVIADB_TEST_DIR/tls:/data/tls" -v "$OLIVIADB_TEST_DIR/in:/data/in:ro" "$OLIVIADB_IMAGE")
   export OLIVIADB_SERVER_URL="https://localhost:$_port"
   export OLIVIADB_NATIVE_ADDR="localhost:$_nport" OLIVIADB_NATIVE_TLS=1
@@ -97,8 +97,11 @@ elif [ -n "${OLIVIADB_IMAGE:-}" ]; then
 else
   OLIVIADB_CORE=${OLIVIADB_CORE:-../oliviadb}
   OLIVIADB_TARGET=${OLIVIADB_TARGET:-$OLIVIADB_CORE/target}
-  cargo build -q --release --manifest-path "$OLIVIADB_CORE/Cargo.toml" --target-dir "$OLIVIADB_TARGET" -p oliviadb-server
+  cargo build -q --release --manifest-path "$OLIVIADB_CORE/Cargo.toml" --target-dir "$OLIVIADB_TARGET" -p oliviadb-server -p oliviadb-ops
+  # The schema tools of the code-first tests (oliviadb schema check|plan, oliviadb codegen) and a server to start.
+  export OLIVIADB_CLI="$OLIVIADB_TARGET/release/oliviadb" OLIVIADB_SERVER_BIN="$OLIVIADB_TARGET/release/oliviadb-server"
   OLIVIADB_TEST_DIR=$(mktemp -d)
+  export OLIVIADB_TEST_DIR  # tools/spawn-server.py copies its configuration
   _port=$(oliviadb_free_port)
   _nport=$(oliviadb_free_port)
   # The schema of the native protocol's contract tests (tools/sdk.olv); HTTP and the native
@@ -116,7 +119,7 @@ else
   done
   cat > "$OLIVIADB_TEST_DIR/config.json" <<JSON
 {"listen": "127.0.0.1:$_port", "dir": "data", "schema": "sdk.olv", "native_listen": "127.0.0.1:$_nport",
- "dli": {"store": "dli-store", "library": "dli", "views": {}, "programs": {"grants": {"sdk-agent": ["LOADPSB", "READPSB"]}}},
+ "dli": {"store": "dli-store", "library": "dli", "views": {}, "programs": {"grants": {"sdk-agent": ["LOADPSB", "READPSB", "READ2PSB"]}}},
  "tls": {"cert": "server.pem", "key": "server.key"},
  "api_keys": [
   {"sha256": "$(oliviadb_sha256 client-key)", "tenant": "acme", "principal": "sdk-agent", "profiles": ["read", "memory"]},

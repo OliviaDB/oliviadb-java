@@ -17,7 +17,9 @@ import org.springframework.ai.vectorstore.filter.Filter;
  * Spring AI {@link VectorStore} (Spring AI 2.1.0) on OliviaDB agent state: one document per
  * {@link Document} (text, metadata) in one namespace. With an {@link EmbeddingModel} the
  * documents and queries are embedded by it and searched by cosine similarity in OliviaDB;
- * without one OliviaDB ranks by its own text search (BM25 and the server's embedder). Filter
+ * without one OliviaDB ranks by its own text search (BM25 and the server's embedder), whose scores
+ * are not similarities: they are scaled against the best hit of the search (1.0 for the best, 0.5
+ * for half of it), and {@code similarityThreshold} is evaluated on that scale. Filter
  * expressions are translated to OliviaDB's filter (every operator of Spring AI's filter language:
  * AND, OR, NOT, EQ, NE, GT, GTE, LT, LTE, IN, NIN, ISNULL, ISNOTNULL) on the metadata.
  */
@@ -84,7 +86,7 @@ public class OliviaDbVectorStore implements VectorStore {
     public List<Document> similaritySearch(SearchRequest request) {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("namespace_prefix", ns);
-        args.put("limit", request.getTopK());
+        args.put("limit", Math.min(1000, Math.max(1, request.getTopK())));
         if (embedding != null) {
             args.put("vector", embedding.embed(request.getQuery()));
         } else {
@@ -94,9 +96,18 @@ public class OliviaDbVectorStore implements VectorStore {
             args.put("filter", toFilter(request.getFilterExpression()));
         }
         List<Document> out = new ArrayList<>();
-        for (JsonNode i : topHits(args, request.getTopK())) {
+        List<JsonNode> hits = topHits(args, request.getTopK());
+        // Cosine similarities (with an EmbeddingModel) are on the scale of the threshold. The
+        // server's own ranking is a rank fusion with scores near 0.03 at best: there the
+        // threshold is read against the best hit of this search (1.0 is the best, 0.5 half of it).
+        double best = 0;
+        for (JsonNode i : hits) {
+            best = Math.max(best, i.path("score").asDouble(0));
+        }
+        for (JsonNode i : hits) {
             double score = i.path("score").asDouble(0);
-            if (score < request.getSimilarityThreshold()) {
+            double compared = embedding != null ? score : best > 0 ? score / best : 0;
+            if (compared < request.getSimilarityThreshold()) {
                 continue;
             }
             @SuppressWarnings("unchecked")
@@ -105,24 +116,27 @@ public class OliviaDbVectorStore implements VectorStore {
                     .id(i.path("key").asText())
                     .text(i.path("value").path("text").asText())
                     .metadata(meta)
-                    .score(score)
+                    .score(compared)
                     .build());
         }
         return out;
     }
 
     /**
-     * The first {@code k} hits: one page when it fits (1000, spec server-limits.md 9), else pages
-     * followed by the server's cursors until {@code k}.
+     * The first {@code k} hits of this store: pages followed by the server's cursors (1000 a page,
+     * spec server-limits.md 9) until {@code k}. {@code namespace_prefix} also matches the stores
+     * nested below this one (a store {@code [a, b]} and a store {@code [a, b, c]}): their hits
+     * are dropped here, by the length of the namespace, and the next ones are read.
      */
     private List<JsonNode> topHits(Map<String, Object> args, int k) {
         List<JsonNode> out = new ArrayList<>();
-        Iterable<JsonNode> hits = k <= 1000 ? oliviadb.stateSearch(args) : oliviadb.stateSearchAll(args);
-        for (JsonNode i : hits) {
+        for (JsonNode i : oliviadb.stateSearchAll(args)) {
             if (out.size() == k) {
                 break;
             }
-            out.add(i);
+            if (i.path("namespace").size() == ns.size()) {
+                out.add(i);
+            }
         }
         return out;
     }

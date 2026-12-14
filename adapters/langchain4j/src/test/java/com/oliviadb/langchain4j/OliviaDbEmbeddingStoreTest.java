@@ -56,4 +56,33 @@ class OliviaDbEmbeddingStoreTest {
         store.removeAll(MetadataFilterBuilder.metadataKey("country").isEqualTo("BG"));
         assertTrue(store.search(all).matches().isEmpty());
     }
+
+    /** OliviaDB/oliviadb#167: the store [a, b] does not see, or remove, the documents of [a, b, c]. */
+    @Test
+    void aStoreDoesNotSeeTheStoresNestedBelowIt() {
+        List<String> root = List.of("lc4j-nested", UUID.randomUUID().toString());
+        OliviaDbEmbeddingStore outer = new OliviaDbEmbeddingStore(oliviadb(), root);
+        OliviaDbEmbeddingStore inner =
+                new OliviaDbEmbeddingStore(oliviadb(), List.of(root.get(0), root.get(1), "other"));
+        Embedding e = Embedding.from(new float[] {1f, 0f});
+        outer.add("own", e);
+        inner.add("nested-1", e);
+        inner.add("nested-2", e);
+        EmbeddingSearchRequest all = EmbeddingSearchRequest.builder()
+                .queryEmbedding(e)
+                .maxResults(10)
+                .build();
+        assertEquals(
+                List.of("own"),
+                outer.search(all).matches().stream().map(m -> m.embeddingId()).toList());
+        // maxResults 1 still finds the one document of the store, however the nested ones rank
+        EmbeddingSearchRequest one =
+                EmbeddingSearchRequest.builder().queryEmbedding(e).maxResults(1).build();
+        assertEquals(
+                List.of("own"),
+                outer.search(one).matches().stream().map(m -> m.embeddingId()).toList());
+        outer.removeAll();
+        assertTrue(outer.search(all).matches().isEmpty());
+        assertEquals(2, inner.search(all).matches().size());
+    }
 }

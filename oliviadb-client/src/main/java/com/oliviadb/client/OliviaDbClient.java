@@ -4,6 +4,7 @@ package com.oliviadb.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.oliviadb.client.internal.Async;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -55,9 +56,14 @@ public final class OliviaDbClient implements AutoCloseable {
     private final String auth;
     private final HttpClient http;
     private final int retries;
-    private final String traceparent;
+    private final Duration retryFor;
+    private final java.util.function.Supplier<String> traceparent;
+    private final java.util.List<java.util.function.Consumer<RetryEvent>> retryHooks;
     private final Duration timeout;
     static final ObjectMapper JSON = new ObjectMapper();
+
+    /** The default of {@link Builder#retryFor(Duration)}: longer than a failover takes (5.7 s measured). */
+    public static final Duration DEFAULT_RETRY_FOR = Duration.ofSeconds(15);
 
     private OliviaDbClient(Builder b) {
         this.bases = b.bases.stream()
@@ -70,7 +76,9 @@ public final class OliviaDbClient implements AutoCloseable {
         }
         this.http = hb.build();
         this.retries = b.retries;
+        this.retryFor = b.retryFor;
         this.traceparent = b.traceparent;
+        this.retryHooks = java.util.List.copyOf(b.retryHooks);
         this.timeout = b.timeout;
     }
 
@@ -116,7 +124,9 @@ public final class OliviaDbClient implements AutoCloseable {
         private SSLContext ssl;
         private java.nio.file.Path caFile;
         private int retries = 3;
-        private String traceparent;
+        private Duration retryFor = DEFAULT_RETRY_FOR;
+        private java.util.function.Supplier<String> traceparent;
+        private final java.util.List<java.util.function.Consumer<RetryEvent>> retryHooks = new java.util.ArrayList<>();
         private Duration timeout = Duration.ofSeconds(30);
 
         private Builder(java.util.List<URI> bases) {
@@ -157,8 +167,41 @@ public final class OliviaDbClient implements AutoCloseable {
             return this;
         }
 
+        /**
+         * How long a request that was not done is tried again (default {@link #DEFAULT_RETRY_FOR},
+         * 15 s), in addition to {@link #retries(int)} rounds of the nodes: the request is given up
+         * when both are used up. A failover of a pair takes 5.7 s with the server's defaults, more
+         * than three rounds of the nodes wait. {@code Duration.ZERO} leaves the count alone.
+         */
+        public Builder retryFor(Duration d) {
+            this.retryFor = Objects.requireNonNull(d);
+            return this;
+        }
+
+        /**
+         * Told of each resend of a request, before the wait (OliviaDB/oliviadb#111): several hooks may be
+         * added, each hears every {@link RetryEvent} in order; one that throws does not keep the others
+         * from hearing it nor fail the request.
+         */
+        public Builder onRetry(java.util.function.Consumer<RetryEvent> hook) {
+            this.retryHooks.add(Objects.requireNonNull(hook));
+            return this;
+        }
+
+        /** A W3C {@code traceparent} sent with every request. */
         public Builder traceparent(String t) {
-            this.traceparent = t;
+            this.traceparent = t == null ? null : () -> t;
+            return this;
+        }
+
+        /**
+         * A W3C {@code traceparent} asked for of each request (OliviaDB/oliviadb#111): the current
+         * span's context of a tracer, so that the server's spans are children of the caller's. It is
+         * called once per call, on the calling thread, also for the retries of that call; null (or
+         * an exception) sends no header for that request.
+         */
+        public Builder traceparent(java.util.function.Supplier<String> source) {
+            this.traceparent = source;
             return this;
         }
 
@@ -184,87 +227,183 @@ public final class OliviaDbClient implements AutoCloseable {
 
     // ---- transport ---------------------------------------------------------------
 
-    private HttpRequest.Builder req(String path) {
+    /** The value of a traceparent source for one request: null when it has none or throws. */
+    public static String traceparentOf(java.util.function.Supplier<String> source) {
+        try {
+            String t = source.get();
+            return t == null || t.isEmpty() ? null : t;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * A fresh W3C {@code traceparent} ({@code 00-<trace id>-<parent id>-<flags>}, Trace Context 3.2):
+     * a random 16-byte trace id and 8-byte parent id, never all zero. {@code sampled} sets the flag
+     * that asks the server to record the trace.
+     */
+    public static String newTraceparent(boolean sampled) {
+        var random = java.util.concurrent.ThreadLocalRandom.current();
+        long t1 = random.nextLong();
+        long t2 = random.nextLong();
+        long p = random.nextLong();
+        if (t1 == 0 && t2 == 0) {
+            t2 = 1;
+        }
+        if (p == 0) {
+            p = 1;
+        }
+        return String.format("00-%016x%016x-%016x-%s", t1, t2, p, sampled ? "01" : "00");
+    }
+
+    private HttpRequest.Builder req(String path, String tp) {
         HttpRequest.Builder r = HttpRequest.newBuilder(URI.create(bases.get(cur) + path))
                 .header("authorization", auth)
                 .header("accept", "application/json");
-        if (traceparent != null) {
-            r.header("traceparent", traceparent);
+        if (tp != null) {
+            r.header("traceparent", tp);
         }
         return r;
     }
 
     private JsonNode send(String method, String path, Object body) {
-        if (closed) {
-            throw new IllegalStateException("the client is closed");
-        }
-        String b;
+        return Async.await(requestAsync(method, path, body));
+    }
+
+    /**
+     * The same route and retry rules as {@link #request}, without waiting for the HTTP exchange.
+     * Cancellation or a future timeout stops waiting and cancels the active exchange if possible.
+     * It does not roll back a write; verify its outcome before trying it again.
+     */
+    public java.util.concurrent.CompletableFuture<JsonNode> requestAsync(String method, String path, Object body) {
+        var result = new java.util.concurrent.CompletableFuture<JsonNode>();
         try {
-            b = body == null ? null : JSON.writeValueAsString(body);
+            boolean safe = retrySafe(method, path, body);
+            String encoded = body == null ? null : JSON.writeValueAsString(body);
+            String tp = traceparent == null ? null : traceparentOf(traceparent);
+            sendAttempt(result, method, path, encoded, safe, 0, System.nanoTime() + retryFor.toNanos(), tp);
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            result.completeExceptionally(new UncheckedIOException(e));
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
         }
-        int n = bases.size();
-        // With several nodes every one gets its turn before the retries run out.
-        int budget = retries * n;
-        for (int attempt = 0; ; ) {
-            HttpRequest.Builder r = req(path).timeout(timeout);
-            if (b != null) {
-                r.header("content-type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(b));
-            } else {
+        return result;
+    }
+
+    private void sendAttempt(
+            java.util.concurrent.CompletableFuture<JsonNode> result,
+            String method,
+            String path,
+            String encoded,
+            boolean safe,
+            int attempt,
+            long deadline,
+            String tp) {
+        if (result.isDone()) {
+            return;
+        }
+        try {
+            if (closed) {
+                throw new IllegalStateException("the client is closed");
+            }
+            HttpRequest.Builder r = req(path, tp).timeout(timeout);
+            if (encoded == null) {
                 r.method(method, HttpRequest.BodyPublishers.noBody());
-            }
-            HttpResponse<String> resp;
-            try {
-                resp = http.send(r.build(), HttpResponse.BodyHandlers.ofString());
-            } catch (IOException e) {
-                // Before the request left this machine (no connection, no TLS): nothing was
-                // applied, any request may go to the next node. After that the node may have
-                // applied it: only a request that does no harm twice is sent again, any other
-                // ends as "outcome unknown" (the caller reads before it writes again).
-                boolean notSent = notSent(e);
-                boolean again = notSent || retrySafe(method, path, body);
-                if (!again) {
-                    throw OliviaDbException.outcomeUnknown(
-                            method + " " + path + ": no answer (" + describe(e)
-                                    + "); the request may have been applied: read before you write again",
-                            e);
+            } else {
+                // A large body waits for the server's go-ahead (RFC 9110, 10.1.1): a server that
+                // refuses it (413) answers instead, and that answer is read. Sent blind, the
+                // server's close would surface as a failed send, reported as "may have been applied".
+                if (encoded.length() > EXPECT_CONTINUE_CHARS) {
+                    r.expectContinue(true);
                 }
-                if (n == 1 || attempt >= budget) {
-                    throw OliviaDbException.unavailable(
-                            method + " " + path + ": "
-                                    + (notSent ? "" : "no answer (a read, nothing was applied): ")
-                                    + describe(e),
-                            e);
-                }
-                attempt++;
-                next(null);
-                if (attempt % n == 0) {
-                    pause(200L * attempt);
-                }
-                continue;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
+                r.header("content-type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofString(encoded));
             }
-            JsonNode v = parse(resp.body());
-            if (resp.statusCode() < 400) {
-                return v;
-            }
-            OliviaDbException ex = OliviaDbException.of(resp.statusCode(), v);
-            if (ex.retryable() && attempt < budget) {
-                attempt++;
-                next(resp.headers().firstValue("oliviadb-primary").orElse(null));
-                // A move to another node is tried at once; the same node after its Retry-After.
-                if (n == 1 || attempt % n == 0) {
-                    long s = resp.headers().firstValueAsLong("retry-after").orElse(1);
-                    pause(1000L * s * Math.max(1, attempt / n));
+            var exchange = http.sendAsync(r.build(), HttpResponse.BodyHandlers.ofString());
+            Async.track(result, exchange);
+            exchange.whenCompleteAsync((resp, failure) -> {
+                if (result.isDone()) {
+                    return;
                 }
-                continue;
-            }
-            throw ex;
+                try {
+                    int n = bases.size();
+                    int budget = retries * n;
+                    // Failing over takes seconds: a count of attempts alone gave up before it was done.
+                    boolean mayRetry = attempt < budget || System.nanoTime() - deadline < 0;
+                    int following = attempt + 1;
+                    long delay;
+                    OliviaDbException lastRefusal = null;
+                    if (failure != null) {
+                        if (!(Async.cause(failure) instanceof IOException e)) {
+                            result.completeExceptionally(Async.cause(failure));
+                            return;
+                        }
+                        boolean neverSent = notSent(e);
+                        if (!neverSent && !safe) {
+                            throw OliviaDbException.outcomeUnknown(
+                                    method + " " + path + ": no answer (" + describe(e)
+                                            + "); the request may have been applied: read before you write again",
+                                    e);
+                        }
+                        if (n == 1 || !mayRetry) {
+                            throw OliviaDbException.unavailable(
+                                    method + " " + path + ": "
+                                            + (neverSent ? "" : "no answer (a read, nothing was applied): ")
+                                            + describe(e),
+                                    e);
+                        }
+                        next(null);
+                        delay = following % n == 0 ? 200L * following : 0;
+                    } else {
+                        JsonNode v = parse(resp.body());
+                        if (resp.statusCode() < 400) {
+                            result.complete(v);
+                            return;
+                        }
+                        OliviaDbException ex = OliviaDbException.of(resp.statusCode(), v);
+                        if (!ex.retryable() || !mayRetry) {
+                            throw ex;
+                        }
+                        lastRefusal = ex;
+                        next(resp.headers().firstValue("oliviadb-primary").orElse(null));
+                        // A move to another node is tried at once; the same node after its Retry-After.
+                        delay = following % n == 0
+                                ? Math.max(
+                                        100L,
+                                        1000L
+                                                * resp.headers()
+                                                        .firstValueAsLong("retry-after")
+                                                        .orElse(1)
+                                                * Math.max(1, following / n))
+                                : 0;
+                    }
+                    RetryEvent event = new RetryEvent(
+                            method,
+                            path,
+                            following,
+                            failure != null ? Async.cause(failure) : lastRefusal,
+                            Duration.ofMillis(delay));
+                    for (var hook : retryHooks) {
+                        try {
+                            hook.accept(event);
+                        } catch (RuntimeException ignored) {
+                            // a hook cannot fail a request
+                        }
+                    }
+                    java.util.concurrent.CompletableFuture.delayedExecutor(
+                                    delay, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .execute(() -> sendAttempt(result, method, path, encoded, safe, following, deadline, tp));
+                } catch (RuntimeException e) {
+                    result.completeExceptionally(e);
+                }
+            });
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
         }
     }
+
+    /** Bodies above this length (in chars, at least this many bytes) are sent after {@code 100 Continue}. */
+    private static final int EXPECT_CONTINUE_CHARS = 64 * 1024;
 
     /** A failure before the request was sent: connect refused or timed out, TLS handshake. */
     private static boolean notSent(IOException e) {
@@ -309,6 +448,7 @@ public final class OliviaDbClient implements AutoCloseable {
                             "/v1/state/list",
                             "/v1/state/namespaces",
                             "/v1/state/search",
+                            "/v1/aggregates:batchGet",
                             "/v1/admin/subjects/export" -> true;
                     default -> false;
                 };
@@ -324,15 +464,6 @@ public final class OliviaDbClient implements AutoCloseable {
             }
         }
         cur = (cur + 1) % bases.size();
-    }
-
-    private static void pause(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
     }
 
     private static JsonNode parse(String s) {
@@ -738,7 +869,9 @@ public final class OliviaDbClient implements AutoCloseable {
      * it returns false or the stream ends.
      */
     public void events(String id, String lastEventId, java.util.function.Predicate<WatchEvent> onEvent) {
-        HttpRequest.Builder r = req("/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/events")
+        HttpRequest.Builder r = req(
+                        "/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/events",
+                        traceparent == null ? null : traceparentOf(traceparent))
                 .header("accept", "text/event-stream")
                 .GET();
         if (lastEventId != null) {

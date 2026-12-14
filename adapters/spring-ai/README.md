@@ -8,7 +8,7 @@ tools instead.
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-ai:0.4.0` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-ai:0.5.0` to your Maven dependencies.
 Use a matching OliviaDB client. The module tests use Spring AI 2.1.0.
 
 ## Read and write a conversation
@@ -41,6 +41,9 @@ for a bounded message window.
 ## Switches and limits
 
 Choose an application namespace when creating the repository and an embedding
-model when creating a vector store that embeds on the client. Remove the adapter
+model when creating a vector store that embeds on the client. Without an
+embedding model, `OliviaDbVectorStore` uses OliviaDB's text ranking and scales
+scores against the best hit of the search (`0.0` to `1.0`) when applying
+`similarityThreshold`. Remove the adapter
 from your Spring configuration to stop using it. This is state persistence, not
 business-data access or a subject-erasure workflow.

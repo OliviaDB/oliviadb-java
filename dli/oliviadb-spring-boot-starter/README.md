@@ -7,7 +7,7 @@ also provides a typed aggregate template and transaction manager. See the
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-boot-starter:0.4.0` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-boot-starter:0.5.0` to your Maven dependencies.
 The module is tested with Spring Boot 4.2.0.
 
 ## Start with the native client
@@ -24,8 +24,8 @@ oliviadb:
     ca-file: ${OLIVIADB_CA_FILE}
 ```
 
-Inject `com.oliviadb.client.NativeClient` in a `@SpringBootApplication` or use
-the `com.oliviadb.client.dsl.Db` bean as the typed client. The
+Inject `com.oliviadb.client.NativeTransport` (the reconnecting `NativePool`)
+or use the `com.oliviadb.client.dsl.Db` bean as the typed client. The
 [starter context test](src/test/java/com/oliviadb/spring/StarterContextTest.java)
 loads the application under these settings and asserts the native client, typed
 client and aggregate transaction manager are registered.
@@ -34,9 +34,30 @@ client and aggregate transaction manager are registered.
 > listener. Test that the application context loads with the intended transaction
 > manager and does not fall back to HTTP.
 
+## Transactions
+
+Use `@Transactional("aggregateTransactionManager")` for template writes.
+`REQUIRES_NEW` has an independent outcome and resumes the outer transaction.
+A participating `REQUIRED` scope can mark the whole transaction rollback-only.
+See [typed aggregates in Spring](../../docs/spring-aggregates.md) for
+propagation and read visibility.
+
+## Repositories
+
+For interface-based CRUD, cursor paging and indexed query methods, add
+`spring-data-oliviadb` and follow the [aggregate Spring Data guide](../../docs/spring-aggregates.md#spring-data-repositories).
+The starter's class-based repository and typed template still work without
+Spring Data.
+
 ## Switches and limits
 
 Use `oliviadb.client.url` for the HTTP client, including agent state and memory.
 If both URL and native address are configured, the typed client uses the native
-connection. Remove both settings to turn off network client auto-configuration;
+pool. By default startup connects and authenticates. Set
+`oliviadb.client.connect-on-start=false` to start without the server.
+With Actuator probes enabled, `oliviaDbClient` is included in readiness,
+not liveness, unless you configure readiness membership explicitly.
+Blank client properties count as unset. HTTP health requires both server
+readiness and an authenticated catalog response.
+Remove both addresses to turn off network client auto-configuration;
 `oliviadb.data-dir` enables the separate embedded DL/I configuration.

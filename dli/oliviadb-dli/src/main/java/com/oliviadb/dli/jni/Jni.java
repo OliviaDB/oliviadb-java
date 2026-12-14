@@ -132,6 +132,27 @@ public final class Jni {
         return Native.call(raw(prog), pcb, func, mask, args);
     }
 
+    public static int callGroup(
+            Prog prog, int pcb, byte[] funcs, byte[] mask, byte[][][] args, int[] statuses, byte[][] masks) {
+        return Native.callGroup(raw(prog), pcb, funcs, mask, args, statuses, masks);
+    }
+
+    public static int callGroupSync(
+            Prog prog,
+            int pcb,
+            byte[] funcs,
+            byte[] mask,
+            byte[][][] args,
+            int[] statuses,
+            byte[][] masks,
+            int[] committed) {
+        return Native.callGroupSync(raw(prog), pcb, funcs, mask, args, statuses, masks, committed);
+    }
+
+    public static int callReads(Prog prog, int[] pcbs, byte[] funcs, byte[][] masks, byte[][][] args, int[] statuses) {
+        return Native.callReads(raw(prog), pcbs, funcs, masks, args, statuses);
+    }
+
     public static int sync(Prog prog) {
         return Native.sync(raw(prog));
     }

@@ -30,6 +30,8 @@ class NativeFailuresTest {
         ERROR_404,
         /** Reads the request and says nothing. */
         SILENT,
+        /** Ends an empty change stream. */
+        END,
         /** Reads the request and closes the connection. */
         CLOSE
     }
@@ -83,6 +85,7 @@ class NativeFailuresTest {
                         case JSON_409 -> out.write(frame(0x13, f[1], status(409, "conflict", "exists")));
                         case ERROR_404 -> out.write(frame(0x14, f[1], status(404, "not-found", "no such node")));
                         case SILENT -> {}
+                        case END -> out.write(frame(0x16, f[1], new byte[0]));
                         case CLOSE -> {
                             s.close();
                             return;
@@ -157,6 +160,45 @@ class NativeFailuresTest {
                     OliviaDbException.UnavailableException.class,
                     () -> c.withTimeout(Duration.ofMillis(200), () -> c.get("Shelf/x", Map.of())));
             assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos(), "the call's timeout was not used");
+        }
+    }
+
+    @Test
+    void changesAreAnIterableAndSequentialStream() throws Exception {
+        try (NativeClient c = connect(Mode.END, new AtomicInteger())) {
+            var feed = c.changes(java.util.List.of("Shelf/x"), "start");
+            assertSame(feed, feed.iterator());
+            try (var view = feed.asStream()) {
+                assertFalse(view.isParallel());
+                assertEquals(0L, view.count());
+            }
+        }
+    }
+
+    /** OliviaDB/oliviadb#99: the typed stream of {@code Db.watch(..).stream()} is an iterator too. */
+    @Test
+    void aTypedChangeStreamIsItsOwnIteratorAndEndsWithTheStream() throws Exception {
+        var w = new com.oliviadb.client.dsl.CanWatch<Object>() {
+            @Override
+            public com.oliviadb.client.dsl.Path path() {
+                return com.oliviadb.client.dsl.Path.of("Shelf/x");
+            }
+
+            @Override
+            public Map<String, com.oliviadb.client.dsl.ModelType<?>> watchTypes() {
+                return Map.of();
+            }
+        };
+        try (NativeClient c = connect(Mode.END, new AtomicInteger())) {
+            var stream = new com.oliviadb.client.dsl.NativeDb(c).watch(w).from("start").stream();
+            assertSame(stream, stream.iterator());
+            assertFalse(stream.hasNext());
+            assertThrows(java.util.NoSuchElementException.class, stream::next);
+            try (var view = stream.asStream()) {
+                assertEquals(0L, view.count());
+            }
+            stream.close();
+            stream.close();
         }
     }
 

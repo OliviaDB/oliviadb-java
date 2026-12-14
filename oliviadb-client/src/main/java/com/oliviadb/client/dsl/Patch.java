@@ -16,11 +16,25 @@ public abstract class Patch {
 
     /** Set a field (its name in the language). */
     protected void putSet(String name, Object v) {
+        if (add.containsKey(name)) {
+            throw new IllegalStateException(name + ": cannot both set and add a field in one patch");
+        }
         set.put(name, v);
+    }
+
+    /** What a cleared field holds in the set map: {@code null} on the wire (spec/schema.md 3). */
+    static final Object CLEAR = new Object();
+
+    /** Clear an optional field: it has no value afterwards. */
+    protected void putClear(String name) {
+        putSet(name, CLEAR);
     }
 
     /** Add to a numeric field. */
     protected void putAdd(String name, Object v) {
+        if (set.containsKey(name)) {
+            throw new IllegalStateException(name + ": cannot both set and add a field in one patch");
+        }
         add.put(name, v);
     }
 
@@ -28,7 +42,7 @@ public abstract class Patch {
     ObjectNode body(ModelType<?> t) {
         ObjectNode b = JsonNodeFactory.instance.objectNode();
         ObjectNode f = ModelType.encode(t.decl(), set, JsonNodeFactory.instance.objectNode());
-        ObjectNode a = ModelType.encode(t.decl(), add, JsonNodeFactory.instance.objectNode());
+        ObjectNode a = ModelType.encode(t.decl(), add, JsonNodeFactory.instance.objectNode(), false);
         if (!f.isEmpty() || a.isEmpty()) {
             b.set("fields", f);
         }

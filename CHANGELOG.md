@@ -9,17 +9,157 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
-### Fixed
+## [0.5.0] - 2026-12-14
 
-- `NativePool` sent a write again when the server refused it (503, `retryable` false) and then closed
-  the connection. It now sends again only what the client itself reports as not sent, or a refusal
-  the server marks `retryable`.
+### Breaking
+
+- `CanList.grantLimit()` returns `OptionalInt` (empty for no limit) instead of boxed `Integer`; generated index
+  methods take `Ref<T>` for reference parts instead of `String`; generated model child listings use `Children<T>`
+  (models constructed by hand take `Children.of(list)`). Migration: update call sites and regenerate. Refs
+  OliviaDB/oliviadb#92.
+- Typed `Db.insert` and `Db.delete` send immediately, returning `Written` like `Db.update`; `Db.Insert` and
+  `Db.Delete` are removed. Migration: remove `.send()` and use `insert(collection, node, position)` or
+  `deleteIfExists(path)`.
+- Generated models: `equals` and `hashCode` cover fields only, ignoring server `path`; a local constructor
+  without `path` leaves `path()` null and `node()` throws `IllegalStateException`. Migration: key maps and sets
+  by `path()` or `node()`.
+- `oliviadb-client` JPMS module name is `com.oliviadb.client` (now via explicit `module-info.java`, with
+  `internal` not exported; previously derived as `oliviadb.client`). Migration: update `requires` directives on
+  the module path. Refs OliviaDB/oliviadb#103.
+- A typed listing's `limit(n)` must be from 1 to 1000 (`IllegalArgumentException` before sending). Migration:
+  keep limits in range or handle `IllegalArgumentException`.
+- An empty transaction returns a `Written` of version 0 without contacting the server (was 422 on `txnValue` and
+  `null` on `commit`). Migration: remove `null` checks on `commit` and check `version() == 0` or empty
+  `results()`. Refs OliviaDB/oliviadb#92.
+- `txnValue` retries only on 412 for `unchangedSince` / `updateChecked` preconditions (not failed field checks),
+  with a short jittered delay; a patch cannot both set and add the same field. Migration: do not rely on retries
+  for field-check failures. Refs OliviaDB/oliviadb#92.
+- `org.jspecify:jspecify` 1.0.0 is a new compile dependency of `oliviadb-client`; generated packages are
+  `@NullMarked` and optional components are `@Nullable`. Migration: regenerate and address any new nullability
+  diagnostics in NullAway or Kotlin. Refs OliviaDB/oliviadb#91.
+- `aggEraseSubject(aggregate, subject, requestState)` on `NativeClient` and `OliviaDbClient` requires a second
+  admin principal's confirmation (first call answers 202 with `request_state`). Migration: pass `null` first,
+  then pass the returned `request_state` after another admin confirms.
+- Regenerate typed code with the 0.5.0 generator (`oliviadb codegen --lang java`).
+
+### Added
+
+- Typed listing aggregates `db.list(..).sum(F)`, `.min(F)`, and `.max(F)` (`db.list(Note.all()).sum(Note.Fields.amount())`):
+  `OrderedField`, `IntegerField`, and `DecimalField` handles generated per stored field the profile shows (`sum`
+  only for integer `BigInteger` and exact decimal `BigDecimal` fields, `Optional` when empty, pages combined at
+  one `as_of` version). Refs OliviaDB/oliviadb#114.
+- Typed queries beyond keys (`native-protocol.md` 4.5, 4.6): `db.list(coll, w -> w.field(v))` and
+  `ListReq.count()` with generated `Where` (`CanFilter`), and `db.range(Index.nameRange(..)).from/to/prefix/limit/page/count`
+  on non-unique indexes (`LookupPage`). Refs OliviaDB/oliviadb#114.
+- Observability, OpenTelemetry, Micrometer, and lifecycle hooks (Refs OliviaDB/oliviadb#111, #158):
+  - `Db.instrument(RequestInstrumentation)` for scoped typed-request instrumentation, `OliviaDbClient.Builder.traceparent(Supplier<String>)`
+    and `NativeClient.traceparent(Supplier<String>)`, `OliviaDbClient.newTraceparent(sampled)`, `Db.addObserver` /
+    `removeObserver` (#92).
+  - New module `oliviadb-otel`: `OtelTraceparent.current()` and `OtelRequestInstrumentation` (client spans per
+    typed request with error/exception recording).
+  - `OliviaDbClient.Builder.onRetry(hook)` (`RetryEvent` with `pathTemplate()`), `NativePool.onReconnect(hook)`
+    (`ReconnectEvent`), `NativePool.onRetry(hook)`, and `NativePool` reconnect back-off (50 ms doubling to 2 s,
+    jittered; `backoff(initial, max)`).
+  - Spring Boot starter: `OliviaDbObservations` (Micrometer `oliviadb.client.request` observations),
+    `OliviaDbClientCustomizer` beans, and Micrometer `oliviadb.client.retries` / `oliviadb.client.reconnects`
+    counters.
+- `Children<T>` component type for generated model child listings (`isRead()`, `next()`, `page()`,
+  `Children.of(list)`) and `Path.requireType(typePath, node)` enforced in generated `XPath` and `XColl`
+  constructors. Refs OliviaDB/oliviadb#92.
+- `Db.put` and `Txn.put` (an update when the node exists, an insert when it does not, in one transaction) with a
+  compile-time `CanPut` grant and `Written.op()` reporting `insert` or `update`. Refs
+  OliviaDB/oliviadb#115.
+- JPMS and `oliviadb-dli` packaging: explicit `module-info.java` for `oliviadb-client` (`com.oliviadb.client`),
+  `Automatic-Module-Name` on starter, starter-test, Spring Data, DL/I mapping, and adapters (`com.oliviadb.dli`
+  with `Enable-Native-Access: ALL-UNNAMED`), plus `oliviadb-dli` classifiers `slim`, `linux-x86_64`,
+  `linux-aarch64`, `macos-aarch64`, and `macos-x86_64`. Refs OliviaDB/oliviadb#103, #135.
+- Code-first schemas: `@Aggregate`, `@Child`, `@Key`, `@Field`, `@Index`, `@Profile`, and `SchemaEmitter`
+  (`com.oliviadb.client.schema`) emit `.olv` text; `SchemaTools` plans via `oliviadb schema plan` and provides
+  opt-in dev-only `deployDev` (`OLIVIADB_DEV_AUTO_DEPLOY=1`); new `oliviadb-maven-plugin` (`oliviadb:schema`).
+- `oliviadb-liquibase`: Liquibase extension versioning `.olv` schemas and running guarded data backfills with
+  changelog lock and history stored in OliviaDB agent state (fails closed on unreadable plan output, refuses
+  rollback).
+- `oliviadb-testcontainers`: `OliviaDbContainer` (schema, keys, TLS, ports preserved across `restartWith`,
+  `cli`). Refs OliviaDB/oliviadb#119.
+- `oliviadb-maven-plugin`, `oliviadb-testcontainers`, and `oliviadb-liquibase` published to Maven Central.
+- Optional fields: native protocol descriptor `presence` section (absent fields decode as `null`), nullable
+  generated components, `newNode(..)` omitting optional fields, and `clearX()` on patches. Refs
+  OliviaDB/oliviadb#148.
+- Jackson support: `OliviaDbJacksonModule` (Jackson 2) for `Path` and `Ref`, and Spring Boot starter
+  `OliviaDbJacksonAutoConfiguration` registering `OliviaDbJackson3Module` (Boot 4) and `OliviaDbJacksonModule`
+  for generated `@JsonValue` / `@JsonTypeInfo` / `@JsonIgnore` models. Refs OliviaDB/oliviadb#112.
+- `Db.insertMany(collection, items, chunk, concurrency)`: chunked inserts (one transaction per chunk) with
+  per-node outcomes (`InsertedMany`). Refs OliviaDB/oliviadb#117.
+- `Db.getAll(paths)` (`POST /v1/aggregates:batchGet`, native route `0x12`, `tree()`, `each(n)`, `asOf(v)`) and
+  `db.list(..).include(refGetter, Target::of).send()` (`Included.get(ref)`, `Included.failed()`). Refs
+  OliviaDB/oliviadb#116.
+- Paging and resumable backfills: `db.next(page)` / `Page.following()`, lazy `all()` and `stream()` on typed
+  listings, `Iterable` / `asStream()` on open native watches (Refs OliviaDB/oliviadb#99); `ListReq.pages()` and
+  `ListReq.resume(token)` for unpinned resumable backfills (Refs OliviaDB/oliviadb#118).
+- Client-side constraint validation on typed writes (`string(n)`, `decimal(p,s)`, integer ranges, `bytes(n)`),
+  throwing `InvalidRequestException` with `field()` before sending. Refs OliviaDB/oliviadb#120.
+- `OliviaDbException.scope()` and `records()` exposing `txn scope` refusal details without parsing `detail()`.
+- `SchemaMismatchException.nodePath()` naming the failing node path (`Customer/C1/Account/A2: ...`). Refs
+  OliviaDB/oliviadb#85.
+- Cross-language conformance cases (`conformance/value-text.json`) run in tests with a pinned hash. Refs
+  OliviaDB/oliviadb#150.
+- Asynchronous requests (`sendAsync()`, `OliviaDbClient.requestAsync`, `Db.txnAsync` / `txnValueAsync`,
+  multiplexed native futures sending `CANCEL` on cancel; Refs OliviaDB/oliviadb#100) and
+  `java.util.concurrent.Flow` change feeds (`NativeDb.watch(..).publisher()`, `HttpDb.watch(..).publisher()`;
+  Refs OliviaDB/oliviadb#101).
+- Typed transaction field checks (`Txn.check`), bound numeric `add` keys (Refs OliviaDB/oliviadb#87), generated
+  `newNode(..)` builders (Refs OliviaDB/oliviadb#89), and `txnValue(f, retries)` (Refs OliviaDB/oliviadb#92).
+- DL/I call groups: `Pcb.callGroup` (C ABI 17), `Pcb.callGroupSync` (C ABI 18), and `Pcb.callReads` (C ABI 19).
+- Spring Data repositories for typed aggregates (Refs OliviaDB/oliviadb#113); Spring Boot starter
+  `oliviadb.client.schema-check` (`off`, `warn` default, `fail`, comparing schema name, version, and `LAYOUTS`
+  layout ids against `/v1/data/catalog`; Refs OliviaDB/oliviadb#135), reconnecting native connections, and
+  readiness indicator (Refs OliviaDB/oliviadb#134).
+- Spring AI adapters: chat memory `saveAll` replaces conversations in one step, and the vector store scales
+  server-ranked scores for `similarityThreshold`. Refs OliviaDB/oliviadb#167.
+- Spring Data repositories: `@Version` fields map to `unchangedSince` (an `OptimisticLockingFailureException` on a
+  conflict), `@CreatedDate`, `@LastModifiedDate`, `@CreatedBy` and `@LastModifiedBy` are filled from optional
+  `AuditorAware` and `DateTimeProvider` beans, `findByIdStartingWith` lists a key prefix, and `Window` with
+  keyset and offset scroll positions maps to listing continuation tokens; `oliviadb codegen --lang java --spring`
+  generates repository interfaces. `save` and `saveAll` insert a new entity (`null` `@Version`, `0` for a primitive, or a
+  new `Persistable`) and fail on an existing key with `DuplicateKeyException`. Refs OliviaDB/oliviadb#113.
+- Testing: Spring Boot `@ServiceConnection` for `OliviaDbContainer` (`OliviaDbConnectionDetails`), a tenant of its
+  own per test (`freshTenant()`, no container restart) and `OliviaDbFixtures.loadNdjson` to seed NDJSON
+  operations in atomic batches. Refs OliviaDB/oliviadb#119.
 
 ### Changed
 
-- `aggEraseSubject(aggregate, subject, requestState)` on `NativeClient` and `OliviaDbClient`:
-  erasing a data subject needs another admin principal's confirmation (the first call answers 202
-  with the `request_state` to send back).
+- The write lock of a native connection is a `ReentrantLock` so virtual threads are not pinned by a monitor.
+  Refs OliviaDB/oliviadb#102.
+- Dependency updates: updated Maven build and test dependencies including JUnit 6.1.3, Maven Surefire Plugin
+  3.6.1, Maven Source Plugin 3.4.0, Awaitility 4.4.0, Flatten Maven Plugin 1.10.1, Maven Plugin API/Core 3.10.2,
+  and Plugin Tools 3.16.0.
+
+### Fixed
+
+- `Txn` is sealed when sent (`Db.commit`, `txn`): adding operations afterwards or committing twice throws
+  `IllegalStateException` instead of silently dropping writes. Refs OliviaDB/oliviadb#107.
+- Oversized HTTP requests (bodies over 64 K characters sent with `Expect: 100-continue`) throw HTTP 413 instead
+  of "outcome unknown". Refs OliviaDB/oliviadb#175.
+- Code generated before an enum was widened decodes known members and throws `SchemaMismatchException` (naming
+  node path, field, member, and layout) only on nodes holding an unknown member. Refs OliviaDB/oliviadb#85.
+- Native tree reads cut by `each` or tree limit no longer fail with protocol error P13 (`Rows.cuts` reads flag
+  bit 5 and populates tree JSON `next`). Refs OliviaDB/oliviadb#15, #84.
+- `NativeClient` reads `max_frame` and `max_streams` from `READY`: oversize requests fail locally with 413
+  without dropping the shared connection, and concurrent requests wait for a slot instead of receiving 429. Refs
+  OliviaDB/oliviadb#175, #176.
+- `NativeClient.connectTcp` and `connectTls` enforce a connect/handshake timeout (default
+  `NativeClient.CONNECT_TIMEOUT`, 30 s, disarmed before starting the reader), and `NativePool` connects without
+  holding the slot lock so a silent node does not block failover. Refs OliviaDB/oliviadb#102, #159.
+- `OliviaDbClient` retries unfinished requests for `retryFor` (default 15 s) as well as `retries` rounds,
+  whichever ends later, to cover failovers. Refs OliviaDB/oliviadb#158.
+- `Written.resultsOmitted()` for committed writes whose native reply exceeded `max_frame`: `results()` throws
+  `IllegalStateException` naming the commit instead of returning an empty list. Refs OliviaDB/oliviadb#171.
+- `NativePool` retries only unsent requests or refusals marked `retryable` (no longer re-sending a write after a
+  non-retryable 503 followed by connection close).
+- Spring starter, transactions, and adapters: ignore blank client properties, authenticate HTTP health checks,
+  refuse negative `@AsOf`, clarify Boot 3 and `NESTED` messages, ignore nested namespaces in adapters, honour
+  rollback-only across participating scopes, and preserve suspended aggregate transactions. Refs
+  OliviaDB/oliviadb#132, #133, #135, #167.
 
 ## [0.4.0] - 2026-12-10
 

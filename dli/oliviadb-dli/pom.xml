@@ -10,7 +10,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-dli</artifactId>
-  <version>0.4.0</version>
+  <version>0.5.0</version>
   <name>OliviaDB DL/I for Java</name>
   <description>DL/I calls from Java on OliviaDB: schedule programs on DBD/PSB definitions and make GU, GN, ISRT, REPL, DLET and the other calls; contains the native library liboliviadb_dli_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
@@ -44,7 +44,7 @@
     </resources>
     <plugins>
       <plugin>
-        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
         <configuration>
           <systemPropertyVariables><oliviadb.jni.lib>${oliviadb.jni.lib}</oliviadb.jni.lib></systemPropertyVariables>
           <environmentVariables><OLIVIADB_IMS_REF>${env.OLIVIADB_IMS_REF}</OLIVIADB_IMS_REF></environmentVariables>
@@ -53,7 +53,59 @@
       <!-- The test jar: ScriptDriver, for modules that build a database as a suite's step does. -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId>
-        <executions><execution><goals><goal>test-jar</goal></goals></execution></executions>
+        <!-- Automatic-Module-Name: OliviaDB/oliviadb#103. Enable-Native-Access: the JNI binding loads
+             a native library; JDK 24 and later warn about that unless the module may use native
+             access (JEP 472). The manifest attribute is read from the jar a program is started
+             with (java -jar), so it covers an application that packages this jar as its main jar;
+             for any other the launcher option enable-native-access=ALL-UNNAMED (or the module's
+             name on the module path) is what silences it: docs/spring.md. -->
+        <configuration><archive><manifestEntries>
+          <Automatic-Module-Name>com.oliviadb.dli</Automatic-Module-Name>
+          <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
+        </manifestEntries></archive></configuration>
+        <executions>
+          <execution><goals><goal>test-jar</goal></goals></execution>
+          <!-- OliviaDB/oliviadb#135. The jar without a classifier carries the libraries of every platform
+               (23 MB; it works anywhere). `slim` is the classes alone, and each platform's jar below carries
+               that platform's library alone: depend on `slim` and on the classifier of the platforms you
+               run on. The loader finds the library on the class path whichever jar holds it. -->
+          <execution>
+            <id>slim</id><phase>package</phase><goals><goal>jar</goal></goals>
+            <configuration><classifier>slim</classifier><excludes><exclude>native/**</exclude><exclude>META-INF/NOTICE-NATIVE.md</exclude></excludes></configuration>
+          </execution>
+          <execution>
+            <id>native-linux-x86_64</id><phase>package</phase><goals><goal>jar</goal></goals>
+            <configuration>
+              <classifier>linux-x86_64</classifier><skipIfEmpty>true</skipIfEmpty>
+              <includes><include>native/linux-x86_64/**</include><include>META-INF/NOTICE-NATIVE.md</include></includes>
+              <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.linux_x86_64</Automatic-Module-Name></manifestEntries></archive>
+            </configuration>
+          </execution>
+          <execution>
+            <id>native-linux-aarch64</id><phase>package</phase><goals><goal>jar</goal></goals>
+            <configuration>
+              <classifier>linux-aarch64</classifier><skipIfEmpty>true</skipIfEmpty>
+              <includes><include>native/linux-aarch64/**</include><include>META-INF/NOTICE-NATIVE.md</include></includes>
+              <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.linux_aarch64</Automatic-Module-Name></manifestEntries></archive>
+            </configuration>
+          </execution>
+          <execution>
+            <id>native-macos-aarch64</id><phase>package</phase><goals><goal>jar</goal></goals>
+            <configuration>
+              <classifier>macos-aarch64</classifier><skipIfEmpty>true</skipIfEmpty>
+              <includes><include>native/macos-aarch64/**</include><include>META-INF/NOTICE-NATIVE.md</include></includes>
+              <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.macos_aarch64</Automatic-Module-Name></manifestEntries></archive>
+            </configuration>
+          </execution>
+          <execution>
+            <id>native-macos-x86_64</id><phase>package</phase><goals><goal>jar</goal></goals>
+            <configuration>
+              <classifier>macos-x86_64</classifier><skipIfEmpty>true</skipIfEmpty>
+              <includes><include>native/macos-x86_64/**</include><include>META-INF/NOTICE-NATIVE.md</include></includes>
+              <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.macos_x86_64</Automatic-Module-Name></manifestEntries></archive>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
     </plugins>
   </build>
@@ -65,7 +117,7 @@
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>
-            <version>3.3.1</version>
+            <version>3.4.0</version>
             <executions><execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
           </plugin>
           <plugin>

@@ -6,6 +6,7 @@ import com.oliviadb.client.dsl.CanDelete;
 import com.oliviadb.client.dsl.CanGet;
 import com.oliviadb.client.dsl.CanInsert;
 import com.oliviadb.client.dsl.CanList;
+import com.oliviadb.client.dsl.CanPut;
 import com.oliviadb.client.dsl.CanTree;
 import com.oliviadb.client.dsl.CanUpdate;
 import com.oliviadb.client.dsl.CollPath;
@@ -87,16 +88,41 @@ public class AggregateTemplate<D extends Db> {
 
     /** The first page of a collection, at most {@code limit} nodes; its {@code next} cursor continues. */
     public <M, C extends CanList & CollPath<M, ?>> Page<M> list(C c, int limit) {
-        Db.ListReq<M> l = db.list(c).limit(limit);
-        Long v = AsOfInterceptor.version();
-        return (v == null ? l : l.asOf(v)).send();
+        return listing(c).limit(limit).send();
     }
 
     /** The page after {@code next} (a page's cursor). */
     public <M, C extends CanList & CollPath<M, ?>> Page<M> listAfter(C c, String next, int limit) {
-        Db.ListReq<M> l = db.list(c).afterNext(next).limit(limit);
+        return listing(c).afterNext(next).limit(limit).send();
+    }
+
+    /** A listing builder initialized with this call's {@link AsOf} version, if any. */
+    public <M, C extends CanList & CollPath<M, ?>> Db.ListReq<M> listing(C c) {
+        Db.ListReq<M> list = db.list(c);
         Long v = AsOfInterceptor.version();
-        return (v == null ? l : l.asOf(v)).send();
+        return v == null ? list : list.asOf(v);
+    }
+
+    /** Insert or update the node's fields without replacing its children. */
+    public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> void put(P p, C c, N n) {
+        Txn t = txn();
+        if (t != null) {
+            t.put(p, c, n);
+        } else {
+            Txn single = db.begin();
+            single.put(p, c, n);
+            db.commit(single);
+        }
+    }
+
+    /** Delete a node and its subtree, doing nothing if the node is absent. */
+    public <M, P extends CanDelete & NodePath<M>> void deleteIfExists(P p) {
+        Txn t = txn();
+        if (t != null) {
+            t.deleteIfExists(p);
+        } else {
+            db.deleteIfExists(p);
+        }
     }
 
     /** Insert {@code n} into collection {@code c}. */
@@ -105,7 +131,7 @@ public class AggregateTemplate<D extends Db> {
         if (t != null) {
             t.insert(c, n);
         } else {
-            db.insert(c, n).send();
+            db.insert(c, n);
         }
     }
 
@@ -125,7 +151,7 @@ public class AggregateTemplate<D extends Db> {
         if (t != null) {
             t.delete(p);
         } else {
-            db.delete(p).send();
+            db.delete(p);
         }
     }
 

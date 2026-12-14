@@ -140,6 +140,11 @@ class OliviaDbClientTest {
     @Test
     void erasureNeedsConfirmation() {
         OliviaDbClient admin = client(System.getenv("OLIVIADB_ADMIN_KEY"));
+        // The subject must be one the store holds: an unknown one is a 404 at this first step,
+        // before another administrator is asked (core issue 161; spec/memory-index.md, Erasure).
+        assertThrows(OliviaDbException.NotFoundException.class, () -> admin.eraseSubject("Nobody", null));
+        client(System.getenv("OLIVIADB_API_KEY"))
+                .remember("java", "Nobody was here.", "java-erase", List.of("Nobody"), List.of());
         JsonNode r = admin.eraseSubject("Nobody", null);
         assertFalse(r.path("input_required")
                 .path("confirm")

@@ -86,6 +86,14 @@ class WatchTransportTest {
     }
 
     @Test
+    void eachWatchExposesAFlowPublisherOfItsTypedChanges() throws Exception {
+        assertEquals(List.of(), errors("""
+                java.util.concurrent.Flow.Publisher<Change<Object>> live = n.watch(w).from("now").publisher(16);
+                java.util.concurrent.Flow.Publisher<Change<Object>> catchUp = h.watch(w).from("start").publisher();
+                """));
+    }
+
+    @Test
     void aPlainDbHasNoWatchAtAll() throws Exception {
         List<String> e = errors("Db d = h; d.watch(w);");
         assertEquals(1, e.size(), e.toString());

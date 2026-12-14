@@ -3,7 +3,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.4.0</version></parent>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.5.0</version></parent>
   <artifactId>oliviadb-spring-boot-starter</artifactId>
   <name>OliviaDB Spring Boot starter</name>
   <description>Spring Boot auto-configuration for OliviaDB: the typed client (HTTP or native protocol) with @Transactional, @AsOf, aggregate repositories, health and metrics; and the DL/I system with its template, repositories and transactions</description>
@@ -23,7 +23,23 @@
          (@EnableTransactionManagement, TransactionTemplate) in this module. -->
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-transaction</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-health</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-actuator</artifactId><optional>true</optional></dependency>
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><optional>true</optional></dependency>
+    <!-- Jackson 3 (Boot 4's JsonMapper): OliviaDbJackson3Module; the BOM manages tools.jackson. -->
+    <dependency><groupId>tools.jackson.core</groupId><artifactId>jackson-databind</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-jackson</artifactId><optional>true</optional></dependency>
+    <!-- Testcontainers @ServiceConnection integration (OliviaDB/oliviadb#119). -->
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>${project.version}</version><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><optional>true</optional></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId><scope>test</scope></dependency>
   </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.5.1</version>
+        <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.spring</Automatic-Module-Name></manifestEntries></archive></configuration>
+      </plugin>
+    </plugins>
+  </build>
 </project>

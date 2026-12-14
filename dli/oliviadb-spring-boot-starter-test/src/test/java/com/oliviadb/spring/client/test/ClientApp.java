@@ -20,6 +20,28 @@ import org.springframework.transaction.annotation.Transactional;
 /** An application of the typed client on tools/sdk.olv (the test server's schema). */
 @SpringBootApplication
 public class ClientApp {
+    /** The observations the client made, as {@code name:operation:outcome}. */
+    static final java.util.List<String> OBSERVED = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    @Bean
+    io.micrometer.observation.ObservationRegistry observationRegistry() {
+        var reg = io.micrometer.observation.ObservationRegistry.create();
+        reg.observationConfig().observationHandler(new io.micrometer.observation.ObservationHandler<>() {
+            @Override
+            public boolean supportsContext(io.micrometer.observation.Observation.Context c) {
+                return true;
+            }
+
+            @Override
+            public void onStop(io.micrometer.observation.Observation.Context c) {
+                OBSERVED.add(c.getName() + ":"
+                        + c.getLowCardinalityKeyValue("operation").getValue() + ":"
+                        + c.getLowCardinalityKeyValue("outcome").getValue());
+            }
+        });
+        return reg;
+    }
+
     @Bean
     MeterRegistry meterRegistry() {
         return new SimpleMeterRegistry();

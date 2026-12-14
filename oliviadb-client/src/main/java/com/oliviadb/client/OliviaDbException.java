@@ -17,7 +17,8 @@ import java.util.OptionalLong;
  *   <li>{@link PreconditionFailedException} (412): a precondition ({@code expected_version}, {@code
  *       check}) did not hold;
  *   <li>{@link ForbiddenException} (403): the access profile refuses ({@link #grant()}, {@link
- *       #limit()});
+ *       #limit()}; for a transaction that crossed the profile's {@code txn scope}, {@link #scope()}
+ *       and {@link #records()});
  *   <li>{@link InvalidRequestException} (400, 422): the request is wrong ({@link #field()}, {@link
  *       #target()});
  *   <li>{@link OutcomeUnknownException} (504): a write may or may not have been applied; read before
@@ -111,6 +112,29 @@ public class OliviaDbException extends RuntimeException {
     public OptionalLong limit() {
         JsonNode n = problem.path("limit");
         return n.canConvertToLong() ? OptionalLong.of(n.asLong()) : OptionalLong.empty();
+    }
+
+    /**
+     * The {@code txn scope} a transaction crossed ({@code aggregate}, {@code cross}, {@code
+     * agent} or {@code server}): a 403 that is the signal to switch to a saga or to a profile with {@code txn scope
+     * cross}, and a 413 over {@code max N records}. Empty when the problem is not about a scope.
+     */
+    public Optional<String> scope() {
+        return text("scope");
+    }
+
+    /** The paths of the records a transaction wrote across its scope (403 over {@code txn scope}). */
+    public java.util.List<String> records() {
+        JsonNode n = problem.path("records");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (n.isArray()) {
+            for (JsonNode r : n) {
+                if (r.isTextual()) {
+                    out.add(r.asText());
+                }
+            }
+        }
+        return java.util.List.copyOf(out);
     }
 
     /** The field of a reference to a node that does not exist (422), or of a failed check (412). */

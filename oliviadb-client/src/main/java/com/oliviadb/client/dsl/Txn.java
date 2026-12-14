@@ -15,7 +15,26 @@ import java.util.function.UnaryOperator;
  */
 public final class Txn {
     private final Db db;
-    final List<ObjectNode> ops = new ArrayList<>();
+    final List<ObjectNode> ops = new ArrayList<>() {
+        @Override
+        public boolean add(ObjectNode op) {
+            if (sent) {
+                throw new IllegalStateException(
+                        "the transaction was already sent: an operation added now would never reach the server");
+            }
+            return super.add(op);
+        }
+    };
+    private boolean sent;
+    final List<Bound<?>> bindings = new ArrayList<>();
+
+    /** Seal the transaction as it is sent; a second send of it is an error too. */
+    void seal() {
+        if (sent) {
+            throw new IllegalStateException("the transaction was already sent");
+        }
+        sent = true;
+    }
 
     Txn(Db db) {
         this.db = db;
@@ -35,6 +54,56 @@ public final class Txn {
         ObjectNode o = Conn.object().put("op", "insert").put("path", op.path().text());
         o.setAll(op.body());
         ops.add(o);
+    }
+
+    /**
+     * Insert the node if absent or set its fields if present. The path and insert model must
+     * identify the same node. The server checks the insert or update grant as applicable;
+     * existing children are not replaced.
+     */
+    public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> void put(P path, C collection, N node) {
+        Db.InsertOp op = Db.insertOp(collection, node, null);
+        if (!path.path().text().equals(op.path().text())) {
+            throw new IllegalArgumentException("put: the key of the insert model does not match the node path");
+        }
+        ops.add(Conn.object().put("op", "put").put("path", op.path().text()).setAll(op.body()));
+    }
+
+    /** Insert using a key bound by an earlier add in this transaction. */
+    public <M, K extends Number, V, C extends CollPath<M, ?> & CanInsertBound<K, V>> void insert(
+            C collection, Bound<K> key, V fields) {
+        Path path = collection.path().level(key.key(this));
+        ObjectNode o = Conn.object().put("op", "insert").put("path", path.text());
+        o.set(
+                "fields",
+                ModelType.encode(collection.type().decl(), Db.newFields(collection.type(), fields), Conn.object()));
+        ops.add(o);
+    }
+
+    /** Require the generated comparisons to hold when this operation runs. */
+    public <M, W extends Where, P extends CanCheck<W> & NodePath<M>> void check(P path, UnaryOperator<W> f) {
+        ObjectNode body = f.apply(path.where()).body();
+        ops.add(Conn.object().put("op", "check").put("path", path.path().text()).set("where", body));
+    }
+
+    /** Bind the new value of a field that the patch adds to. */
+    public <M, X extends Patch, T extends Number, P extends CanUpdate<X> & NodePath<M>> Bound<T> updateAs(
+            P path, UnaryOperator<X> f, AddedField<M, T> field) {
+        ObjectNode body = f.apply(path.patch()).body(path.type());
+        if (!body.path("add").has(field.name())) {
+            throw new IllegalArgumentException("cannot bind " + field.name() + ": the patch does not add to it");
+        }
+        int index = ops.size();
+        String name = "b" + index;
+        ObjectNode o = Conn.object()
+                .put("op", "update")
+                .put("path", path.path().text())
+                .setAll(body);
+        o.putObject("as").put(name, field.name());
+        Bound<T> bound = new Bound<>(this, name, index, field);
+        ops.add(o);
+        bindings.add(bound);
+        return bound;
     }
 
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> void updateWith(P p, X patch) {

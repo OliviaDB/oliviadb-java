@@ -1,32 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.spring.client;
 
-import com.oliviadb.client.NativeClient;
+import com.oliviadb.client.NativePool;
+import com.oliviadb.client.NativeTransport;
 import com.oliviadb.client.OliviaDbClient;
+import com.oliviadb.client.OliviaDbException;
 import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.boot.health.contributor.Health;
 
 /**
- * The server: up when its {@code GET /readyz} answers 200 (spec openapi, "ready"), down otherwise;
- * with only a native connection, up while the connection is open.
+ * Checks HTTP readiness and authenticated catalog access (OpenAPI, "ready" and "data_catalog").
+ * A configured native pool must also have an authenticated connection (reconnecting if needed).
  */
 public class OliviaDbClientHealthIndicator extends AbstractHealthIndicator {
     private final OliviaDbClient http;
-    private final NativeClient nat;
+    private final NativeTransport nat;
 
-    public OliviaDbClientHealthIndicator(OliviaDbClient http, NativeClient nat) {
+    public OliviaDbClientHealthIndicator(OliviaDbClient http, NativeTransport nat) {
         this.http = http;
         this.nat = nat;
     }
 
     @Override
     protected void doHealthCheck(Health.Builder b) {
+        if (nat instanceof NativePool pool) {
+            pool.connect();
+        }
         if (nat != null) {
             b.withDetail("native", nat.isClosed() ? "closed" : "open");
         }
         if (http != null) {
             http.request("GET", "/readyz", null);
             b.withDetail("readyz", 200);
+            try {
+                http.catalog();
+            } catch (OliviaDbException failure) {
+                b.down().withDetail("httpCatalogStatus", failure.status());
+                return;
+            }
         }
         if (nat != null && nat.isClosed()) {
             b.down();

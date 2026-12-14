@@ -86,13 +86,58 @@ class HttpRetryTest {
     }
 
     @Test
+    void aFailoverThatTakesLongerThanThreeRoundsIsWaitedFor() throws Exception {
+        // Issue 158: the primary is dead, the standby answers 503 retryable naming it until it is
+        // promoted; the count of three retries gave up before that.
+        URI dead = refused();
+        java.util.concurrent.atomic.AtomicLong okAt = new java.util.concurrent.atomic.AtomicLong(
+                System.nanoTime() + Duration.ofMillis(1500).toNanos());
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s.createContext("/", x -> {
+            x.getRequestBody().readAllBytes();
+            boolean up = System.nanoTime() - okAt.get() >= 0;
+            byte[] b = (up ? "{\"ok\":true}" : "{\"status\":503,\"type\":\"unavailable\",\"retryable\":true}")
+                    .getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            if (!up) {
+                x.getResponseHeaders().add("oliviadb-primary", dead.toString());
+                x.getResponseHeaders().add("retry-after", "0");
+            }
+            x.sendResponseHeaders(up ? 200 : 503, b.length);
+            x.getResponseBody().write(b);
+            x.close();
+        });
+        s.start();
+        servers.add(s);
+        URI standby = URI.create("http://127.0.0.1:" + s.getAddress().getPort());
+        OliviaDbClient c = OliviaDbClient.builder(List.of(dead, standby))
+                .apiKey("k")
+                .timeout(Duration.ofSeconds(2))
+                .retries(3)
+                .build();
+        assertTrue(c.request("GET", "/v1/x", null).path("ok").asBoolean());
+        // retryFor(0) is the count alone, which gives up first.
+        OliviaDbClient counted = OliviaDbClient.builder(List.of(dead, standby))
+                .apiKey("k")
+                .timeout(Duration.ofSeconds(2))
+                .retries(1)
+                .retryFor(Duration.ZERO)
+                .build();
+        okAt.set(System.nanoTime() + Duration.ofMillis(1500).toNanos());
+        assertThrows(OliviaDbException.UnavailableException.class, () -> counted.request("GET", "/v1/x", null));
+    }
+
+    @Test
     void aTransactionThatTimedOutIsNotSentAgain() throws Exception {
         AtomicInteger slow = new AtomicInteger();
         AtomicInteger other = new AtomicInteger();
         OliviaDbClient c = client(List.of(node(slow, 1500, "{}"), node(other, 0, "{}")));
-        assertThrows(
-                OliviaDbException.OutcomeUnknownException.class,
-                () -> c.request("POST", "/v1/txn", Map.of("ops", List.of())));
+        var answer = c.requestAsync("POST", "/v1/txn", Map.of("ops", List.of()));
+        var failure = assertThrows(
+                java.util.concurrent.ExecutionException.class,
+                () -> answer.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        assertInstanceOf(OliviaDbException.OutcomeUnknownException.class, failure.getCause());
+        assertEquals(1, slow.get());
         assertEquals(0, other.get());
     }
 
@@ -156,6 +201,7 @@ class HttpRetryTest {
         assertTrue(OliviaDbClient.retrySafe("GET", "/v1/aggregates/A/1", null));
         assertTrue(OliviaDbClient.retrySafe("POST", "/v1/search/Account", null));
         assertTrue(OliviaDbClient.retrySafe("POST", "/v1/memory/recall", null));
+        assertTrue(OliviaDbClient.retrySafe("POST", "/v1/aggregates:batchGet", null));
         assertFalse(OliviaDbClient.retrySafe("POST", "/v1/txn", null));
         assertFalse(OliviaDbClient.retrySafe("POST", "/v1/aggregates/A", null));
         assertFalse(OliviaDbClient.retrySafe("PATCH", "/v1/aggregates/A/1", null));

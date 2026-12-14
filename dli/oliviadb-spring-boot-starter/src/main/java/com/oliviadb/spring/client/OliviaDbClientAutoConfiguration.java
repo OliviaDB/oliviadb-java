@@ -2,13 +2,14 @@
 package com.oliviadb.spring.client;
 
 import com.oliviadb.client.NativeClient;
+import com.oliviadb.client.NativePool;
+import com.oliviadb.client.NativeTransport;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.dsl.Db;
 import com.oliviadb.spring.OliviaDbAutoConfiguration;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.Constructor;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,22 +17,36 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.util.LinkedHashMap;
+import java.util.List;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import org.springframework.aop.support.StaticMethodMatcherPointcutAdvisor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.boot.actuate.endpoint.SecurityContext;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.health.actuate.endpoint.AdditionalHealthEndpointPath;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroup;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroups;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroupsPostProcessor;
+import org.springframework.boot.health.actuate.endpoint.HttpCodeStatusMapper;
+import org.springframework.boot.health.actuate.endpoint.StatusAggregator;
+import org.springframework.boot.health.autoconfigure.actuate.endpoint.HealthEndpointProperties;
 import org.springframework.boot.health.autoconfigure.contributor.ConditionalOnEnabledHealthIndicator;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.util.StringUtils;
 
 /**
  * Beans for {@code oliviadb.client.url} or {@code oliviadb.client.native-address}: the HTTP client
@@ -44,25 +59,135 @@ import org.springframework.context.annotation.Role;
 @AutoConfiguration(
         after = OliviaDbAutoConfiguration.class,
         afterName = {
+            "org.springframework.boot.testcontainers.service.connection.ServiceConnectionAutoConfiguration",
+            "org.springframework.boot.micrometer.observation.autoconfigure.ObservationAutoConfiguration",
             "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
-            "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
+            "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
+            "org.springframework.boot.health.autoconfigure.actuate.endpoint.AvailabilityProbesAutoConfiguration"
         })
 @ConditionalOnClass(Db.class)
-@ConditionalOnExpression("'${oliviadb.client.url:}' != '' or '${oliviadb.client.native-address:}' != ''")
+@Conditional(OliviaDbClientAutoConfiguration.Configured.class)
 @EnableConfigurationProperties(OliviaDbClientProperties.class)
 public class OliviaDbClientAutoConfiguration {
+    private static boolean configured(ConditionContext context, String name) {
+        return StringUtils.hasText(context.getEnvironment().getProperty("oliviadb.client." + name));
+    }
+
+    static class PropertiesConfigured implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return configured(context, "url") || configured(context, "native-address");
+        }
+    }
+
+    static class HttpPropertyConfigured implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return configured(context, "url");
+        }
+    }
+
+    static class NativePropertyConfigured implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return configured(context, "native-address");
+        }
+    }
+
+    static class Configured extends AnyNestedCondition {
+        Configured() {
+            super(ConfigurationPhase.REGISTER_BEAN);
+        }
+
+        @Conditional(PropertiesConfigured.class)
+        static class HasProperties {}
+
+        @ConditionalOnBean(OliviaDbConnectionDetails.class)
+        static class HasConnectionDetails {}
+    }
+
+    static class HttpConfigured extends AnyNestedCondition {
+        HttpConfigured() {
+            super(ConfigurationPhase.REGISTER_BEAN);
+        }
+
+        @Conditional(HttpPropertyConfigured.class)
+        static class HasUrlProperty {}
+
+        @ConditionalOnBean(OliviaDbConnectionDetails.class)
+        static class HasConnectionDetails {}
+    }
+
+    static class NativeConfigured extends AnyNestedCondition {
+        NativeConfigured() {
+            super(ConfigurationPhase.REGISTER_BEAN);
+        }
+
+        @Conditional(NativePropertyConfigured.class)
+        static class HasNativeProperty {}
+
+        @ConditionalOnBean(OliviaDbConnectionDetails.class)
+        static class HasConnectionDetails {}
+    }
+
+    private static OliviaDbConnectionDetails connectionDetails(
+            OliviaDbClientProperties p, ObjectProvider<OliviaDbConnectionDetails> provider) {
+        return provider.getIfAvailable(() -> new PropertiesOliviaDbConnectionDetails(p));
+    }
+
+    private record PropertiesOliviaDbConnectionDetails(OliviaDbClientProperties p)
+            implements OliviaDbConnectionDetails {
+        @Override
+        public String getUrl() {
+            return p.getUrl();
+        }
+
+        @Override
+        public String getNativeAddress() {
+            return p.getNativeAddress();
+        }
+
+        @Override
+        public String getApiKey() {
+            return p.getApiKey();
+        }
+
+        @Override
+        public String getToken() {
+            return p.getToken();
+        }
+
+        @Override
+        public Path getCaFile() {
+            return p.getCaFile() == null ? null : Path.of(p.getCaFile());
+        }
+
+        @Override
+        public String getServerName() {
+            return p.getServerName();
+        }
+    }
+
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "oliviadb.client", name = "url")
-    public OliviaDbClient oliviaDbClient(OliviaDbClientProperties p) {
-        OliviaDbClient.Builder b = OliviaDbClient.builder(URI.create(p.getUrl()));
-        if (p.getToken() != null) {
-            b.token(p.getToken());
-        } else if (p.getApiKey() != null) {
-            b.apiKey(p.getApiKey());
+    @Conditional(HttpConfigured.class)
+    public OliviaDbClient oliviaDbClient(
+            OliviaDbClientProperties p,
+            ObjectProvider<OliviaDbConnectionDetails> details,
+            ObjectProvider<OliviaDbClientCustomizer> customizers) {
+        OliviaDbConnectionDetails d = connectionDetails(p, details);
+        if (!StringUtils.hasText(d.getUrl())) {
+            return null;
         }
-        if (p.getCaFile() != null) {
-            b.sslContext(trusting(Path.of(p.getCaFile())));
+        OliviaDbClient.Builder b = OliviaDbClient.builder(URI.create(d.getUrl()));
+        customizers.orderedStream().forEach(c -> c.customize(b));
+        if (StringUtils.hasText(d.getToken())) {
+            b.token(d.getToken());
+        } else if (StringUtils.hasText(d.getApiKey())) {
+            b.apiKey(d.getApiKey());
+        }
+        if (d.getCaFile() != null) {
+            b.sslContext(trusting(d.getCaFile()));
         }
         return b.build();
     }
@@ -90,49 +215,97 @@ public class OliviaDbClientAutoConfiguration {
     }
 
     @Bean(destroyMethod = "close")
-    @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "oliviadb.client", name = "native-address")
-    public NativeClient oliviaDbNativeClient(OliviaDbClientProperties p) {
-        String a = p.getNativeAddress();
-        int colon = a.lastIndexOf(':');
-        if (colon <= 0) {
-            throw new IllegalArgumentException("oliviadb.client.native-address: host:port, not " + a);
+    @ConditionalOnMissingBean(NativeTransport.class)
+    @Conditional(NativeConfigured.class)
+    public NativePool oliviaDbNativeClient(
+            OliviaDbClientProperties p,
+            ObjectProvider<OliviaDbConnectionDetails> details,
+            ObjectProvider<OliviaDbClientCustomizer> customizers) {
+        OliviaDbConnectionDetails d = connectionDetails(p, details);
+        String a = d.getNativeAddress();
+        if (!StringUtils.hasText(a)) {
+            return null;
         }
+        validateNativeAddress(a);
         NativeClient.TlsOptions tls = new NativeClient.TlsOptions();
-        if (p.getCaFile() != null) {
-            tls.caFile(Path.of(p.getCaFile()));
+        if (d.getCaFile() != null) {
+            tls.caFile(d.getCaFile());
         }
-        if (p.getServerName() != null) {
-            tls.serverName(p.getServerName());
+        if (StringUtils.hasText(d.getServerName())) {
+            tls.serverName(d.getServerName());
         }
-        String scheme = p.getToken() != null ? "bearer" : "token";
-        String credential = p.getToken() != null ? p.getToken() : p.getApiKey();
-        return NativeClient.connectTls(
-                a.substring(0, colon), Integer.parseInt(a.substring(colon + 1)), tls, scheme, credential);
+        String scheme = StringUtils.hasText(d.getToken()) ? "bearer" : "token";
+        String credential = StringUtils.hasText(d.getToken()) ? d.getToken() : d.getApiKey();
+        NativePool pool = NativePool.tls(List.of(a), tls, scheme, credential, 1);
+        customizers.orderedStream().forEach(c -> c.customize(pool));
+        if (p.isConnectOnStart()) {
+            try {
+                pool.connect();
+            } catch (RuntimeException e) {
+                pool.close();
+                throw e;
+            }
+        }
+        return pool;
+    }
+
+    private static void validateNativeAddress(String a) {
+        int colon = a.lastIndexOf(':');
+        try {
+            int port = Integer.parseInt(a.substring(colon + 1));
+            if (colon > 0 && port >= 1 && port <= 65535) {
+                return;
+            }
+        } catch (NumberFormatException e) {
+            // Use the same configuration diagnostic for a missing or invalid port.
+        }
+        throw new IllegalArgumentException("oliviadb.client.native-address: expected host:port");
     }
 
     /** The generated Db of {@code db-class} (or Db), on the native connection when there is one. */
     @Bean
     @ConditionalOnMissingBean(Db.class)
     public Db oliviaDb(
-            OliviaDbClientProperties p, ObjectProvider<NativeClient> nat, ObjectProvider<OliviaDbClient> http)
+            OliviaDbClientProperties p, ObjectProvider<NativeTransport> nat, ObjectProvider<OliviaDbClient> http)
             throws ReflectiveOperationException {
-        Class<?> c = p.getDbClass() == null ? Db.class : Class.forName(p.getDbClass());
+        Class<?> c = p.getDbClass() == null
+                ? Db.class
+                : org.springframework.util.ClassUtils.forName(
+                        p.getDbClass(), org.springframework.util.ClassUtils.getDefaultClassLoader());
         if (!Db.class.isAssignableFrom(c)) {
             throw new IllegalArgumentException("oliviadb.client.db-class: " + c.getName() + " is not a Db");
         }
-        NativeClient n = nat.getIfAvailable();
+        NativeTransport n = nat.getIfAvailable();
         if (n != null) {
-            // The generated class takes the native transport (NativeDb) or the client (Db).
-            for (Constructor<?> k : c.getConstructors()) {
-                if (k.getParameterCount() == 1 && k.getParameterTypes()[0].isAssignableFrom(NativeClient.class)) {
-                    return (Db) k.newInstance(n);
+            try {
+                return (Db) c.getConstructor(NativeTransport.class).newInstance(n);
+            } catch (NoSuchMethodException e) {
+                if (n instanceof NativeClient) {
+                    // Older generated classes still work with an application-supplied single connection.
+                    return (Db) c.getConstructor(NativeClient.class).newInstance(n);
                 }
+                throw new NoSuchMethodException(c.getName()
+                        + " needs a NativeTransport constructor for the reconnecting pool; regenerate the Db class");
             }
-            throw new NoSuchMethodException(c.getName() + " has no constructor for a native connection");
         }
-        Constructor<?> k = c.getConstructor(OliviaDbClient.class);
-        return (Db) k.newInstance(http.getObject());
+        return (Db) c.getConstructor(OliviaDbClient.class).newInstance(http.getObject());
+    }
+
+    /**
+     * Compares the schema the {@code Db} class was generated from with the server's, once the
+     * context is ready ({@code oliviadb.client.schema-check}); only with {@code url}.
+     */
+    @Bean
+    @ConditionalOnMissingBean(name = "oliviaDbSchemaCheck")
+    @Conditional(HttpConfigured.class)
+    public org.springframework.beans.factory.SmartInitializingSingleton oliviaDbSchemaCheck(
+            OliviaDbClientProperties p, Db db, ObjectProvider<OliviaDbClient> http) {
+        SchemaCheck.Mode mode = SchemaCheck.Mode.of(p.getSchemaCheck());
+        return () -> SchemaCheck.run(
+                mode,
+                db.getClass(),
+                http.getIfAvailable(),
+                org.apache.commons.logging.LogFactory.getLog(SchemaCheck.class));
     }
 
     @Bean
@@ -170,8 +343,78 @@ public class OliviaDbClientAutoConfiguration {
         @ConditionalOnMissingBean(name = "oliviaDbClientHealthIndicator")
         @ConditionalOnEnabledHealthIndicator("oliviadb-client")
         OliviaDbClientHealthIndicator oliviaDbClientHealthIndicator(
-                ObjectProvider<OliviaDbClient> http, ObjectProvider<NativeClient> nat) {
+                ObjectProvider<OliviaDbClient> http, ObjectProvider<NativeTransport> nat) {
             return new OliviaDbClientHealthIndicator(http.getIfAvailable(), nat.getIfAvailable());
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(
+            name = {
+                "org.springframework.boot.actuate.endpoint.SecurityContext",
+                "org.springframework.boot.health.actuate.endpoint.HealthEndpointGroupsPostProcessor"
+            })
+    @ConditionalOnEnabledHealthIndicator("oliviadb-client")
+    static class Readiness {
+        @Bean
+        HealthEndpointGroupsPostProcessor oliviaDbReadiness(HealthEndpointProperties properties) {
+            return groups -> {
+                HealthEndpointGroup readiness = groups.get("readiness");
+                HealthEndpointProperties.Group settings = properties.getGroup().get("readiness");
+                if (readiness == null
+                        || (settings != null && (settings.getInclude() != null || settings.getExclude() != null))) {
+                    return groups;
+                }
+                var named = new LinkedHashMap<String, HealthEndpointGroup>();
+                groups.getNames().forEach(name -> named.put(name, groups.get(name)));
+                named.put("readiness", new OliviaDbReadinessGroup(readiness));
+                return HealthEndpointGroups.of(groups.getPrimary(), named);
+            };
+        }
+
+        private record OliviaDbReadinessGroup(HealthEndpointGroup delegate) implements HealthEndpointGroup {
+            @Override
+            public boolean isMember(String name) {
+                return "oliviaDbClient".equals(name) || delegate.isMember(name);
+            }
+
+            @Override
+            public boolean showComponents(SecurityContext security) {
+                return delegate.showComponents(security);
+            }
+
+            @Override
+            public boolean showDetails(SecurityContext security) {
+                return delegate.showDetails(security);
+            }
+
+            @Override
+            public StatusAggregator getStatusAggregator() {
+                return delegate.getStatusAggregator();
+            }
+
+            @Override
+            public HttpCodeStatusMapper getHttpCodeStatusMapper() {
+                return delegate.getHttpCodeStatusMapper();
+            }
+
+            @Override
+            public AdditionalHealthEndpointPath getAdditionalPath() {
+                return delegate.getAdditionalPath();
+            }
+        }
+    }
+
+    /** The requests as observations, with Micrometer's observation API and a registry. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(io.micrometer.observation.ObservationRegistry.class)
+    static class Observations {
+        @Bean
+        @ConditionalOnBean(io.micrometer.observation.ObservationRegistry.class)
+        OliviaDbObservations oliviaDbObservations(io.micrometer.observation.ObservationRegistry reg, Db db) {
+            OliviaDbObservations o = new OliviaDbObservations(reg);
+            db.instrument(o);
+            return o;
         }
     }
 
@@ -184,6 +427,12 @@ public class OliviaDbClientAutoConfiguration {
             OliviaDbClientMetrics m = new OliviaDbClientMetrics(reg);
             db.observe(m);
             return m;
+        }
+
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        OliviaDbRetryMetrics oliviaDbRetryMetrics(MeterRegistry reg) {
+            return new OliviaDbRetryMetrics(reg);
         }
     }
 }
