@@ -43,7 +43,13 @@ class OtelRequestInstrumentationTest {
             assertEquals(SpanKind.CLIENT, read.getKind());
             assertEquals(parent.getSpanContext().getSpanId(), read.getParentSpanId());
             // what the server is told is this request's span, a child of the caller's
-            assertEquals("00-" + read.getTraceId() + "-" + read.getSpanId() + "-01", sent);
+            // (the flags are the span's own: sampled is bit 0; newer SDKs also set bit 1, "random
+            // trace id", of W3C Trace Context level 2)
+            assertTrue(read.getSpanContext().getTraceFlags().isSampled());
+            assertEquals(
+                    "00-" + read.getTraceId() + "-" + read.getSpanId() + "-"
+                            + read.getSpanContext().getTraceFlags().asHex(),
+                    sent);
             assertEquals(StatusCode.UNSET, read.getStatus().getStatusCode());
             SpanData txn = spans.get(1);
             assertEquals(StatusCode.ERROR, txn.getStatus().getStatusCode());

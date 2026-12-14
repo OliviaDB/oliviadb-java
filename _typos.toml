@@ -14,3 +14,5 @@ INDX = "INDX"
 SCHEM = "SCHEM"
 # Spring AI filter operator "not in"
 NIN = "NIN"
+# Jackson's package name (com.fasterxml.jackson.databind.ser)
+ser = "ser"
