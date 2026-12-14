@@ -20,7 +20,7 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- The last Liquibase release under the Apache License 2.0 (5.x is under another license). -->
-    <liquibase.version>4.33.0</liquibase.version>
+    <liquibase.version>5.0.4</liquibase.version>
   </properties>
   <dependencyManagement>
     <dependencies>
