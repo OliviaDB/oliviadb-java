@@ -9,6 +9,21 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-15
+
+### Changed
+
+- `sum`, `min` and `max` fold each page's value into one accumulator as the page arrives instead
+  of keeping one value per page, so memory stays constant over a long listing; results, errors
+  (including a `next` that does not advance) and the UTF-8 byte order of text are unchanged.
+  Refs OliviaDB/oliviadb#233
+
+### Fixed
+
+- `oliviadb-otel` is deployed to Maven Central by the release workflow (its POM has the Central release profile),
+  and `tools/check_deployed_modules.py` (run by check.sh) fails when a module of the root POM is neither deployed nor
+  marked `<!-- not-published -->`. Refs OliviaDB/oliviadb#237.
+
 ## [0.5.1] - 2026-12-15
 
 ### Fixed

@@ -986,22 +986,22 @@ public class Db {
          * {@code aggregate overflow}, never a wrapped number.
          */
         public <T extends Comparable<? super T>> Optional<java.math.BigInteger> sum(IntegerField<M, T> field) {
-            java.math.BigInteger total = null;
-            for (JsonNode v : aggregate("sum", field.name())) {
+            java.math.BigInteger[] total = new java.math.BigInteger[1];
+            aggregate("sum", field.name(), v -> {
                 java.math.BigInteger x = v.isNumber() ? v.bigIntegerValue() : new java.math.BigInteger(v.asText());
-                total = total == null ? x : total.add(x);
-            }
-            return Optional.ofNullable(total);
+                total[0] = total[0] == null ? x : total[0].add(x);
+            });
+            return Optional.ofNullable(total[0]);
         }
 
         /** The exact sum of a decimal field over the listing, empty for no value (see the integer {@code sum}). */
         public Optional<java.math.BigDecimal> sum(DecimalField<M> field) {
-            java.math.BigDecimal total = null;
-            for (JsonNode v : aggregate("sum", field.name())) {
+            java.math.BigDecimal[] total = new java.math.BigDecimal[1];
+            aggregate("sum", field.name(), v -> {
                 java.math.BigDecimal x = new java.math.BigDecimal(v.asText());
-                total = total == null ? x : total.add(x);
-            }
-            return Optional.ofNullable(total);
+                total[0] = total[0] == null ? x : total[0].add(x);
+            });
+            return Optional.ofNullable(total[0]);
         }
 
         /**
@@ -1027,24 +1027,31 @@ public class Db {
         }
 
         private <T extends Comparable<? super T>> Optional<T> extreme(String op, OrderedField<M, T> field, int keep) {
-            T best = null;
-            for (JsonNode v : aggregate(op, field.name())) {
+            List<T> best = new ArrayList<>(1);
+            aggregate(op, field.name(), v -> {
                 T x = field.read(v);
-                if (best == null || Integer.signum(order(x, best)) == keep) {
-                    best = x;
+                if (best.isEmpty()) {
+                    best.add(x);
+                } else if (Integer.signum(order(x, best.get(0))) == keep) {
+                    best.set(0, x);
                 }
-            }
-            return Optional.ofNullable(best);
+            });
+            return best.isEmpty() ? Optional.empty() : Optional.ofNullable(best.get(0));
         }
 
-        /** The non-null {@code value} of each page's aggregate, the pages read at one version. */
-        private List<JsonNode> aggregate(String op, String field) {
+        /**
+         * Hands the non-null {@code value} of each page's aggregate to {@code fold} as the page
+         * arrives (one accumulator, no per-page buffer; OliviaDB/oliviadb#233), the pages read at
+         * one version. The first exception {@code fold} throws is thrown after the last page, so a
+         * later failed read or a {@code next} that does not advance is reported first.
+         */
+        private void aggregate(String op, String field, java.util.function.Consumer<JsonNode> fold) {
             Map<String, String> q = new LinkedHashMap<>(params);
             if (!q.containsKey("limit") && grant != null) {
                 q.put("limit", Integer.toString(grant));
             }
             q.put("aggregate", op + ":" + field);
-            List<JsonNode> out = new ArrayList<>();
+            RuntimeException failed = null;
             String last = null;
             while (true) {
                 JsonNode v = conn.count(false, path.text(), q);
@@ -1053,12 +1060,19 @@ public class Db {
                     throw new DecodeException(op + " of " + field + ": no aggregate in the answer " + v);
                 }
                 JsonNode value = a.get("value");
-                if (value != null && !value.isNull()) {
-                    out.add(value);
+                if (failed == null && value != null && !value.isNull()) {
+                    try {
+                        fold.accept(value);
+                    } catch (RuntimeException e) {
+                        failed = e;
+                    }
                 }
                 JsonNode n = v.get("next");
                 if (n == null || !n.isTextual()) {
-                    return out;
+                    if (failed != null) {
+                        throw failed;
+                    }
+                    return;
                 }
                 if (n.textValue().equals(last)) {
                     throw new DecodeException(

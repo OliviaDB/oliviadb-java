@@ -8,7 +8,7 @@ tools instead.
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-ai:0.5.1` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-ai:0.5.2` to your Maven dependencies.
 Use a matching OliviaDB client. The module tests use Spring AI 2.1.0.
 
 ## Read and write a conversation

@@ -7,7 +7,7 @@ the agent to call OliviaDB's full memory API, use [MCP](https://docs.olivia-db.c
 
 ## Install
 
-Add `com.olivia-db:oliviadb-langchain4j:0.5.1` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-langchain4j:0.5.2` to your Maven dependencies.
 Use a matching OliviaDB client. The module tests use LangChain4j 1.24.1.
 
 ## Read and write a conversation

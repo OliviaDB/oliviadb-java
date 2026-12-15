@@ -110,3 +110,5 @@ jobs:
           # first; its deploy installs it).
           mvn -B -f oliviadb-maven-plugin/pom.xml -P release -DskipTests deploy
           mvn -B -f oliviadb-liquibase/pom.xml -P release -DskipTests deploy
+          # The OpenTelemetry module depends on oliviadb-client only (OliviaDB/oliviadb#237).
+          mvn -B -f oliviadb-otel/pom.xml -P release -DskipTests deploy

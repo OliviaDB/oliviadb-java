@@ -144,4 +144,98 @@ class AggregateFieldsTest {
                 () -> db.list(ACCOUNTS).sum(AMOUNT));
         assertEquals(403, e.status());
     }
+
+    // OliviaDB/oliviadb#233: the pages are folded as they arrive. The stub makes page i when it is
+    // asked for, and after every 500 pages records the heap in use after a collection.
+    private final List<Long> heap = new CopyOnWriteArrayList<>();
+
+    private Db stream(int pages, java.util.function.IntFunction<String> value, int failAt, boolean stuck)
+            throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicInteger sent = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/", x -> {
+            int i = sent.getAndIncrement();
+            asked.add("");
+            if (i % 500 == 0) {
+                System.gc();
+                heap.add(Runtime.getRuntime().totalMemory()
+                        - Runtime.getRuntime().freeMemory());
+            }
+            boolean fail = i == failAt;
+            String next = stuck ? "same" : i + 1 < pages ? "k" + (i + 1) : null;
+            byte[] b = (fail ? "{\"title\":\"boom\",\"status\":500}" : page("x", "f", value.apply(i), next))
+                    .getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            x.sendResponseHeaders(fail ? 500 : 200, b.length);
+            x.getResponseBody().write(b);
+            x.close();
+        });
+        server.start();
+        return new HttpDb(OliviaDbClient.builder(
+                        URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                .apiKey("k")
+                .retries(0)
+                .build());
+    }
+
+    private void assertFlatHeap() {
+        assertTrue(heap.size() >= 8, "samples: " + heap);
+        long growth = heap.get(heap.size() - 1) - heap.get(1);
+        assertTrue(growth < 3_000_000, "the heap grew by " + growth + " bytes over the pages");
+    }
+
+    private static final String PAD = "x".repeat(3000);
+
+    @Test
+    void aManyPageSumKeepsNoPageValue() throws Exception {
+        int n = 6000;
+        Db db = stream(n, i -> i % 7 == 0 ? "null" : "\"" + PAD.replace('x', '0') + i + "\"", -1, false);
+        long want = 0;
+        for (int i = 0; i < n; i++) {
+            want += i % 7 == 0 ? 0 : i;
+        }
+        assertEquals(BigInteger.valueOf(want), db.list(ACCOUNTS).sum(QTY).orElseThrow());
+        assertEquals(n, asked.size());
+        assertFlatHeap();
+    }
+
+    @Test
+    void aManyPageTextMinAndMaxKeepNoPageValueAndFollowUtf8ByteOrder() throws Exception {
+        Db lo = stream(6000, i -> "\"" + (i % 10) + PAD + "\"", -1, false);
+        assertEquals("0" + PAD, lo.list(ACCOUNTS).min(NAME).orElseThrow());
+        assertFlatHeap();
+        server.stop(0);
+        heap.clear();
+        Db hi = stream(6000, i -> "\"" + (i % 10) + PAD + "\"", -1, false);
+        assertEquals("9" + PAD, hi.list(ACCOUNTS).max(NAME).orElseThrow());
+        assertFlatHeap();
+        server.stop(0);
+        Db order = stream(2, i -> i == 0 ? "\"\uD800\uDC00\"" : "\"\uE000\"", -1, false);
+        assertEquals("\uE000", order.list(ACCOUNTS).min(NAME).orElseThrow());
+    }
+
+    @Test
+    void aFailureInTheMiddleAWrongPageAndAStuckNextAreStillErrors() throws Exception {
+        Db mid = stream(10, i -> "\"" + i + "\"", 5, false);
+        var e = assertThrows(
+                com.oliviadb.client.OliviaDbException.class,
+                () -> mid.list(ACCOUNTS).sum(QTY));
+        assertEquals(500, e.status());
+        server.stop(0);
+        // a wrong value on page 1 is reported after the last page, so a later failed read wins
+        Db bad = stream(3, i -> i == 1 ? "\"x\"" : "\"1\"", -1, false);
+        assertThrows(NumberFormatException.class, () -> bad.list(ACCOUNTS).sum(QTY));
+        server.stop(0);
+        Db late = stream(3, i -> i == 1 ? "\"x\"" : "\"1\"", 2, false);
+        var e2 = assertThrows(
+                com.oliviadb.client.OliviaDbException.class,
+                () -> late.list(ACCOUNTS).sum(QTY));
+        assertEquals(500, e2.status());
+        server.stop(0);
+        asked.clear();
+        Db stuck = stream(10, i -> "\"1\"", -1, true);
+        Exception e3 = assertThrows(Exception.class, () -> stuck.list(ACCOUNTS).sum(QTY));
+        assertTrue(e3.getMessage().contains("did not advance"), e3.getMessage());
+        assertEquals(2, asked.size());
+    }
 }

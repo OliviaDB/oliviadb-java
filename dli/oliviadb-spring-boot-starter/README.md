@@ -7,7 +7,7 @@ also provides a typed aggregate template and transaction manager. See the
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-boot-starter:0.5.1` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-boot-starter:0.5.2` to your Maven dependencies.
 The module is tested with Spring Boot 4.2.0.
 
 ## Start with the native client

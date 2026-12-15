@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Spring Data OliviaDB
 
-Add `com.olivia-db:spring-data-oliviadb:0.5.1` with the Spring Boot 4.2
+Add `com.olivia-db:spring-data-oliviadb:0.5.2` with the Spring Boot 4.2
 starter to use Spring Data interfaces. Choose the integration for your data:
 
 - **Typed network aggregates:** extend

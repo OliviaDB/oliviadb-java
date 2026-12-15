@@ -20,6 +20,7 @@ cd "$(dirname "$0")"
 echo "== style (Spotless, Checkstyle)"
 mvn -B -q -N validate spotless:check checkstyle:check
 python3 -m unittest tools/test_free_port.py tools/test_release_version.py
+python3 tools/check_deployed_modules.py
 . tools/test-server.sh
 if [ -z "${OLIVIADB_JNI_LIB:-}" ] || [ -z "${OLIVIADB_SQL_SERVER:-}" ]; then
   OLIVIADB_NATIVE=${OLIVIADB_NATIVE:-${OLIVIADB_CORE:-../oliviadb}}
