@@ -107,6 +107,34 @@ class AggregateFieldsTest {
         assertEquals(LocalDate.of(2026, 3, 1), hi.list(ACCOUNTS).max(BOOKED).orElseThrow());
     }
 
+    private static final OrderedField<RowTest.Account, String> NAME = new OrderedField<>("name", FieldType.string(8));
+
+    /** The server orders text by UTF-8 bytes (code point order): U+E000 sorts before U+10000. */
+    @Test
+    void textMinAndMaxAcrossPagesFollowTheServersByteOrder() throws Exception {
+        String bmp = "\"\uE000\"";
+        String supplementary = "\"\uD800\uDC00\"";
+        Db lo = db(page("min", "name", supplementary, "k"), page("min", "name", bmp, null));
+        assertEquals("\uE000", lo.list(ACCOUNTS).min(NAME).orElseThrow());
+        server.stop(0);
+        Db lo2 = db(page("min", "name", bmp, "k"), page("min", "name", supplementary, null));
+        assertEquals("\uE000", lo2.list(ACCOUNTS).min(NAME).orElseThrow());
+        server.stop(0);
+        Db hi = db(page("max", "name", bmp, "k"), page("max", "name", supplementary, null));
+        assertEquals("\uD800\uDC00", hi.list(ACCOUNTS).max(NAME).orElseThrow());
+        server.stop(0);
+        Db hi2 = db(page("max", "name", supplementary, "k"), page("max", "name", bmp, null));
+        assertEquals("\uD800\uDC00", hi2.list(ACCOUNTS).max(NAME).orElseThrow());
+    }
+
+    @Test
+    void aNextThatDoesNotAdvanceIsAnError() throws Exception {
+        Db db = db(page("sum", "qty", "1", "k"), page("sum", "qty", "1", "k"), page("sum", "qty", "1", "k"));
+        Exception e = assertThrows(Exception.class, () -> db.list(ACCOUNTS).sum(QTY));
+        assertTrue(e.getMessage().contains("did not advance"), e.getMessage());
+        assertEquals(2, asked.size(), "stopped at the repeat, not read again: " + asked);
+    }
+
     @Test
     void aMaskedFieldIsTheServers403() throws Exception {
         status = 403;

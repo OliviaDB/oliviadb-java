@@ -1004,11 +1004,33 @@ public class Db {
             return Optional.ofNullable(total);
         }
 
+        /**
+         * The order of the server: text by UTF-8 bytes, which is the order of code points ({@code
+         * String.compareTo} orders by UTF-16 units and puts U+10000 before U+E000).
+         */
+        private static <T extends Comparable<? super T>> int order(T x, T y) {
+            if (x instanceof String a && y instanceof String b) {
+                int i = 0;
+                int j = 0;
+                while (i < a.length() && j < b.length()) {
+                    int ca = a.codePointAt(i);
+                    int cb = b.codePointAt(j);
+                    if (ca != cb) {
+                        return Integer.compare(ca, cb);
+                    }
+                    i += Character.charCount(ca);
+                    j += Character.charCount(cb);
+                }
+                return Boolean.compare(i < a.length(), j < b.length());
+            }
+            return x.compareTo(y);
+        }
+
         private <T extends Comparable<? super T>> Optional<T> extreme(String op, OrderedField<M, T> field, int keep) {
             T best = null;
             for (JsonNode v : aggregate(op, field.name())) {
                 T x = field.read(v);
-                if (best == null || Integer.signum(x.compareTo(best)) == keep) {
+                if (best == null || Integer.signum(order(x, best)) == keep) {
                     best = x;
                 }
             }
@@ -1023,6 +1045,7 @@ public class Db {
             }
             q.put("aggregate", op + ":" + field);
             List<JsonNode> out = new ArrayList<>();
+            String last = null;
             while (true) {
                 JsonNode v = conn.count(false, path.text(), q);
                 JsonNode a = v.path("aggregate");
@@ -1037,6 +1060,11 @@ public class Db {
                 if (n == null || !n.isTextual()) {
                     return out;
                 }
+                if (n.textValue().equals(last)) {
+                    throw new DecodeException(
+                            "the aggregate's next did not advance: stopped instead of reading the same page again");
+                }
+                last = n.textValue();
                 q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
                 q.put("after", n.textValue());
             }

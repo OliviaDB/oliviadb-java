@@ -35,7 +35,7 @@ import org.testcontainers.utility.DockerImageName;
  * clients this class returns), the HTTP port and the native protocol's port.
  *
  * <pre>{@code
- * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.0")
+ * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.1")
  *         .withSchema(Path.of("src/main/resources/ledger.olv"))
  *         .withKey("teller", Map.of())
  *         .withKey("support", Map.of("branch", "B1"));
@@ -80,7 +80,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     private final int nativePort;
     private Path caFile;
 
-    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.5.0}. */
+    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.5.1}. */
     public OliviaDbContainer(String image) {
         this(DockerImageName.parse(image));
     }

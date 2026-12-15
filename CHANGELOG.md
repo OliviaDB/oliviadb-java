@@ -9,6 +9,16 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-15
+
+### Fixed
+
+- Typed `min` and `max` of a string field compare pages by code point (the server's UTF-8 byte order), not by
+  `String.compareTo` (UTF-16 units: U+10000 sorted before U+E000). Refs OliviaDB/oliviadb#229.
+- `sum`, `min` and `max` over a listing stop with an error when the server's `next` does not advance, as the
+  Python client does, instead of reading the same page forever. Refs OliviaDB/oliviadb#232.
+- Release: `oliviadb-testcontainers` is deployed before the Spring Boot starter that depends on it.
+
 ## [0.5.0] - 2026-12-14
 
 ### Breaking
