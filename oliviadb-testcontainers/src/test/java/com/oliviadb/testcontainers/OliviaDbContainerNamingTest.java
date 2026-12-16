@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
  */
 class OliviaDbContainerNamingTest {
     private static OliviaDbContainer container() {
-        return new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.4");
+        return new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.5");
     }
 
     private static List<String> created(OliviaDbContainer c) {

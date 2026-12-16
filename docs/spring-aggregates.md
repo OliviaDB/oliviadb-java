@@ -89,7 +89,7 @@ repository, and in a `@Repository` bean (the starter registers an
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.5.4` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.5.5` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
 existing abstract `com.oliviadb.spring.client.AggregateRepository` class.

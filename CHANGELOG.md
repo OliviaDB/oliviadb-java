@@ -9,6 +9,8 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-16
+
 ### Changed
 
 - The published poms name the issue tracker (`<issueManagement>`); the READMEs of `oliviadb-client` and `oliviadb-dli` link this changelog and the core's release notes. Refs OliviaDB/oliviadb#366
@@ -30,6 +32,8 @@ server releases and native library ABI versions).
 - A typed read, update or delete refuses a path that does not name its node's type (`IllegalArgumentException`), and a write refuses a twin addressed by position (`Twin.at(n)`, `@n`): it names whichever child is n-th when the write arrives, so two concurrent "delete the first note" deleted two notes; give `Twin.ord`. Refs OliviaDB/oliviadb#343, OliviaDB/oliviadb#352
 
 ## [0.5.4] - 2026-12-16
+
+Not published as a whole: the core release, the engine crates, Maven Central and PyPI were not built (the macOS release runners were unavailable). Everything listed here ships in 0.5.5.
 
 ### Fixed
 
