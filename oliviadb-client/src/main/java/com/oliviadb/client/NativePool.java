@@ -450,6 +450,16 @@ public final class NativePool implements NativeTransport {
     }
 
     @Override
+    public JsonNode count(boolean lookup, String path, Map<String, String> params) {
+        return call(c -> c.count(lookup, path, params));
+    }
+
+    @Override
+    public NativeClient.Ack layoutGet(String id) {
+        return call(c -> c.layoutGet(id));
+    }
+
+    @Override
     public NativeClient.Ack batchGet(JsonNode body) {
         return call(c -> c.batchGet(body));
     }

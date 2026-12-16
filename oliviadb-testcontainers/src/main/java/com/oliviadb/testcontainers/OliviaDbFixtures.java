@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
+import com.oliviadb.client.RootBatches;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loads NDJSON test fixtures through {@code POST /v1/txn}, matching the fixture format of Rust's
@@ -26,6 +28,9 @@ import java.util.Objects;
  * batch size, matching the profile's {@code txn scope cross max N records} bound) so that seed
  * data passes through the same schema checks and access profile grants as production writes. A
  * refused batch applies none of its operations and throws an exception naming its first line.
+ * Under the default {@code txn scope aggregate} a transaction may write one aggregate record only: a
+ * batch of several roots is refused (403, nothing applied) and is then sent as one transaction for
+ * each run of the same root.
  */
 public final class OliviaDbFixtures {
     /** Default operations per transaction (matches the server's default {@code txn scope cross} bound). */
@@ -62,9 +67,8 @@ public final class OliviaDbFixtures {
         if (batchSize < 1) {
             throw new IllegalArgumentException("batchSize must be at least 1, got " + batchSize);
         }
-        List<JsonNode> batch = new ArrayList<>(batchSize);
-        int firstLine = 0;
-        int applied = 0;
+        List<JsonNode> ops = new ArrayList<>();
+        List<Integer> lineOf = new ArrayList<>();
         String[] lines = ndjson.split("\r?\n", -1);
         for (int i = 0; i < lines.length; i++) {
             String trimmed = lines[i].trim();
@@ -81,30 +85,33 @@ public final class OliviaDbFixtures {
             if (op == null || !op.isObject()) {
                 throw new IllegalArgumentException("fixture line " + lineNo + ": an operation must be a JSON object");
             }
-            if (batch.isEmpty()) {
-                firstLine = lineNo;
+            ops.add(op);
+            lineOf.add(lineNo);
+        }
+        // The default `txn scope aggregate` refuses a transaction that writes two aggregate records
+        // (403, nothing applied): a batch of several roots is then sent as one transaction for each
+        // run of the same root, and later batches are cut that way at once (OliviaDB/oliviadb#269).
+        List<String> paths = new ArrayList<>();
+        ops.forEach(o -> paths.add(o.path("path").asText("")));
+        AtomicBoolean byRoot = new AtomicBoolean();
+        for (int i = 0; i < ops.size(); i += batchSize) {
+            for (RootBatches.Result r : RootBatches.send(
+                    paths,
+                    i,
+                    Math.min(i + batchSize, ops.size()),
+                    (a, b) -> client.request("POST", "/v1/txn", Map.of("ops", List.copyOf(ops.subList(a, b)))),
+                    byRoot,
+                    true)) {
+                if (r.error() instanceof OliviaDbException e) {
+                    throw new IllegalStateException(
+                            "fixture lines from " + lineOf.get(r.start()) + ": " + e.status() + " " + e.getMessage(),
+                            e);
+                }
+                if (r.error() != null) {
+                    throw r.error();
+                }
             }
-            batch.add(op);
-            if (batch.size() == batchSize) {
-                applied += flush(client, batch, firstLine);
-            }
         }
-        if (!batch.isEmpty()) {
-            applied += flush(client, batch, firstLine);
-        }
-        return applied;
-    }
-
-    private static int flush(OliviaDbClient client, List<JsonNode> batch, int firstLine) {
-        int count = batch.size();
-        try {
-            client.request("POST", "/v1/txn", Map.of("ops", List.copyOf(batch)));
-        } catch (OliviaDbException e) {
-            throw new IllegalStateException(
-                    "fixture lines from " + firstLine + ": " + e.status() + " " + e.getMessage(), e);
-        } finally {
-            batch.clear();
-        }
-        return count;
+        return ops.size();
     }
 }

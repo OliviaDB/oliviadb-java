@@ -106,6 +106,40 @@ class TypedRequestsTest {
         }
     }
 
+    record NewNoted(String number, long nextSeq, String note) {}
+
+    record Noted(Path path) implements CollPath<RowTest.Account, NewNoted>, CanInsert, CanPut {
+        @Override
+        public ModelType<RowTest.Account> type() {
+            return RowTest.ACCOUNT;
+        }
+    }
+
+    /** Issue 256: a put writes the whole node: an optional field that is null clears it. */
+    @Test
+    void putSendsNullForAnOptionalFieldThatIsNullButInsertLeavesItOut() throws Exception {
+        Db db = db("{\"version\":4,\"results\":[{\"op\":\"update\",\"path\":\"Account/A-1\"}]}");
+        Path accounts = Path.root("Account");
+        db.put(new AccountSetPath(accounts.level("A-1")), new Noted(accounts), new NewNoted("A-1", 6, null));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fields = mapper.readTree(sent.get()).path("ops").get(0).path("fields");
+        assertTrue(fields.has("note"), fields.toString());
+        assertTrue(fields.get("note").isNull(), fields.toString());
+        assertEquals(6, fields.path("next_seq").asLong());
+        db.put(new AccountSetPath(accounts.level("A-1")), new Noted(accounts), new NewNoted("A-1", 6, "n"));
+        assertEquals(
+                "n",
+                mapper.readTree(sent.get())
+                        .path("ops")
+                        .get(0)
+                        .path("fields")
+                        .path("note")
+                        .asText());
+        // an insert has no field to clear: null is left out
+        db.insert(new Noted(accounts), new NewNoted("A-2", 1, null));
+        assertFalse(mapper.readTree(sent.get()).path("fields").has("note"));
+    }
+
     /** Issue 115: {@code put} is one transaction with a {@code put} operation, sent once. */
     @Test
     void putSendsOnePutOperationInATransaction() throws Exception {
@@ -529,6 +563,44 @@ class TypedRequestsTest {
         assertTrue(none.lookup(Unique.of("entry_by_ref", RowTest.ACCOUNT, "x"))
                 .send()
                 .isEmpty());
+    }
+
+    /** OliviaDB/oliviadb#306: 150 hits were 100, the server's {@code next} was dropped. */
+    @Test
+    void aLookupOnAnIndexThatIsNotUniqueFollowsNextToEveryHit() throws Exception {
+        java.util.List<String> asks = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Function<String, String> pages = uri -> {
+            asks.add(uri);
+            boolean second = uri.contains("after=k100");
+            int from = second ? 100 : 0;
+            int n = second ? 50 : 100;
+            StringBuilder b = new StringBuilder("{\"index\":\"by_branch\",\"results\":[");
+            for (int i = from; i < from + n; i++) {
+                b.append(i > from ? "," : "")
+                        .append("{\"path\":\"Account/A-")
+                        .append(i)
+                        .append("\",\"record\":\"Account/A-")
+                        .append(i)
+                        .append("\"}");
+            }
+            return b.append("],\"next\":")
+                    .append(second ? "null" : "\"k100\"")
+                    .append(",\"version\":9}")
+                    .toString();
+        };
+        Db db = db(pages);
+        var hits = db.lookup(Many.of("by_branch", RowTest.ACCOUNT, "B1")).send();
+        assertEquals(150, hits.size());
+        assertEquals("Account/A-149", hits.get(149).path());
+        assertEquals(2, asks.size());
+        assertFalse(asks.get(0).contains("after="));
+        asks.clear();
+        assertEquals(
+                150,
+                db.lookup(Many.of("by_branch", RowTest.ACCOUNT, "B1"))
+                        .sendAsync()
+                        .get()
+                        .size());
     }
 
     @Test

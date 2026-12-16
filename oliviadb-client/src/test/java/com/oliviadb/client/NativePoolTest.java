@@ -235,6 +235,17 @@ class NativePoolTest {
         }
     }
 
+    /** The pool is the starter's default transport: count and sum are read through it (OliviaDB/oliviadb#317). */
+    @Test
+    void aCountIsReadThroughTheDefaultTransport() throws Exception {
+        try (Server s = new Server(n -> Mode.OK);
+                NativePool p = pool(s, 1)) {
+            assertTrue(p.count(false, "Shelf", Map.of("count", "true")).isObject());
+            assertTrue(p.count(true, "by_name", Map.of("count", "true")).isObject());
+            assertEquals(2, s.requests.get());
+        }
+    }
+
     @Test
     void aWriteOnAConnectionThatEndedWhileIdleIsSentOnANewConnectionOnce() throws Exception {
         try (Server s = new Server(n -> Mode.OK);

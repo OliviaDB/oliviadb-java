@@ -23,6 +23,9 @@ for pair in x86_64-unknown-linux-gnu:linux-x86_64 aarch64-unknown-linux-gnu:linu
   case $plat in macos-*) ext=dylib ;; *) ext=so ;; esac
   lib=$work/oliviadb-$tag-$target/liboliviadb_dli_jni.$ext
   [ -f "$lib" ] || { echo "natives: $archive has no liboliviadb_dli_jni.$ext" >&2; exit 1; }
+  # The core strips debug info from its release (OliviaDB/oliviadb#274); a Linux library that
+  # still has it would put 80 MB into the jar.
+  case $plat in linux-*) if file -b "$lib" | grep -q 'with debug_info'; then echo "natives: $lib carries debug info" >&2; exit 1; fi ;; esac
   mkdir -p "dli/oliviadb-dli/natives/$plat"
   cp "$lib" "dli/oliviadb-dli/natives/$plat/"
 done

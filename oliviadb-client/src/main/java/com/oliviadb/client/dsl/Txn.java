@@ -57,12 +57,14 @@ public final class Txn {
     }
 
     /**
-     * Insert the node if absent or set its fields if present. The path and insert model must
+     * Insert the node if absent or set its fields if present (an optional field that is null is cleared). The path and insert model must
      * identify the same node. The server checks the insert or update grant as applicable;
      * existing children are not replaced.
      */
     public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> void put(P path, C collection, N node) {
-        Db.InsertOp op = Db.insertOp(collection, node, null);
+        // A put writes the whole node: an optional field that is null is sent as null (it clears the
+        // field of a node that exists) rather than left out, which would keep the old value.
+        Db.InsertOp op = Db.insertOp(collection, node, null, true);
         if (!path.path().text().equals(op.path().text())) {
             throw new IllegalArgumentException("put: the key of the insert model does not match the node path");
         }
@@ -137,12 +139,18 @@ public final class Txn {
      * Read the node, give its model to {@code f} for a changed copy, and write back the fields that
      * changed, on the condition that the node is unchanged since the read (a 412 runs the
      * transaction again).
+     *
+     * <p>An optional field that {@code f} sets to {@code null} is cleared; a required one set to
+     * {@code null}, and a change to a key, a path, a child listing or a field the profile does not
+     * write, throw {@link IllegalArgumentException} instead of being dropped.
      */
     public <M, X extends Patch, P extends CanGet & CanUpdate<X> & NodePath<M>> void updateChecked(
             P p, UnaryOperator<M> f) {
         Versioned<M> before = db.readOne(p, Map.of());
-        ObjectNode was = p.type().writableFields(before.model());
-        ObjectNode now = p.type().writableFields(f.apply(before.model()));
+        M after = f.apply(before.model());
+        p.type().refuseUnwritableChange(before.model(), after);
+        ObjectNode was = p.type().writableFieldsClearing(before.model());
+        ObjectNode now = p.type().writableFieldsClearing(after);
         ObjectNode changed = Conn.object();
         for (Iterator<Map.Entry<String, com.fasterxml.jackson.databind.JsonNode>> it = now.fields(); it.hasNext(); ) {
             Map.Entry<String, com.fasterxml.jackson.databind.JsonNode> e = it.next();

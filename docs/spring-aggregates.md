@@ -47,12 +47,48 @@ commit attempt throws `UnexpectedRollbackException` and sends no writes.
 This is the rollback-only behavior described in the Spring Framework
 reference, Transaction Propagation, “Understanding `PROPAGATION_REQUIRED`”.
 
-Writes are buffered until commit. Reads go to the server immediately: they see
-committed data, not buffered writes, and do not acquire a transaction snapshot.
+Writes are buffered until commit. **Reads are outside the transaction**: a read
+in a `@Transactional` method (`template.get`, `find`, `tree`, `list`, a
+repository's `findById`) goes to the server at once, sees what is committed and
+not the writes the method has buffered (no read-your-writes), and does not
+acquire a snapshot, so two reads of one transaction may see different versions.
+To act on what a method read, put the condition in the commit:
+`template.unchangedSince(path, version)` with the version from `getVersioned`,
+or a `check` of the transaction.
+
+* **Reactive return types are refused.** `aggregateTransactionManager` is not a reactive
+  transaction manager: its transaction belongs to the calling thread, while the writes of a
+  method that returns a `Mono`, `Flux` or other reactive type run later, at subscription, on other
+  threads. `@Transactional` on such a method fails at the call with `IllegalTransactionStateException`
+  ("AggregateTransactionManager is not reactive") instead of committing an empty transaction around
+  the assembly of the pipeline and leaving the writes outside any transaction. In a WebFlux
+  application make the method return a plain value (run it on `Schedulers.boundedElastic()`), or
+  open the transaction inside the pipeline with `AggregateTransactionManager.executeAndReturnCommit`.
+  The check finds the method by the name Spring gives the transaction (`Class.method`): an overload
+  with a reactive return type refuses the others of the same name too.
+
+### Exceptions
+
+A refusal of the server is the same Spring exception at a commit, in a
+repository, and in a `@Repository` bean (the starter registers an
+`AggregateExceptionTranslator`, a `PersistenceExceptionTranslator`); the server's
+`OliviaDbException` is its cause. The template's own reads throw the
+`OliviaDbException`.
+
+| Status | Exception |
+| --- | --- |
+| 403 | `PermissionDeniedDataAccessException` |
+| 404 | `DataRetrievalFailureException` |
+| 409 | `DuplicateKeyException` |
+| 412, 410 | `OptimisticLockingFailureException`: the node changed since it was read, or the version is older than the history kept |
+| 412 of a failed `check` | `ConditionFailedException`, a subtype of the one above, with `field()`, `path()` and `expected()`. A refusal of the data ("account closed", "insufficient funds"), not a lost update: catch it first |
+| 400, 413, 422 | `InvalidDataAccessApiUsageException` |
+| 429, 503 | `TransientDataAccessResourceException`: nothing was applied, try again later |
+| others, 504 | `DataAccessResourceFailureException` (504: the outcome is unknown, read before writing again) |
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.5.2` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.5.4` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
 existing abstract `com.oliviadb.spring.client.AggregateRepository` class.
@@ -103,9 +139,10 @@ profile that doesn't grant CRUD.
 | Contract | How it runs |
 | --- | --- |
 | `findById`, `existsById`, `findAllById` | Read roots by key. Missing ids are not returned. |
-| `save`, `saveAll` | The server's transaction `put` inserts an absent root or sets fields on an existing root. It does not replace children. Returns the submitted model; no generated keys or refreshed version. |
+| `save`, `saveAll` | A new entity is inserted with the children it holds (the generated mapping's `withChildren` inserts each child type the profile may insert, in the same transaction; a child type it cannot insert, or an entity of a mapping without `withChildren` that holds children, is refused with `InvalidDataAccessApiUsageException`, never dropped); an existing key is a `DuplicateKeyException`; one that is stored is updated. New or stored is told by `Persistable#isNew`, or by a `@Version` that is null (a record with neither, such as a generated one, is always new): `save` of it never overwrites an existing aggregate. Returns the submitted model; no generated keys. |
+| `upsert`, `upsertAll` | The server's transaction `put` writes the root over a stored one, or inserts it: the fields the model has are set, children are not replaced. The explicit overwrite for an entity without a version. |
 | `delete`, `deleteById`, bulk deletes | Delete roots and their subtrees. Absent ids are ignored. `deleteAll()` enumerates visible roots. |
-| `findAll`, `count`, `streamAll` | Traverse server listing cursors; there is no separate root count endpoint. Streams are lazy and sequential. |
+| `findAll`, `count`, `streamAll` | Traverse server listing cursors; `count()` and `sum` also work on the starter's default transport, the native pool (OliviaDB/oliviadb#317). Streams are lazy and sequential. |
 | `findAll(Pageable)`, `findSlice(Pageable)` | Traverse cursors to reach the offset. A `Page` continues through the listing for an exact total; a `Slice` only checks whether another item exists. Only ascending database key order or unsorted requests are accepted. |
 | `findAll(ScrollPosition, Limit)` | Spring Data `Window` scrolling mapped to server listing continuation tokens (`KeysetScrollPosition`) and snapshot versions (`as_of`), or offset traversal (`OffsetScrollPosition`). Works with `WindowIterator`. Backward keyset scrolling is refused with `IllegalArgumentException`. |
 | `findAllAfter` | Use `next` to resume directly, without scanning prior pages. Pass the first page's `version` to keep that snapshot. |
@@ -114,8 +151,13 @@ An individual write or batch joins `aggregateTransactionManager`; without
 an active transaction, the repository starts one. A batch that exceeds the
 profile's transaction scope or size fails in full, rather than committing
 chunks. Paging beyond the first page at a stable snapshot requires the
-profile's `as_of` grant and retained history. Large offsets and full counts
-are expensive.
+profile's `as_of` grant and retained history; without that grant (a profile
+that does not say `as_of allowed`) the same reads work and read each page as
+the data are then, not as one snapshot, so a node written meanwhile may be read
+or missed. `count()`, `findAll()`, `streamAll()`, `findAll(Pageable)`, a
+`Window` and the derived queries do not need the grant. `findAllAfter(cursor,
+limit, version)` and `@AsOf` ask for a version and do. Large offsets and full
+counts are expensive.
 
 ### Optimistic locking (`@Version`) and auditing
 
@@ -162,7 +204,7 @@ With `com.olivia-db:oliviadb-testcontainers` and
 `OliviaDbContainer` with `@ServiceConnection` registers
 `OliviaDbConnectionDetails` automatically (native address, HTTPS URL, CA
 certificate, and the default principal's API key). `OliviaDbFixtures.loadNdjson`
-loads NDJSON seed operations through `POST /v1/txn`, and
+loads NDJSON seed operations through `POST /v1/txn` (a batch of several roots that `txn scope aggregate` refuses is sent again per root), and
 `OliviaDbContainer.freshTenant(principal)` mints an isolated tenant bearer JWT
 without restarting the container.
 

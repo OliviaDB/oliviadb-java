@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.5.2` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.5.4` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.5.2
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.5.4
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.5.2.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.5.4.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -82,6 +82,10 @@ try (NativeClient db = NativeClient.connectTls("localhost", 7655, tls, "token", 
 }
 ```
 
+`connectTls` and `NativePool.tls` take the time to wait as a last argument (`Duration`, 30 s by default): it
+bounds the connect, the TLS handshake and the protocol handshake of each node, so a node that accepts the
+connection and says nothing is given up after that time (OliviaDB/oliviadb#296).
+
 ## Typed models and queries
 
 `com.oliviadb.client.dsl` is the runtime of the source set `oliviadb codegen --lang java`
@@ -101,7 +105,7 @@ Optional<Customer> owner = db.lookup(Index.cardByPan("5500000000000004")).send()
 ```
 
 A model keeps the path the answer named for it: `entry.path()`, and `entry.node()` for the typed
-path, so a child read in a tree can be addressed (`db.delete(entry.node())`). Typed inserts,
+path, so a child read in a tree can be addressed (`db.delete(entry.node())`). A tree read has at most 1000 nodes: when the server cut it, `Children.isRead()` is false and `isCut()` true for the child lists (an empty list is then not "no children"), and `next()` says where each cut listing goes on. A `put` writes the whole node: an optional field that is `null` is cleared. Typed inserts,
 updates and deletes run immediately and return `Written`. Typed transactions can check field
 values and bind an atomic increment as the key of a later insert; see
 [typed transactions](oliviadb-client/README.md#typed-transactions).
@@ -137,6 +141,12 @@ over HTTP and native connections. An ambiguous write is never retried.
 [Flow change feeds](oliviadb-client/README.md#flow-change-feeds) use native watches
 for a live tail or HTTP batches for demand-driven catch-up.
 
+**Models as JSON.** `OliviaDbJacksonModule` (Jackson 2; the starter registers the Jackson 3 one) writes and reads
+the generated models: a `Path` and a `Ref` as their text, a variant with its discriminator, the children of a
+model as an array when it was read with its subtree and as `null` when it was not. A model written is the
+model read back, so `@RequestBody Customer` works. The module is found by `findAndRegisterModules()`
+(OliviaDB/oliviadb#267).
+
 Typed listings support lazy snapshot iteration (`all()` and `stream()`). An open native
 watch supports for-each and a stream view. See [listing and watching](oliviadb-client/README.md#listing-and-watching).
 
@@ -166,17 +176,22 @@ NDJSON fixtures and a Spring Boot `@ServiceConnection`. Three ways to a server i
 
 ```java
 // 1. A container: data survives restartWith(...), for tests of a schema's evolution.
-@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.2")
+@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.4")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of());
 
 // 2. An ephemeral container (server 0.5.0 or newer): the same, with the store in a temporary directory,
 //    no syncs, thrown away when the server ends. restartWith is refused.
-@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.2")
+@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.4")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of())
         .ephemeral();
 ```
+
+The host ports are random (20000-29999) and the Docker container has no name unless you say so; a CI that assigns
+ports or names gives them: `.withPorts(21100, 21101)` (HTTP, native; on 127.0.0.1), or `.withPortRange(21100, 21200)`
+to pick both from a range, and `.withName("ledger-it-1")` (`docker create --name`). Call them before the container
+starts.
 
 3. **In process:** Java has no embedded mode for aggregates (the aggregates' engine is the server's, in Rust; only
    the DL/I engine is embedded, through `oliviadb-dli`). The in-process mode is the Rust crate

@@ -12,7 +12,7 @@ requests from several threads, rows decoded only when a field is read). Java 17 
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.5.2</version>
+  <version>0.5.4</version>
 </dependency>
 ```
 
@@ -78,8 +78,10 @@ try (var accounts = db.list(customer.accounts()).limit(50).stream()) {
 ```
 
 `limit(50)` sets the page size, not the total number of models. Further pages follow
-the cursor at the first page's version, using `as_of`; without that grant, use `send()`
-and `afterNext(page.next())` without `asOf` to read live pages, not one snapshot.
+the cursor at the first page's version, using `as_of`; a profile that does not say
+`as_of allowed` answers 403 for it, and the walk then goes on without it and reads live
+pages, not one snapshot (`count()`, `sum`, `min`, `max` and `db.next(page)` do the same).
+`pages()` never uses `as_of`.
 
 To read one page at a time yourself, `db.next(page)` is the page after `page`: the same listing after its
 `next`, at the first page's version (an `Optional`, empty after the last page):
@@ -150,7 +152,7 @@ Flow.Publisher<Change<CustomerChange>> changes = nativeDb.watch(Customer.any())
 Each subscriber opens its own watch and receives no more than it requests. A native
 watch buffers up to 256 change frames by default; `publisher(capacity)` sets the
 per-subscriber bound. If a subscriber falls behind, the client cancels that stream
-and calls `onError`; other streams continue. The native wire protocol has no per-watch
+and calls `onError` with `503 change buffer full (N frames)`; other streams continue. The native wire protocol has no per-watch
 credits. Save the last processed position if you need to resume; the pool does not
 automatically replay a terminated subscription. Cancelling a subscription sends a
 native CANCEL and does not signal completion.
@@ -159,6 +161,10 @@ With `httpDb.watch(...).from(position).publisher()`, the client catches up using
 HTTP batches and completes on the first empty batch. It does not tail or poll while
 idle. `limit(n)` controls the maximum batch size (default 100, from 1 to 1000); each
 actual request also respects current demand.
+
+A wildcard below the root is a pattern of the generated code
+(`Customer.any().accounts().any().postings()`): it implements `CanWatch` only, so `get`, `update`
+and `delete` do not compile with it.
 
 ## Typed requests
 

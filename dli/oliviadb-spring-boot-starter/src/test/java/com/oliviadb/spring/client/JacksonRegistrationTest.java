@@ -42,4 +42,35 @@ class JacksonRegistrationTest {
         context.withBean(OliviaDbJackson3Module.class, OliviaDbJackson3Module::new)
                 .run(app -> assertThat(app).hasNotFailed().hasSingleBean(OliviaDbJackson3Module.class));
     }
+
+    record Entry(String id, Path path) {}
+
+    record Owner(String id, com.oliviadb.client.dsl.Children<Entry> entries, Path path) {}
+
+    /** OliviaDB/oliviadb#267: the Boot mapper reads a generated model back, as {@code @RequestBody} does. */
+    @Test
+    void theBootMapperReadsAModelWithChildrenBack() {
+        context.run(app -> {
+            JsonMapper mapper = app.getBean(JsonMapper.class);
+            Owner read = new Owner(
+                    "C1",
+                    com.oliviadb.client.dsl.Children.of(
+                            java.util.List.of(new Entry("1", Path.of("Customer/C1/Entry/1")))),
+                    Path.of("Customer/C1"));
+            String json = mapper.writeValueAsString(read);
+            assertThat(json).contains("\"entries\":[{\"id\":\"1\"");
+            assertThat(mapper.readValue(json, Owner.class)).isEqualTo(read);
+            Owner unread = new Owner("C1", com.oliviadb.client.dsl.Children.notRead(), Path.of("Customer/C1"));
+            String none = mapper.writeValueAsString(unread);
+            assertThat(none).contains("\"entries\":null");
+            assertThat(mapper.readValue(none, Owner.class).entries().isRead()).isFalse();
+        });
+    }
+
+    @Test
+    void theModuleIsFoundByTheServiceLoader() {
+        assertThat(java.util.ServiceLoader.load(tools.jackson.databind.JacksonModule.class).stream()
+                        .anyMatch(m -> m.type() == OliviaDbJackson3Module.class))
+                .isTrue();
+    }
 }

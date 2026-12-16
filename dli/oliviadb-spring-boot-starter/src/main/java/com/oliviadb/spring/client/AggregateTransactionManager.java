@@ -5,9 +5,11 @@ import com.oliviadb.client.OliviaDbException;
 import com.oliviadb.client.dsl.Db;
 import com.oliviadb.client.dsl.Txn;
 import com.oliviadb.client.dsl.Written;
+import java.lang.reflect.Method;
 import java.util.Optional;
-import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.core.ReactiveAdapterRegistry;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.NestedTransactionNotSupportedException;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
@@ -15,16 +17,28 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.SmartTransactionObject;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.ClassUtils;
+import org.springframework.util.ReflectionUtils;
 
 /**
  * {@code @Transactional} for the typed client: a transaction collects the writes that {@link
  * AggregateTemplate} makes on the thread ({@link Db#begin}) and sends them as one request at
  * commit ({@link Db#commit}, {@code POST /v1/txn}): all of them or none (spec {@code sdk-dsl.md},
- * transactions). A rollback sends nothing. Reads inside go to the server at once and see what is
- * committed, not the transaction's own writes. A failed precondition at commit ({@code
+ * transactions). A rollback sends nothing. Reads inside are outside the transaction: they go to the
+ * server at once, see what is committed, not the transaction's own writes, and two of them may see
+ * different versions. A failed precondition at commit ({@code
  * unchangedSince}, 412) is a {@link OptimisticLockingFailureException}: nothing was written, and the
- * caller may run the work again. Propagation: REQUIRED and SUPPORTS join, REQUIRES_NEW suspends,
+ * caller may run the work again; a failed {@code check} is the {@link ConditionFailedException}
+ * subtype, and the other refusals are as {@link AggregateExceptionTranslator} lists. Propagation: REQUIRED and SUPPORTS join, REQUIRES_NEW suspends,
  * NESTED is refused (the server has no savepoints).
+ *
+ * <p>The manager is not reactive: a transaction is bound to the calling thread, and the writes of
+ * a method that returns a {@code Mono}, {@code Flux} or other reactive type run later, at
+ * subscription, on other threads. {@code @Transactional} on such a method is therefore refused
+ * with an {@link IllegalTransactionStateException} when the transaction would begin (at the call),
+ * instead of committing an empty transaction around the assembly of the pipeline and leaving the
+ * writes outside any transaction (OliviaDB/oliviadb#307). Use {@link #executeAndReturnCommit} or a
+ * {@link TransactionTemplate} inside the pipeline's blocking part, or a blocking method.
  */
 public class AggregateTransactionManager extends AbstractPlatformTransactionManager {
     private final transient Db db;
@@ -93,11 +107,47 @@ public class AggregateTransactionManager extends AbstractPlatformTransactionMana
                             + " one request at commit: all of them or none). Use REQUIRED to join the outer"
                             + " transaction, or REQUIRES_NEW for an independent one.");
         }
+        refuseReactive(definition);
         Holder h = new Holder();
         h.txn = db.begin();
         h.readOnly = definition.isReadOnly();
         TransactionSynchronizationManager.bindResource(db, h);
         ((Transaction) transaction).holder = h;
+    }
+
+    /**
+     * The definition of a {@code @Transactional} method is named {@code package.Class.method}: refuse
+     * when a method of that name returns a reactive type (an overload set that mixes reactive and
+     * blocking methods is refused too, as the method itself is not known here).
+     */
+    private static void refuseReactive(TransactionDefinition definition) {
+        String name = definition.getName();
+        int dot = name == null ? -1 : name.lastIndexOf('.');
+        if (dot <= 0) {
+            return;
+        }
+        Class<?> type;
+        try {
+            type = ClassUtils.forName(name.substring(0, dot), ClassUtils.getDefaultClassLoader());
+        } catch (ClassNotFoundException | LinkageError e) {
+            return;
+        }
+        String method = name.substring(dot + 1);
+        for (Method m : ReflectionUtils.getAllDeclaredMethods(type)) {
+            if (m.getName().equals(method) && isReactive(m.getReturnType())) {
+                throw new IllegalTransactionStateException("@Transactional on " + name + ", which returns "
+                        + m.getReturnType().getName()
+                        + ": AggregateTransactionManager is not reactive (its transaction is bound to the thread, and"
+                        + " the writes of a reactive pipeline run later, at subscription, outside it). Return a"
+                        + " plain value and run the writes in the method, or open the transaction inside the"
+                        + " pipeline with AggregateTransactionManager.executeAndReturnCommit.");
+            }
+        }
+    }
+
+    private static boolean isReactive(Class<?> returnType) {
+        return java.util.concurrent.Flow.Publisher.class.isAssignableFrom(returnType)
+                || ReactiveAdapterRegistry.getSharedInstance().getAdapter(returnType) != null;
     }
 
     @Override
@@ -138,17 +188,9 @@ public class AggregateTransactionManager extends AbstractPlatformTransactionMana
         try {
             lastCommitted.set(db.commit(h.txn));
         } catch (OliviaDbException e) {
-            if (e.status() == 412) {
-                throw new OptimisticLockingFailureException(
-                        "a precondition of the transaction failed: nothing was written", e);
-            }
-            if (e.status() == 409) {
-                // An insert of a key that exists (or a unique index entry that is taken): Spring's
-                // exception for a duplicate key, as persisting a new entity of an existing id gives.
-                throw new org.springframework.dao.DuplicateKeyException(
-                        "the transaction was not committed: " + e.getMessage(), e);
-            }
-            throw new DataAccessResourceFailureException("the transaction was not committed: " + e.getMessage(), e);
+            // 412 (a changed node, or a check that did not hold), 409 (an insert of a key that exists,
+            // or a unique index entry that is taken), and the rest as AggregateExceptionTranslator says.
+            throw AggregateExceptionTranslator.translate(e, "the transaction was not committed");
         }
     }
 

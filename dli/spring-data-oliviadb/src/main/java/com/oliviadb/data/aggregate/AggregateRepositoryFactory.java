@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.data.aggregate;
 
+import com.oliviadb.client.OliviaDbException;
+import com.oliviadb.spring.client.AggregateExceptionTranslator;
 import com.oliviadb.spring.client.AggregateTemplate;
 import com.oliviadb.spring.client.AggregateTransactionManager;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.aopalliance.intercept.MethodInterceptor;
 import org.springframework.data.auditing.DateTimeProvider;
 import org.springframework.data.domain.AuditorAware;
 import org.springframework.data.repository.core.EntityInformation;
@@ -36,6 +39,14 @@ final class AggregateRepositoryFactory extends RepositoryFactorySupport {
         this.manager = manager;
         this.auditorAware = auditorAware;
         this.dateTimeProvider = dateTimeProvider;
+        // The same Spring exception outside a transaction as at a commit (OliviaDB/oliviadb#249).
+        addRepositoryProxyPostProcessor((proxy, information) -> proxy.addAdvice((MethodInterceptor) call -> {
+            try {
+                return call.proceed();
+            } catch (OliviaDbException failure) {
+                throw AggregateExceptionTranslator.translate(failure, null);
+            }
+        }));
         for (AggregateMapping<?, ?> mapping : mappings) {
             if (this.mappings.putIfAbsent(mapping.modelType, mapping) != null) {
                 throw new IllegalArgumentException("more than one AggregateMapping for " + mapping.modelType.getName());

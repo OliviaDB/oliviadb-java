@@ -103,6 +103,47 @@ class InsertManyTest {
         assertTrue(peak.get() > 1);
     }
 
+    /** A node that refuses (403) a transaction that writes more than one root, as {@code txn scope aggregate}. */
+    private Db scopeAggregate() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", x -> {
+            String body = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(body);
+            var roots = new java.util.HashSet<String>();
+            var m = java.util.regex.Pattern.compile("\"path\":\"(Account/[^/\"]+)")
+                    .matcher(body);
+            while (m.find()) {
+                roots.add(m.group(1));
+            }
+            boolean refuse = roots.size() > 1;
+            String answer = refuse
+                    ? "{\"type\":\"forbidden\",\"title\":\"scope\",\"status\":403,\"retryable\":false}"
+                    : "{\"version\":5,\"results\":[]}";
+            byte[] b = answer.getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            x.sendResponseHeaders(refuse ? 403 : 200, b.length);
+            x.getResponseBody().write(b);
+            x.close();
+        });
+        server.start();
+        return new HttpDb(OliviaDbClient.builder(
+                        URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                .apiKey("k")
+                .retries(0)
+                .build());
+    }
+
+    @Test
+    void aChunkOfSeveralRootsRefusedWith403IsSentAgainPerRoot() throws Exception {
+        // Issue 269: under txn scope aggregate a chunk of several roots is refused whole (403).
+        Db db = scopeAggregate();
+        InsertedMany r = db.insertMany(COLL, items(25), 10, 1);
+        assertTrue(r.allInserted(), r.items().get(0).error() + "");
+        assertEquals(25, r.inserted());
+        // the first chunk once whole (refused), then 25 single-root transactions
+        assertEquals(26, bodies.size());
+    }
+
     @Test
     void nothingIsNoRequest() throws Exception {
         Db db = db(null);

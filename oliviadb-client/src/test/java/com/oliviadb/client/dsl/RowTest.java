@@ -104,13 +104,38 @@ class RowTest {
     }
 
     @Test
+    void aTreeTheServerCutIsNotRead() {
+        // Issue 266: the 1000 nodes of a tree stopped it before its Entry listing; the answer names
+        // that in `next` (an empty text), and the empty list must not read as "no entries".
+        JsonNode cut = json("{" + ROOT + ",\"fields\":{\"next_seq\":3},\"next\":{\"Account/A-1/Entry\":\"\"},"
+                + "\"children\":{\"Entry\":[]}}");
+        Account a = ACCOUNT.decode(cut);
+        assertTrue(a.entries().isEmpty());
+        assertFalse(a.entries().isRead());
+        assertFalse(Children.isRead(a.entries()));
+        assertTrue(a.entries().isCut());
+        assertEquals("", a.entries().next());
+        // a cut elsewhere in the tree (another listing) also leaves the tree incomplete
+        JsonNode elsewhere = json("{" + ROOT + ",\"fields\":{\"next_seq\":3},\"next\":{\"Account/A-1/Other\":\"\"},"
+                + "\"children\":{\"Entry\":[]}}");
+        assertFalse(ACCOUNT.decode(elsewhere).entries().isRead());
+        assertNull(ACCOUNT.decode(elsewhere).entries().next());
+        // without a cut the tree is complete, with an empty list that is data
+        JsonNode whole = json("{" + ROOT + ",\"fields\":{\"next_seq\":3},\"children\":{\"Entry\":[]}}");
+        assertTrue(ACCOUNT.decode(whole).entries().isRead());
+        assertFalse(ACCOUNT.decode(whole).entries().isCut());
+    }
+
+    @Test
     void childrenAnswerForThemselvesWithoutStaticHelpers() {
         // OliviaDB/oliviadb#92 item 12: the component is a Children, whose methods are on it.
         Account a = ACCOUNT.decode(json("{" + ROOT + ",\"fields\":{\"next_seq\":3}}"));
         assertFalse(a.entries().isRead());
         Account t = ACCOUNT.decode(json("{" + ROOT
                 + ",\"fields\":{\"next_seq\":3},\"next\":{\"Account/A-1/Entry\":\"2\"},\"children\":{\"Entry\":[]}}"));
-        assertTrue(t.entries().isRead());
+        // the listing was cut: the tree was read, but not whole (issue 266)
+        assertTrue(t.entries().isCut());
+        assertFalse(t.entries().isRead());
         assertEquals("2", t.entries().next());
         assertEquals(7, t.entries().page().version());
         assertTrue(Children.of(List.of(new Entry(1, "a"))).isRead());

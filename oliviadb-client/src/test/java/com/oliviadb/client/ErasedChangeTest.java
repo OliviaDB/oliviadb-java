@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.client;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * OliviaDB/oliviadb#308: the CHANGE frame of an erased data subject has no node (spec
+ * native-protocol.md 6.2: the erased flag, then the node's path, type and key after the parent). It
+ * decodes as the HTTP stream's record with {@code "erased": true}; it used to fail with "a change without a node"
+ * at the same frame at every resubscribe.
+ */
+class ErasedChangeTest {
+    private static void lp(ByteArrayOutputStream b, String s) {
+        byte[] x = s.getBytes(StandardCharsets.UTF_8);
+        b.write(x.length); // every string here is shorter than 128 bytes: a one-byte varint
+        b.writeBytes(x);
+    }
+
+    private static byte[] frame(int cflags, boolean identity) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(cflags);
+        lp(b, "agg_77_0");
+        b.writeBytes(new byte[] {0, 0, 0, 0, 0, 0, 0, 77});
+        b.write(3);
+        b.writeBytes(new byte[16]);
+        lp(b, "");
+        if (identity) {
+            lp(b, "Person/P1");
+            lp(b, "Person");
+            lp(b, "{\"id\":\"P1\"}");
+        }
+        return b.toByteArray();
+    }
+
+    @Test
+    void anErasedChangeDecodesWithItsIdentityAndNoSides() {
+        ObjectNode j = new NativeClient.Change(frame(4, true), Map.of()).toJson();
+        assertEquals("delete", j.get("op").asText());
+        assertTrue(j.get("erased").asBoolean());
+        assertEquals("Person/P1", j.get("path").asText());
+        assertEquals("Person", j.get("type").asText());
+        assertEquals("Person", j.get("collection").asText());
+        assertEquals("P1", j.get("node_key").get("id").asText());
+        assertEquals("agg_77_0", j.get("position").asText());
+        assertFalse(j.has("before") || j.has("after"));
+    }
+
+    @Test
+    void aChangeWithNeitherNodeNorTheErasedFlagIsStillAnError() {
+        assertThrows(
+                NativeClient.NativeProtocolException.class,
+                () -> new NativeClient.Change(frame(0, false), Map.of()).toJson());
+    }
+}

@@ -1544,7 +1544,6 @@ public final class NativeClient implements NativeTransport {
     public static final java.time.Duration KEEPALIVE = java.time.Duration.ofSeconds(60);
 
     private static final int PING = 0x21;
-    private static final int HANDSHAKE_TIMEOUT_MS = 10_000;
 
     private NativeClient(InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential)
             throws IOException {
@@ -1706,7 +1705,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.5.2" : v;
+        return v == null ? "0.5.4" : v;
     }
 
     /**
@@ -1856,7 +1855,6 @@ public final class NativeClient implements NativeTransport {
             p.setEndpointIdentificationAlgorithm("HTTPS");
             p.setApplicationProtocols(new String[] {"oliviadb/1"});
             s.setSSLParameters(p);
-            s.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
             try {
                 s.startHandshake();
             } catch (IOException e) {
@@ -2909,6 +2907,31 @@ public final class NativeClient implements NativeTransport {
                     lastDesc = e.node.desc;
                     sides.add(new Object[] {bit, last});
                 }
+            }
+            if ((cflags & 4) != 0) {
+                // The data subject was erased: no node, so its identity follows the parent (spec
+                // native-protocol.md 6.2: path, type, key as JSON text). The record is the HTTP stream's
+                // with "erased": true and neither "before" nor "after".
+                String path = r.str();
+                String type = r.str();
+                JsonNode nodeKey;
+                try {
+                    nodeKey = OliviaDbClient.JSON.readTree(r.str());
+                } catch (IOException e) {
+                    throw new NativeProtocolException("an erased change's key: " + e.getMessage());
+                }
+                ObjectNode erased = F.objectNode();
+                erased.put("key", id);
+                erased.put("position", position);
+                erased.put("collection", path.contains("/") ? path.substring(0, path.indexOf('/')) : path);
+                erased.put("path", path);
+                erased.put("type", type);
+                erased.set("node_key", nodeKey);
+                erased.put("op", op);
+                erased.set("version", intJson(new BigInteger(Long.toUnsignedString(version))));
+                erased.putNull("layout");
+                erased.put("erased", true);
+                return erased;
             }
             if (last == null) {
                 throw new NativeProtocolException("a change without a node");

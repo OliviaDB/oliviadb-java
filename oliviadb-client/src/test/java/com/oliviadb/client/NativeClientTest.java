@@ -188,6 +188,30 @@ class NativeClientTest {
         return ss;
     }
 
+    /**
+     * OliviaDB/oliviadb#296: the TLS handshake is bounded by the timeout the caller gives, not by a
+     * fixed 10 seconds. A server that accepts the connection and never answers ends the connect after
+     * the timeout, here half a second.
+     */
+    @Test
+    void tlsHandshakeHonoursTheCallersTimeout() throws Exception {
+        try (var silent = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            long start = System.nanoTime();
+            java.io.UncheckedIOException e = assertThrows(
+                    java.io.UncheckedIOException.class,
+                    () -> NativeClient.connectTls(
+                            "127.0.0.1",
+                            silent.getLocalPort(),
+                            new NativeClient.TlsOptions(),
+                            "token",
+                            "k",
+                            java.time.Duration.ofMillis(500)));
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            assertTrue(e.getMessage().contains("TLS handshake"), e.getMessage());
+            assertTrue(elapsedMs < 4000, "the handshake took " + elapsedMs + " ms for a timeout of 500 ms");
+        }
+    }
+
     /** The client offers ALPN oliviadb/1 and refuses a server that selects none (spec section 1). */
     @Test
     @EnabledIfEnvironmentVariable(named = "OLIVIADB_WRONG_KEY_FILE", matches = ".+")

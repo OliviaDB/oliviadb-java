@@ -391,6 +391,15 @@ public final class ModelType<M> {
      * the layout the generated code knows (a node of another layout through {@link #adapt}).
      */
     public M decode(JsonNode node, Function<String, List<Numbered>> layouts) {
+        return decode(node, layouts, null);
+    }
+
+    /**
+     * As above; {@code cuts} is the {@code next} member of the tree's root: the server names there every
+     * listing of the tree that it cut (the nodes below the root carry none), so the lists of a cut
+     * tree are {@link Children#isCut}.
+     */
+    private M decode(JsonNode node, Function<String, List<Numbered>> layouts, JsonNode cuts) {
         String got = nodeName(node);
         if (!got.equals(tpath.substring(tpath.lastIndexOf('/') + 1))) {
             throw new DecodeException("a " + got + " node where the generated code reads " + tpath);
@@ -411,6 +420,8 @@ public final class ModelType<M> {
         readFields(v, fields, out);
         if (!children.isEmpty()) {
             JsonNode kids = v.get("children");
+            JsonNode cutAt = cuts != null ? cuts : v.path("next");
+            boolean cutTree = cutAt.size() > 0;
             String at = v.path("path").asText("");
             for (Map.Entry<String, Child> e : children.entrySet()) {
                 if (kids == null) {
@@ -420,16 +431,17 @@ public final class ModelType<M> {
                 List<Object> list = new ArrayList<>();
                 ModelType<?> m = e.getValue().model().get();
                 for (JsonNode c : kids.path(e.getValue().type())) {
-                    list.add(m.decode(c, layouts));
+                    list.add(m.decode(c, layouts, cutAt));
                 }
                 // A listing each(n) cut says where to go on: "next": {"<listing path>": "<next>"}.
-                JsonNode cut = v.path("next").path(at + "/" + e.getValue().type());
+                JsonNode cut = cutAt.path(at + "/" + e.getValue().type());
                 out.put(
                         e.getKey(),
                         Children.read(
                                 list,
                                 cut.isTextual() ? cut.textValue() : null,
-                                v.path("version").asLong(0)));
+                                v.path("version").asLong(0),
+                                cutTree));
             }
         }
         JsonNode at = v.path("path");
@@ -467,9 +479,28 @@ public final class ModelType<M> {
 
     /** As {@link #encode(Map, Map, ObjectNode)}; {@code check} false skips the types' constraints (a delta to add). */
     static ObjectNode encode(Map<String, F> defs, Map<String, ?> values, ObjectNode out, boolean check) {
+        return encode(defs, values, out, check, false);
+    }
+
+    /**
+     * As above; {@code clearNulls} sends {@code null} for an optional field whose value is null (a
+     * {@code put} writes the whole node: an optional field left out would keep its old value on a
+     * node that exists), where otherwise a null is left out of the body.
+     */
+    static ObjectNode encode(
+            Map<String, F> defs, Map<String, ?> values, ObjectNode out, boolean check, boolean clearNulls) {
         for (Map.Entry<String, ?> e : values.entrySet()) {
             F f = defs.get(e.getKey());
             Object x = e.getValue();
+            if (f != null && x == null && clearNulls && !f.required() && f.cases() == null) {
+                out.putNull(f.name());
+                continue;
+            }
+            if (f != null && x == null && f.required() && f.cases() == null) {
+                // A required field left out of the body would be a server error or, worse, a
+                // default: say which one (OliviaDB/oliviadb#350).
+                throw new IllegalArgumentException(e.getKey() + ": the field is required; null is not a value of it");
+            }
             if (f == null || x == null) {
                 continue;
             }
@@ -486,7 +517,7 @@ public final class ModelType<M> {
                 for (String p : ct.fields().keySet()) {
                     kw.put(p, component(x, p));
                 }
-                encode(ct.fields(), kw, out, check);
+                encode(ct.fields(), kw, out, check, clearNulls);
             } else {
                 if (check) {
                     Limits.check(f.name(), f.limit(), x);
@@ -504,6 +535,40 @@ public final class ModelType<M> {
             kw.put(p, component(model, p));
         }
         return encode(decl, kw, JsonNodeFactory.instance.objectNode());
+    }
+
+    /**
+     * The writable components of a model for {@code updateChecked}'s diff: an optional field
+     * that is null is {@code null} on the wire (a cleared field), where {@link #writableFields}
+     * leaves it out; a required field that is null is refused.
+     */
+    ObjectNode writableFieldsClearing(M model) {
+        Map<String, Object> kw = new HashMap<>();
+        for (String p : writable) {
+            Object x = component(model, p);
+            F f = decl.get(p);
+            if (x == null && f != null && f.required() && f.cases() == null) {
+                throw new IllegalArgumentException(tpath + "." + p + " is required: null is not a value of it");
+            }
+            kw.put(p, x);
+        }
+        return encode(decl, kw, JsonNodeFactory.instance.objectNode(), true, true);
+    }
+
+    /**
+     * Refuses a change {@code updateChecked} cannot write: a component that is not writable (a key,
+     * the path, a child listing, a masked field) differs between the two models. It was dropped
+     * without a word (OliviaDB/oliviadb#339).
+     */
+    void refuseUnwritableChange(M before, M after) {
+        for (RecordComponent c : before.getClass().getRecordComponents()) {
+            if (!writable.contains(c.getName())
+                    && !java.util.Objects.equals(component(before, c.getName()), component(after, c.getName()))) {
+                throw new IllegalArgumentException(tpath + "." + c.getName()
+                        + " cannot be changed by an update (a key, a path, a child listing or a field the profile"
+                        + " does not show or write); the change would have been dropped");
+            }
+        }
     }
 
     private static final java.util.Set<String> RESERVED = java.util.Set.of(

@@ -35,7 +35,7 @@ import org.testcontainers.utility.DockerImageName;
  * clients this class returns), the HTTP port and the native protocol's port.
  *
  * <pre>{@code
- * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.2")
+ * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.4")
  *         .withSchema(Path.of("src/main/resources/ledger.olv"))
  *         .withKey("teller", Map.of())
  *         .withKey("support", Map.of("branch", "B1"));
@@ -76,22 +76,25 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     private boolean ephemeral;
     private Path schema;
     private String schemaText;
-    private final int httpPort;
-    private final int nativePort;
+    private int httpPort;
+    private int nativePort;
+    private String containerName;
     private Path caFile;
 
-    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.5.2}. */
+    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.5.4}. */
     public OliviaDbContainer(String image) {
         this(DockerImageName.parse(image));
     }
 
     public OliviaDbContainer(DockerImageName image) {
         super(image);
-        this.httpPort = freePort();
-        this.nativePort = freePort();
-        setPortBindings(
-                List.of("127.0.0.1:" + httpPort + ":" + HTTP_PORT, "127.0.0.1:" + nativePort + ":" + NATIVE_PORT));
+        this.httpPort = freePort(20000, 30000, 0);
+        this.nativePort = freePort(20000, 30000, httpPort);
+        bindPorts();
         withCreateContainerCmdModifier(cmd -> {
+            if (containerName != null) {
+                cmd.withName(containerName);
+            }
             cmd.withEntrypoint("/usr/bin/tini", "--", "sh", "-c", START);
             cmd.withCmd(new String[0]);
             // The image's health check probes the SQL projection's port, which this server does not serve.
@@ -107,6 +110,72 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
                 .allowInsecure()
                 .forStatusCode(200)
                 .withStartupTimeout(java.time.Duration.ofSeconds(120)));
+    }
+
+    private void bindPorts() {
+        setPortBindings(
+                List.of("127.0.0.1:" + httpPort + ":" + HTTP_PORT, "127.0.0.1:" + nativePort + ":" + NATIVE_PORT));
+    }
+
+    private void beforeStart(String what) {
+        if (getContainerId() != null) {
+            throw new IllegalStateException(what + " is given before the container starts");
+        }
+    }
+
+    /**
+     * Publishes the HTTP and the native port on these host ports (on 127.0.0.1) instead of free ports picked at
+     * random from 20000-29999, for a CI that assigns a container its ports. Call it before the container starts;
+     * a port that is taken makes the start fail, as Docker reports it.
+     */
+    public OliviaDbContainer withPorts(int http, int nativePort) {
+        beforeStart("withPorts");
+        checkPort(http);
+        checkPort(nativePort);
+        if (http == nativePort) {
+            throw new IllegalArgumentException("the HTTP and the native port must differ: " + http);
+        }
+        this.httpPort = http;
+        this.nativePort = nativePort;
+        bindPorts();
+        return this;
+    }
+
+    /**
+     * Picks the two host ports at random from {@code [from, to)} (free on 127.0.0.1 and ::1 when picked) instead
+     * of 20000-29999, for a CI that assigns a range of ports. Call it before the container starts.
+     */
+    public OliviaDbContainer withPortRange(int from, int to) {
+        beforeStart("withPortRange");
+        checkPort(from);
+        checkPort(to - 1);
+        if (to - from < 2) {
+            throw new IllegalArgumentException("a range of two ports at least is needed: [" + from + ", " + to + ")");
+        }
+        this.httpPort = freePort(from, to, 0);
+        this.nativePort = freePort(from, to, httpPort);
+        bindPorts();
+        return this;
+    }
+
+    /**
+     * Gives the Docker container this name ({@code docker create --name}), for a CI that tells its containers by
+     * name. Call it before the container starts; a name that is in use makes the start fail, as Docker reports it.
+     */
+    public OliviaDbContainer withName(String name) {
+        beforeStart("withName");
+        if (name == null || !name.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]*")) {
+            throw new IllegalArgumentException(
+                    "a container name is letters, digits, _ . - and starts with a letter or digit: " + name);
+        }
+        this.containerName = name;
+        return this;
+    }
+
+    private static void checkPort(int port) {
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("not a port: " + port);
+        }
     }
 
     /** The schema ({@code .olv} file) the server enforces; its profiles are the keys' principals' access. */
@@ -517,16 +586,19 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     }
 
     /** A port below the system's ephemeral range, free on 127.0.0.1 and ::1 (as tools/free_port.py of the repository chooses). */
-    private static int freePort() {
+    private static int freePort(int from, int to, int not) {
         for (int i = 0; i < 200; i++) {
-            int p = ThreadLocalRandom.current().nextInt(20000, 30000);
+            int p = ThreadLocalRandom.current().nextInt(from, to);
+            if (p == not) {
+                continue;
+            }
             try (ServerSocket a = new ServerSocket(p, 1, InetAddress.getByName("127.0.0.1"))) {
                 return p;
             } catch (IOException e) {
                 // taken: try another
             }
         }
-        throw new IllegalStateException("no free port in 20000-30000");
+        throw new IllegalStateException("no free port in " + from + "-" + to);
     }
 
     private static String sha256(String s) {

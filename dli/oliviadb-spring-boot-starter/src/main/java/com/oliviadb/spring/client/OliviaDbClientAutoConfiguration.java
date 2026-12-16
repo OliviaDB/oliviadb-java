@@ -293,19 +293,32 @@ public class OliviaDbClientAutoConfiguration {
 
     /**
      * Compares the schema the {@code Db} class was generated from with the server's, once the
-     * context is ready ({@code oliviadb.client.schema-check}); only with {@code url}.
+     * context is ready ({@code oliviadb.client.schema-check}): the catalog with {@code url}, the
+     * registry's layouts with only {@code native-address}. With the default {@code warn} a server
+     * that does not answer is logged and the start goes on (lazy start); {@code fail} refuses to
+     * start when the check cannot run too.
      */
     @Bean
     @ConditionalOnMissingBean(name = "oliviaDbSchemaCheck")
-    @Conditional(HttpConfigured.class)
     public org.springframework.beans.factory.SmartInitializingSingleton oliviaDbSchemaCheck(
-            OliviaDbClientProperties p, Db db, ObjectProvider<OliviaDbClient> http) {
+            OliviaDbClientProperties p,
+            Db db,
+            ObjectProvider<OliviaDbClient> http,
+            ObjectProvider<NativeTransport> nat) {
         SchemaCheck.Mode mode = SchemaCheck.Mode.of(p.getSchemaCheck());
         return () -> SchemaCheck.run(
                 mode,
                 db.getClass(),
                 http.getIfAvailable(),
+                nat.getIfAvailable(),
                 org.apache.commons.logging.LogFactory.getLog(SchemaCheck.class));
+    }
+
+    /** Translates the server's refusals into Spring's data access exceptions for {@code @Repository} beans. */
+    @Bean
+    @ConditionalOnMissingBean
+    public AggregateExceptionTranslator aggregateExceptionTranslator() {
+        return new AggregateExceptionTranslator();
     }
 
     @Bean

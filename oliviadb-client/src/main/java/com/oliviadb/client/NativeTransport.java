@@ -29,6 +29,14 @@ public interface NativeTransport extends AutoCloseable {
         throw new UnsupportedOperationException("this transport does not read counts");
     }
 
+    /**
+     * A layout of the server's registry by its id ({@code sha256:...}), {@code GET /v1/layouts/{id}}:
+     * a {@link com.oliviadb.client.OliviaDbException.NotFoundException} when the server has none.
+     */
+    default NativeClient.Ack layoutGet(String id) {
+        throw new UnsupportedOperationException("this transport does not read layouts");
+    }
+
     /** A search of an aggregate. */
     NativeClient.Rows search(String aggregate, JsonNode body);
 

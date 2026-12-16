@@ -200,8 +200,10 @@ public class AggregateRepositoryContractTest {
                     var tooMany = java.util.stream.IntStream.range(4, 9)
                             .mapToObj(i -> new Shelf(prefix + i, label, i, null))
                             .toList();
+                    // 413 txn-too-large: the request is over the profile's bound, sending it again does not help
+                    // (OliviaDB/oliviadb#249: InvalidDataAccessApiUsageException, not a lost connection).
                     assertThatThrownBy(() -> shelves.saveAll(tooMany))
-                            .isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);
+                            .isInstanceOf(org.springframework.dao.InvalidDataAccessApiUsageException.class);
                     assertThat(shelves.findAllById(
                                     tooMany.stream().map(Shelf::id).toList()))
                             .isEmpty();

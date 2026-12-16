@@ -78,7 +78,7 @@ plugin, Spring Boot, or embedded Java):
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.5.2</version>
+  <version>0.5.4</version>
 </dependency>
 <dependency>
   <groupId>org.liquibase</groupId>

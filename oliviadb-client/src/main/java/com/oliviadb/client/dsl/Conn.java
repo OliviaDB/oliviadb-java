@@ -295,37 +295,77 @@ final class Conn {
     }
 
     HitPage lookupPage(String index, Map<String, String> params) {
-        return timed("lookup", () -> {
-            if (http != null) {
-                JsonNode v = http.request("GET", "/v1/lookup/" + Path.enc(index) + query(params), null);
-                JsonNode n = v.get("next");
-                return new HitPage(httpHits(v), n != null && n.isTextual() ? n.textValue() : null, Db.version(v));
-            }
-            NativeClient.Rows rows = nat.lookup(index, params);
-            return new HitPage(nativeHits(rows), rows.next, rows.version == null ? 0 : rows.version);
-        });
+        return timed("lookup", () -> page0(index, params));
+    }
+
+    private HitPage page0(String index, Map<String, String> params) {
+        if (http != null) {
+            return httpPage(http.request("GET", "/v1/lookup/" + Path.enc(index) + query(params), null));
+        }
+        return nativePage(nat.lookup(index, params));
+    }
+
+    private static HitPage httpPage(JsonNode v) {
+        JsonNode n = v.get("next");
+        return new HitPage(httpHits(v), n != null && n.isTextual() ? n.textValue() : null, Db.version(v));
+    }
+
+    private static HitPage nativePage(NativeClient.Rows rows) {
+        return new HitPage(nativeHits(rows), rows.next, rows.version == null ? 0 : rows.version);
+    }
+
+    /** The parameters of the next page of a lookup, or an error when the cursor did not advance. */
+    private static Map<String, String> after(Map<String, String> params, String next) {
+        if (next.equals(params.get("after"))) {
+            throw new DecodeException("lookup: the server gave the same next cursor twice");
+        }
+        Map<String, String> p = new java.util.LinkedHashMap<>(params);
+        p.put("after", next);
+        return p;
+    }
+
+    private static Map<String, String> firstPage(String key) {
+        return key.isEmpty() ? Map.of() : Map.of("key", key);
     }
 
     List<Hit> lookup(String index, String key) {
         return timed("lookup", () -> lookup0(index, key));
     }
 
+    /** Every hit of the key: the server's {@code next} is followed until there is none. */
     CompletableFuture<List<Hit>> lookupAsync(String index, String key) {
-        return timedAsync(
-                "lookup",
-                () -> http != null
-                        ? Async.map(http.requestAsync("GET", lookupPath(index, key), null), Conn::httpHits)
-                        : Async.map(nat.lookupAsync(index, Map.of("key", key)), Conn::nativeHits));
+        return timedAsync("lookup", () -> allAsync(index, firstPage(key), new ArrayList<>()));
     }
 
-    private static String lookupPath(String index, String key) {
-        return "/v1/lookup/" + Path.enc(index) + query(Map.of("key", key));
+    private CompletableFuture<List<Hit>> allAsync(String index, Map<String, String> params, List<Hit> acc) {
+        CompletableFuture<HitPage> page = http != null
+                ? Async.map(
+                        http.requestAsync("GET", "/v1/lookup/" + Path.enc(index) + query(params), null), Conn::httpPage)
+                : Async.map(nat.lookupAsync(index, params), Conn::nativePage);
+        return Async.compose(page, p -> {
+            acc.addAll(p.hits());
+            try {
+                return p.next() == null
+                        ? CompletableFuture.completedFuture(acc)
+                        : allAsync(index, after(params, p.next()), acc);
+            } catch (DecodeException e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        });
     }
 
+    /** Every hit of the key: the pages the server answers (100 hits by default) are read to the last. */
     private List<Hit> lookup0(String index, String key) {
-        return http != null
-                ? httpHits(http.request("GET", lookupPath(index, key), null))
-                : nativeHits(nat.lookup(index, Map.of("key", key)));
+        List<Hit> out = new ArrayList<>();
+        Map<String, String> params = firstPage(key);
+        while (true) {
+            HitPage p = page0(index, params);
+            out.addAll(p.hits());
+            if (p.next() == null) {
+                return out;
+            }
+            params = after(params, p.next());
+        }
     }
 
     private static List<Hit> httpHits(JsonNode v) {

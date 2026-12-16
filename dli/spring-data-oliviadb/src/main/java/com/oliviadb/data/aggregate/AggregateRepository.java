@@ -15,6 +15,19 @@ import org.springframework.data.repository.NoRepositoryBean;
 /** Spring Data repository for roots of a generated aggregate; child writes use the typed template. */
 @NoRepositoryBean
 public interface AggregateRepository<M, ID> extends ListCrudRepository<M, ID>, ListPagingAndSortingRepository<M, ID> {
+    /**
+     * Writes the root over a stored node of the same key, or inserts it when there is none (the
+     * transaction's {@code put}: the fields the model carries are set, children are not replaced).
+     * {@code save} does this only for an entity that is not new; for one that carries no signal of
+     * being new or stored (a generated record has no version component), {@code save} inserts and
+     * refuses an existing key, and this is the call that overwrites it (OliviaDB/oliviadb#250). A
+     * {@code @Version} that is set is still sent as the write's condition.
+     */
+    <S extends M> S upsert(S entity);
+
+    /** {@link #upsert} for several roots in one transaction. */
+    <S extends M> java.util.List<S> upsertAll(Iterable<S> entities);
+
     /** Offset paging without computing a total. Use cursors rather than large offsets. */
     Slice<M> findSlice(Pageable pageable);
 

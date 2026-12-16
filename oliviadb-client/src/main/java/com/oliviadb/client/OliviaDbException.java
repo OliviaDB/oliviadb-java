@@ -88,6 +88,16 @@ public class OliviaDbException extends RuntimeException {
         return retryable;
     }
 
+    /**
+     * Whether this is the 403 of a read as of a version (or time) on a profile that does not say
+     * {@code as_of allowed}: the read can be made again without {@code as_of} and sees the current
+     * data (OliviaDB/oliviadb#252). The server's refusal names the grant in its detail ({@code
+     * profile P does not allow reads as of a time (consistency ..., as_of allowed)}).
+     */
+    public boolean refusesAsOf() {
+        return status == 403 && detail.contains("does not allow reads as of a time");
+    }
+
     /** The whole problem document. */
     public JsonNode problem() {
         return problem;

@@ -9,6 +9,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.auditing.DateTimeProvider;
 import org.springframework.data.domain.AuditorAware;
 import org.springframework.data.domain.Limit;
@@ -23,7 +24,7 @@ import org.springframework.data.domain.Window;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.Assert;
 
-/** Root CRUD, optimistic locking, auditing, and scrolling over generated paths and key order. */
+/** Root CRUD (save inserts what carries no state signal, upsert overwrites), optimistic locking, auditing, and scrolling over generated paths and key order. */
 public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, ID> {
     private final AggregateMapping<M, ID> mapping;
     private final AggregateTemplate<?> template;
@@ -50,26 +51,45 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public <S extends M> S save(S entity) {
+        return store(entity, false);
+    }
+
+    @Override
+    public <S extends M> List<S> saveAll(Iterable<S> entities) {
+        return storeAll(entities, false);
+    }
+
+    @Override
+    public <S extends M> S upsert(S entity) {
+        return store(entity, true);
+    }
+
+    @Override
+    public <S extends M> List<S> upsertAll(Iterable<S> entities) {
+        return storeAll(entities, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <S extends M> S store(S entity, boolean upsert) {
         Assert.notNull(entity, "entity must not be null");
         S audited = (S) mapping.metadata.applyAuditing(entity, auditorAware, dateTimeProvider);
-        Optional<Written> committed = write(() -> upsert(audited));
+        Optional<Written> committed = write(() -> persist(audited, upsert), audited, upsert);
         if (committed.isPresent() && mapping.metadata.hasVersion()) {
             return (S) mapping.metadata.withVersion(audited, committed.get().version());
         }
         return audited;
     }
 
-    @Override
     @SuppressWarnings("unchecked")
-    public <S extends M> List<S> saveAll(Iterable<S> entities) {
+    private <S extends M> List<S> storeAll(Iterable<S> entities, boolean upsert) {
         List<S> input = copy(entities);
         List<S> audited = new ArrayList<>(input.size());
         for (S entity : input) {
             audited.add((S) mapping.metadata.applyAuditing(entity, auditorAware, dateTimeProvider));
         }
-        Optional<Written> committed = write(() -> audited.forEach(this::upsert));
+        Optional<Written> committed = write(
+                () -> audited.forEach(e -> persist(e, upsert)), audited.isEmpty() ? null : audited.get(0), upsert);
         if (committed.isPresent() && mapping.metadata.hasVersion()) {
             long version = committed.get().version();
             return audited.stream()
@@ -83,11 +103,13 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
      * Spring Data Commons, "Entity State Detection Strategies" (Persistable#isNew, then a
      * {@code @Version} property that is null, or 0 when primitive): a new entity is inserted and
      * fails on an existing key (like JPA persist); any other entity is written as an update of
-     * the stored node. Without either signal the id is assigned by the application, nothing
-     * tells a new entity from a stored one, and the write stays an upsert.
+     * the stored node. An entity that carries neither signal (a generated record has no
+     * version component) cannot be told from a stored one, so {@code save} inserts it and an
+     * existing key is a {@code DuplicateKeyException}, never a silent overwrite
+     * (OliviaDB/oliviadb#250); {@link #upsert} writes it over what is stored.
      */
-    private void upsert(M entity) {
-        if (insertsAsNew(entity)) {
+    private void persist(M entity, boolean upsert) {
+        if (!upsert && insertsAsNew(entity)) {
             mapping.insert.accept(template, entity);
             return;
         }
@@ -99,7 +121,16 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         if (entity instanceof org.springframework.data.domain.Persistable<?> p) {
             return p.isNew();
         }
-        return mapping.metadata.hasVersion() && mapping.version.apply(entity) == null;
+        if (mapping.metadata.hasVersion() || mapping.readVersionConfigured) {
+            return mapping.version.apply(entity) == null;
+        }
+        return true;
+    }
+
+    private boolean hasNewStateSignal(M entity) {
+        return entity instanceof org.springframework.data.domain.Persistable<?>
+                || mapping.metadata.hasVersion()
+                || mapping.readVersionConfigured;
     }
 
     @Override
@@ -173,6 +204,23 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
             throw new IllegalStateException("aggregate repository writes require the aggregateTransactionManager");
         }
         return manager.executeAndReturnCommit(work);
+    }
+
+    /** A {@code save} of an entity with no new-state signal that meets an existing key says what to do. */
+    private Optional<Written> write(Runnable work, M sample, boolean upsert) {
+        try {
+            return write(work);
+        } catch (DuplicateKeyException e) {
+            if (upsert || sample == null || hasNewStateSignal(sample)) {
+                throw e;
+            }
+            throw new DuplicateKeyException(
+                    mapping.modelType.getSimpleName()
+                            + " has no @Version component and is not Persistable, so save inserts it, and the key"
+                            + " exists; use upsert to write it over the stored node, or add a @Version component"
+                            + " to update with a check (" + e.getMessage() + ")",
+                    e);
+        }
     }
 
     private static <T> List<T> copy(Iterable<? extends T> values) {

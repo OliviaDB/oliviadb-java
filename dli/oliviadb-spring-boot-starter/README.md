@@ -7,7 +7,7 @@ also provides a typed aggregate template and transaction manager. See the
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-boot-starter:0.5.2` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-boot-starter:0.5.4` to your Maven dependencies.
 The module is tested with Spring Boot 4.2.0.
 
 ## Start with the native client
@@ -39,8 +39,23 @@ client and aggregate transaction manager are registered.
 Use `@Transactional("aggregateTransactionManager")` for template writes.
 `REQUIRES_NEW` has an independent outcome and resumes the outer transaction.
 A participating `REQUIRED` scope can mark the whole transaction rollback-only.
-See [typed aggregates in Spring](../../docs/spring-aggregates.md) for
-propagation and read visibility.
+Reads are outside the transaction (no read-your-writes, no snapshot), and a refusal
+of the server is the same Spring exception at the commit and in a repository (403
+`PermissionDeniedDataAccessException`, 429 and 503 `TransientDataAccessResourceException`, a
+failed `check` `ConditionFailedException`). See [typed aggregates in
+Spring](../../docs/spring-aggregates.md) for propagation, read visibility and the table of
+exceptions.
+
+## Schema check
+
+`oliviadb.client.schema-check` compares the schema the `db-class` was generated from with the
+server's at startup: `warn` (the default) logs a difference, and logs that the check was not done
+when the server does not answer, without stopping the start; `fail` stops the start on a
+difference and also when the check cannot run (no answer, no connection to ask, a `db-class`
+without `SCHEMA` and `VERSION`); `off` skips it. With `url` it reads the catalog; with only
+`native-address` it asks the server's layout registry for every layout the code lists, which finds
+code generated from a schema that is not deployed (set `url` too to compare versions). The
+generated `*NativeDb` and `*HttpDb` classes carry the constants like `*Db`.
 
 ## Repositories
 

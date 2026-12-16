@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.oliviadb.client.NativeClient;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
+import com.oliviadb.client.RootBatches;
 import com.oliviadb.client.internal.Async;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -107,6 +108,8 @@ public class Db {
      * A listing filtered by field values: {@code db.list(Entries, w -> w.memo("m"))}. The page
      * holds the matches among the {@code limit} nodes <b>examined</b>, and its {@code next}
      * continues behind the last one examined, also when none matched (native-protocol.md 4.6).
+     * A page can therefore be empty and still have a {@code next}: stop on {@code next() == null},
+     * never on an empty {@code nodes()} ({@code all()} and {@code pages()} do that for you).
      */
     public <M, W extends Where, C extends CanFilter<W> & CollPath<M, ?>> ListReq<M> list(
             C c, java.util.function.UnaryOperator<W> where) {
@@ -187,16 +190,16 @@ public class Db {
         public long count() {
             Map<String, String> q = new LinkedHashMap<>(params);
             q.remove("after");
+            PinnedWalk walk = new PinnedWalk(q);
             long total = 0;
             while (true) {
-                JsonNode v = conn.count(true, k.index(), q);
+                JsonNode v = walk.count(conn, true, k.index());
                 total += v.path("count").asLong(0);
                 JsonNode n = v.get("next");
                 if (n == null || !n.isTextual()) {
                     return total;
                 }
-                q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
-                q.put("after", n.textValue());
+                walk.advance(v, n.textValue());
             }
         }
     }
@@ -252,7 +255,7 @@ public class Db {
      * ({@code put} operation; OliviaDB/oliviadb#115). {@code path} names the node and {@code
      * collection} gives the insert model; the key of {@code node} must be {@code path}'s. The
      * server checks the insert or update grant as applicable, and an update sets every field of
-     * {@code node} (existing children stay). Written.results()[0].op() says which it was ({@code
+     * {@code node} (an optional field that is null is cleared; existing children stay). Written.results()[0].op() says which it was ({@code
      * insert} or {@code update}). Not sent again after a lost answer (it writes).
      */
     public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> Written put(P path, C collection, N node) {
@@ -279,7 +282,11 @@ public class Db {
 
     /**
      * Insert many nodes: they are cut into chunks (at most 1000 nodes), each chunk one transaction
-     * ({@code POST /v1/txn}), all or none, so a failed chunk fails its nodes together. A chunk must fit the profile's bound
+     * ({@code POST /v1/txn}), all or none, so a failed chunk fails its nodes together. Under the
+     * default {@code txn scope aggregate} a transaction may write one aggregate record only: a chunk
+     * that holds several roots is refused (403, nothing applied) and is then sent again as one
+     * transaction for each run of nodes of the same root (give the nodes grouped by root, a root
+     * with its children, to fill the transactions; later chunks are cut that way at once). A chunk must fit the profile's bound
      * on a transaction ({@code txn scope ... max N records}): a larger one is refused (413) and its
      * nodes fail, so set {@code chunk} to the bound. The outcome
      * of every node comes back in the order given. With {@code concurrency} 1 the chunks go one
@@ -302,7 +309,13 @@ public class Db {
         }
         int size = Math.max(1, Math.min(chunk, 1000));
         int chunks = (ops.size() + size - 1) / size;
-        InsertedMany.Item[] outcomes = new InsertedMany.Item[chunks];
+        List<String> paths = new java.util.ArrayList<>();
+        ops.forEach(o -> paths.add(o.path("path").asText()));
+        InsertedMany.Item[] outcomes = new InsertedMany.Item[ops.size()];
+        // The default `txn scope aggregate` refuses a chunk that writes two aggregate records (403):
+        // it is then sent as one transaction for each run of the same root, and later chunks are
+        // cut that way at once (OliviaDB/oliviadb#269).
+        java.util.concurrent.atomic.AtomicBoolean byRoot = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
         Runnable worker = () -> {
@@ -314,15 +327,28 @@ public class Db {
                 if (i >= chunks) {
                     return;
                 }
-                ObjectNode body = Conn.object();
-                ArrayNode arr = body.putArray("ops");
-                ops.subList(i * size, Math.min(ops.size(), (i + 1) * size)).forEach(arr::add);
-                try {
-                    conn.txn(body);
-                    outcomes[i] = new InsertedMany.Item(true, true, null);
-                } catch (RuntimeException e) {
-                    stop.set(true);
-                    outcomes[i] = new InsertedMany.Item(false, true, e);
+                for (RootBatches.Result r : RootBatches.send(
+                        paths,
+                        i * size,
+                        Math.min(ops.size(), (i + 1) * size),
+                        (s, e) -> {
+                            ObjectNode body = Conn.object();
+                            ArrayNode arr = body.putArray("ops");
+                            ops.subList(s, e).forEach(arr::add);
+                            conn.txn(body);
+                        },
+                        byRoot,
+                        concurrency <= 1)) {
+                    if (!r.sent()) {
+                        continue;
+                    }
+                    if (r.error() != null) {
+                        stop.set(true);
+                    }
+                    InsertedMany.Item item = new InsertedMany.Item(r.error() == null, true, r.error());
+                    for (int k = r.start(); k < r.end(); k++) {
+                        outcomes[k] = item;
+                    }
                 }
             }
         };
@@ -344,12 +370,8 @@ public class Db {
             }
         }
         List<InsertedMany.Item> out = new java.util.ArrayList<>();
-        for (int i = 0; i < chunks; i++) {
-            int n = Math.min(ops.size(), (i + 1) * size) - i * size;
-            InsertedMany.Item item = outcomes[i] != null ? outcomes[i] : new InsertedMany.Item(false, false, null);
-            for (int k = 0; k < n; k++) {
-                out.add(item);
-            }
+        for (InsertedMany.Item item : outcomes) {
+            out.add(item != null ? item : new InsertedMany.Item(false, false, null));
         }
         return new InsertedMany(out);
     }
@@ -623,6 +645,11 @@ public class Db {
     record InsertOp(Path path, ObjectNode body) {}
 
     static InsertOp insertOp(CollPath<?, ?> c, Object n, Position position) {
+        return insertOp(c, n, position, false);
+    }
+
+    /** As above; {@code clearNulls}: an optional field that is null goes as {@code null} (a {@code put}, which writes the whole node). */
+    static InsertOp insertOp(CollPath<?, ?> c, Object n, Position position, boolean clearNulls) {
         ModelType<?> t = c.type();
         // The level is the key parts in their declared order (spec/path-keys.md, "Composite
         // keys"). The key table is a map whose iteration order is unspecified (generated code
@@ -640,7 +667,7 @@ public class Db {
         }
         String level = parts.isEmpty() ? null : Path.levelOf(parts.toArray());
         ObjectNode body = Conn.object();
-        body.set("fields", ModelType.encode(t.decl(), newFields(t, n), Conn.object()));
+        body.set("fields", ModelType.encode(t.decl(), newFields(t, n), Conn.object(), true, clearNulls));
         JsonNode pos = position == null ? null : position.json(level);
         if (pos != null) {
             body.set("position", pos);
@@ -764,10 +791,16 @@ public class Db {
             List<Map.Entry<String, NodePath<T>>> entries = List.copyOf(asked.entrySet());
             for (int i = 0; i < entries.size(); i += BATCH) {
                 var chunk = entries.subList(i, Math.min(entries.size(), i + BATCH));
-                Batch<T> batch = new BatchGet<T>(
-                                conn, chunk.stream().map(Map.Entry::getValue).toList())
-                        .asOf(page.version())
-                        .send();
+                var paths = chunk.stream().map(Map.Entry::getValue).toList();
+                Batch<T> batch;
+                try {
+                    batch = new BatchGet<T>(conn, paths).asOf(page.version()).send();
+                } catch (OliviaDbException refused) {
+                    if (!refused.refusesAsOf()) {
+                        throw refused;
+                    }
+                    batch = new BatchGet<T>(conn, paths).send();
+                }
                 for (int k = 0; k < chunk.size(); k++) {
                     Batch.Item<T> item = batch.items().get(k);
                     if (item.ok()) {
@@ -877,12 +910,51 @@ public class Db {
         }
     }
 
+    /**
+     * The pages of a count or an aggregate: each after the first reads at the first page's
+     * version, as one snapshot, when the profile allows it; when the server answers 403 for
+     * {@code as_of}, the walk goes on without it, over the data as they change
+     * (OliviaDB/oliviadb#252). An {@code as_of} the caller set is never dropped.
+     */
+    private static final class PinnedWalk {
+        private final Map<String, String> query;
+        private boolean pinning;
+
+        PinnedWalk(Map<String, String> query) {
+            this.query = query;
+            this.pinning = !query.containsKey("as_of");
+        }
+
+        JsonNode count(Conn conn, boolean lookup, String path) {
+            try {
+                return conn.count(lookup, path, query);
+            } catch (OliviaDbException refused) {
+                if (!pinning || !query.containsKey("as_of") || !refused.refusesAsOf()) {
+                    throw refused;
+                }
+                pinning = false;
+                query.remove("as_of");
+                return conn.count(lookup, path, query);
+            }
+        }
+
+        void advance(JsonNode answer, String next) {
+            if (pinning) {
+                query.putIfAbsent("as_of", Long.toUnsignedString(version(answer)));
+            }
+            query.put("after", next);
+        }
+    }
+
     /** A listing. */
     public static final class ListReq<M> implements Request<Page<M>> {
         private final Conn conn;
         private final Path path;
         private final BiFunction<JsonNode, Function<String, List<ModelType.Numbered>>, M> decode;
         private final Map<String, String> params = new LinkedHashMap<>();
+
+        /** The {@code as_of} of {@link #params} may be dropped when the profile does not allow it. */
+        private boolean softAsOf;
 
         private final Integer grant;
 
@@ -937,6 +1009,20 @@ public class Db {
 
         public ListReq<M> asOf(long v) {
             params.put("as_of", Long.toUnsignedString(v));
+            softAsOf = false;
+            return this;
+        }
+
+        /**
+         * Reads at version {@code v} when the profile allows reads as of a version, and the current
+         * data when it does not ({@code as_of allowed} is missing: the server answers 403): for a
+         * continuation that wants its first page's snapshot but must also work on a normal profile
+         * (OliviaDB/oliviadb#252). Once the profile has refused, the following pages are not
+         * pinned either, so the walk sees the data as they change.
+         */
+        public ListReq<M> asOfIfAllowed(long v) {
+            params.put("as_of", Long.toUnsignedString(v));
+            softAsOf = true;
             return this;
         }
 
@@ -953,16 +1039,16 @@ public class Db {
         public long count() {
             Map<String, String> q = new LinkedHashMap<>(params);
             q.remove("after");
+            PinnedWalk walk = new PinnedWalk(q);
             long total = 0;
             while (true) {
-                JsonNode v = conn.count(false, path.text(), q);
+                JsonNode v = walk.count(conn, false, path.text());
                 total += v.path("count").asLong(0);
                 JsonNode n = v.get("next");
                 if (n == null || !n.isTextual()) {
                     return total;
                 }
-                q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
-                q.put("after", n.textValue());
+                walk.advance(v, n.textValue());
             }
         }
 
@@ -1053,8 +1139,9 @@ public class Db {
             q.put("aggregate", op + ":" + field);
             RuntimeException failed = null;
             String last = null;
+            PinnedWalk walk = new PinnedWalk(q);
             while (true) {
-                JsonNode v = conn.count(false, path.text(), q);
+                JsonNode v = walk.count(conn, false, path.text());
                 JsonNode a = v.path("aggregate");
                 if (!a.isObject()) {
                     throw new DecodeException(op + " of " + field + ": no aggregate in the answer " + v);
@@ -1079,8 +1166,7 @@ public class Db {
                             "the aggregate's next did not advance: stopped instead of reading the same page again");
                 }
                 last = n.textValue();
-                q.putIfAbsent("as_of", Long.toUnsignedString(version(v)));
-                q.put("after", n.textValue());
+                walk.advance(v, n.textValue());
             }
         }
 
@@ -1099,8 +1185,10 @@ public class Db {
 
         /**
          * All matching nodes, fetched a page at a time on iteration. Further pages read at the
-         * first page's version, so the profile must allow {@code as_of} to continue. Each iterator
-         * starts an independent scan with the options set when this method was called.
+         * first page's version when the profile allows {@code as_of}; when it does not (the server
+         * answers 403), the scan goes on without it and sees the data as they change meanwhile
+         * (OliviaDB/oliviadb#252), as {@link #pages()} does. Each iterator starts an independent
+         * scan with the options set when this method was called.
          */
         public Iterable<M> all() {
             Map<String, String> initial = Map.copyOf(params);
@@ -1109,6 +1197,8 @@ public class Db {
                 private final Set<String> seen = new HashSet<>();
                 private Iterator<M> items = List.<M>of().iterator();
                 private boolean last;
+                /** Whether the scan pins its pages to the first one's version, and may stop when refused. */
+                private boolean pinning = pins();
 
                 {
                     if (query.containsKey("after")) {
@@ -1116,10 +1206,23 @@ public class Db {
                     }
                 }
 
+                private Page<M> read() {
+                    try {
+                        return readPage(query, false);
+                    } catch (OliviaDbException refused) {
+                        if (!pinning || !query.containsKey("as_of") || !refused.refusesAsOf()) {
+                            throw refused;
+                        }
+                        pinning = false;
+                        query.remove("as_of");
+                        return readPage(query, false);
+                    }
+                }
+
                 @Override
                 public boolean hasNext() {
                     while (!items.hasNext() && !last) {
-                        Page<M> page = readPage(query);
+                        Page<M> page = read();
                         String cursor = page.next();
                         if (cursor == null) {
                             last = true;
@@ -1129,7 +1232,9 @@ public class Db {
                                 throw new DecodeException(path + ": listing repeated cursor " + cursor);
                             }
                             query.put("after", cursor);
-                            query.putIfAbsent("as_of", Long.toUnsignedString(page.version()));
+                            if (pinning) {
+                                query.putIfAbsent("as_of", Long.toUnsignedString(page.version()));
+                            }
                         }
                         items = page.nodes().iterator();
                     }
@@ -1194,7 +1299,7 @@ public class Db {
                     }
                     Page<M> page;
                     try {
-                        page = readPage(query);
+                        page = readPage(query, false);
                     } catch (RuntimeException | Error e) {
                         last = true;
                         throw e;
@@ -1229,24 +1334,48 @@ public class Db {
 
         @Override
         public Page<M> send() {
-            return readPage(params);
+            return readPage(params, pins());
         }
 
         @Override
         public CompletableFuture<Page<M>> sendAsync() {
             Map<String, String> query = Map.copyOf(params);
+            boolean pin = pins();
             return Async.compose(
-                    conn.readAsync(path, query, true), v -> conn.decodeAsync(layouts -> page(v, layouts, query)));
+                    conn.readAsync(path, query, true), v -> conn.decodeAsync(layouts -> page(v, layouts, query, pin)));
         }
 
-        private Page<M> readPage(Map<String, String> query) {
+        /** Whether the continuations pin the version they read the first page at (the caller named none). */
+        private boolean pins() {
+            return softAsOf || !params.containsKey("as_of");
+        }
+
+        /**
+         * {@code pin}: the continuation of this page reads at its version, and a 403 that says the
+         * profile does not allow {@code as_of} makes the read again without it, then no page pins
+         * (OliviaDB/oliviadb#252). An {@code as_of} the caller set is not dropped.
+         */
+        private Page<M> readPage(Map<String, String> query, boolean pin) {
             Map<String, String> sent = Map.copyOf(query);
-            return page(conn.read(path, sent, true), conn::layoutFields, sent);
+            try {
+                return page(conn.read(path, sent, true), conn::layoutFields, sent, pin);
+            } catch (OliviaDbException refused) {
+                if (!pin || !sent.containsKey("as_of") || !refused.refusesAsOf()) {
+                    throw refused;
+                }
+                Map<String, String> current = new LinkedHashMap<>(sent);
+                current.remove("as_of");
+                Map<String, String> unpinned = Map.copyOf(current);
+                return page(conn.read(path, unpinned, true), conn::layoutFields, unpinned, false);
+            }
         }
 
         /** The page, with what continues it: the same query after its {@code next}, at its version. */
         private Page<M> page(
-                JsonNode v, Function<String, List<ModelType.Numbered>> layouts, Map<String, String> query) {
+                JsonNode v,
+                Function<String, List<ModelType.Numbered>> layouts,
+                Map<String, String> query,
+                boolean pin) {
             List<M> nodes = new ArrayList<>();
             for (JsonNode n : v.path("nodes")) {
                 nodes.add(decode.apply(n, layouts));
@@ -1257,8 +1386,10 @@ public class Db {
             return new Page<>(List.copyOf(nodes), cursor, version, () -> {
                 Map<String, String> following = new LinkedHashMap<>(query);
                 following.put("after", cursor);
-                following.putIfAbsent("as_of", Long.toUnsignedString(version));
-                return readPage(following);
+                if (pin) {
+                    following.putIfAbsent("as_of", Long.toUnsignedString(version));
+                }
+                return readPage(following, pin);
             });
         }
     }
@@ -1320,6 +1451,17 @@ public class Db {
         String from = "now";
 
         Watched(Conn conn, List<CanWatch<C>> paths) {
+            // A level %2A is the key "*" as a literal, which no wildcard grant matches: the
+            // server accepts the watch and nothing arrives (OliviaDB/oliviadb#311).
+            for (CanWatch<C> p : paths) {
+                for (String level : p.path().text().split("/", -1)) {
+                    if ("%2A".equals(level)) {
+                        throw new IllegalArgumentException("watch " + p.path().text()
+                                + ": a level %2A is the key \"*\" as a literal, which matches nothing a wildcard"
+                                + " would; name a wildcard with a pattern (Customer.any().accounts().any())");
+                    }
+                }
+            }
             this.conn = conn;
             this.paths = paths;
         }

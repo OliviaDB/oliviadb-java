@@ -204,7 +204,7 @@ final class AggregateScrollSupport {
                     + "' or continuation cursor '" + CURSOR_KEY + "'");
         }
         if (AsOfInterceptor.version() == null && keys.get(VERSION_KEY) instanceof Long snapshotVersion) {
-            request.asOf(snapshotVersion);
+            request.asOfIfAllowed(snapshotVersion);
         }
     }
 

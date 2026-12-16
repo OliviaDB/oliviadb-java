@@ -103,6 +103,12 @@ public final class Values {
         }
         try {
             LocalDate d = LocalDate.parse(m.group(1));
+            // 24:61:99 was added up to the next day instead of refused (OliviaDB/oliviadb#341).
+            if (Integer.parseInt(m.group(2)) > 23
+                    || Integer.parseInt(m.group(3)) > 59
+                    || Integer.parseInt(m.group(4)) > 59) {
+                return null;
+            }
             String frac = m.group(5) == null ? "" : m.group(5);
             long us = Long.parseLong((frac + "000000").substring(0, 6));
             long secs = d.toEpochDay() * 86400

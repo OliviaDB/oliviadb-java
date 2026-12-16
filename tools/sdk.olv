@@ -51,6 +51,19 @@ profile sdk for service "sdk-agent" {
   watch  Shelf/*
 }
 
+// An ordinary service profile: no `as_of allowed`, and a small page, so that a read of the whole
+// listing continues past the first page (the Spring Data repositories must work on it;
+// OliviaDB/oliviadb#252).
+profile sdk-plain for service "sdk-plain" {
+  consistency strong
+
+  get    Shelf/{id}/**
+  list   Shelf limit 3
+  insert Shelf
+  update Shelf/{id}           fields(label, count)
+  delete Shelf/{id}
+}
+
 // Proposals (core docs/proposals.md): an agent proposes, a service approves.
 profile sdk-proposer for agent "sdk-proposer" {
   txn scope cross max 3 records

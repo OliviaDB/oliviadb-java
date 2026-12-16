@@ -286,7 +286,7 @@ final class AggregateDerivedQuery<M, ID> implements RepositoryQuery {
     }
 
     private Stream<M> streamRemainder(String nextCursor, String upper, long version, int maxResults) {
-        Db.ListReq<M> cont = listing(maxResults).afterNext(nextCursor).asOf(version);
+        Db.ListReq<M> cont = listing(maxResults).afterNext(nextCursor).asOfIfAllowed(version);
         if (upper != null) {
             cont.to(upper);
         }
@@ -314,7 +314,7 @@ final class AggregateDerivedQuery<M, ID> implements RepositoryQuery {
         Stream<M> rest = first.next() == null
                 ? Stream.empty()
                 : mapping.streamVersioned(
-                        listing(maxResults).afterNext(first.next()).to(to).asOf(first.version()));
+                        listing(maxResults).afterNext(first.next()).to(to).asOfIfAllowed(first.version()));
         Stream<M> firstNodes = first.nodes().stream().map(m -> mapping.applyVersion(m, first.version()));
         try (Stream<M> roots = Stream.concat(Stream.concat(lower.stream(), firstNodes), rest)) {
             return roots.limit(maxResults).toList();
