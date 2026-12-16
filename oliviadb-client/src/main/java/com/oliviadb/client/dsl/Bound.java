@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.client.dsl;
 
+import com.oliviadb.client.OliviaDbException;
+
 /** A numeric update result, available as a key to later operations in the same transaction. */
 public final class Bound<T extends Number> {
     private final Txn txn;
@@ -8,6 +10,8 @@ public final class Bound<T extends Number> {
     private final int operation;
     private final AddedField<?, T> field;
     private volatile T value;
+    private volatile boolean resultsOmitted;
+    private volatile long committedVersion;
 
     Bound(Txn txn, String name, int operation, AddedField<?, T> field) {
         this.txn = txn;
@@ -16,9 +20,20 @@ public final class Bound<T extends Number> {
         this.field = field;
     }
 
-    /** The result of the add. Only available after the transaction commits. */
+    /**
+     * The result of the add. Only available after the transaction commits.
+     *
+     * @return the value the server bound
+     * @throws OliviaDbException.OutcomeUnknownException when the transaction committed but the
+     *     server left its per-operation results out of the answer ({@code results_omitted}): the
+     *     write is applied and must not be sent again; read the data back for the value
+     */
     public T value() {
         T result = value;
+        if (result == null && resultsOmitted) {
+            throw OliviaDbException.committedResultsUnknown(
+                    committedVersion, "the bound value of " + field.name() + " is not in the answer");
+        }
         if (result == null) {
             throw new IllegalStateException("the transaction has not returned the bound value of " + field.name());
         }
@@ -33,6 +48,13 @@ public final class Bound<T extends Number> {
     }
 
     void resolve(Written answer) {
+        if (answer.resultsOmitted()) {
+            // The write is committed; only the values are missing. Not an error of the commit
+            // (a generic retry would send a committed write again): value() says so.
+            committedVersion = answer.version();
+            resultsOmitted = true;
+            return;
+        }
         T decoded = operation >= answer.results().size()
                 ? null
                 : field.decode(

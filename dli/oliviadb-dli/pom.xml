@@ -27,6 +27,10 @@
     <developerConnection>scm:git:https://github.com/OliviaDB/oliviadb-java.git</developerConnection>
     <url>https://github.com/OliviaDB/oliviadb-java</url>
   </scm>
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/OliviaDB/oliviadb/issues</url>
+  </issueManagement>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

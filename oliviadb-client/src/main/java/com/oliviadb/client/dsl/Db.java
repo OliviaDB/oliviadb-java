@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -377,7 +378,7 @@ public class Db {
     }
 
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
-        return written(conn.write("PATCH", p.path(), patch.body(p.type())));
+        return written(conn.write("PATCH", stable(p), patch.body(p.type())));
     }
 
     /** {@code update(path, a -> a.setStatus(..).addBalance(..))}: the patch from an empty one. */
@@ -387,7 +388,7 @@ public class Db {
 
     /** Delete a node immediately, failing if it does not exist. */
     public <M, P extends CanDelete & NodePath<M>> Written delete(P p) {
-        return written(conn.write("DELETE", p.path(), Conn.object()));
+        return written(conn.write("DELETE", stable(p), Conn.object()));
     }
 
     /** Delete a node immediately. A missing node deletes nothing instead of answering 404. */
@@ -484,8 +485,11 @@ public class Db {
     /**
      * Operations as one transaction, all or none: {@code f} collects them (reads in it are sent at
      * once), then they are sent as one {@code POST /v1/txn}. A failed {@code unchangedSince} or
-     * {@code updateChecked} can run {@code f} again, at most {@link #TXN_RETRIES} times. A failed
-     * field check is returned without retrying. No operations return a write with version zero
+     * {@code updateChecked} can run {@code f} again, at most {@link #TXN_RETRIES} times, so {@code f}
+     * <b>may run more than once</b> ({@link Txn#attempt()} is the number of the run): keep side
+     * effects (mail, files, metrics) out of it and do them after {@code txn} returns; {@code
+     * txnValue(f, retries)} sets the count ({@code 0}: one run, never again). {@link Txn#get} is a
+     * plain read, not part of the transaction. A failed field check is returned without retrying. No operations return a write with version zero
      * and no results, without contacting the server.
      */
     public Written txn(Consumer<Txn> f) {
@@ -515,7 +519,7 @@ public class Db {
             throw new IllegalArgumentException("retries must be nonnegative");
         }
         for (int remaining = retries; ; remaining--) {
-            Txn t = new Txn(this);
+            Txn t = new Txn(this, retries - remaining + 1);
             T value = f.apply(t);
             try {
                 return new Written.Done<>(value, sendTxn(t));
@@ -533,13 +537,33 @@ public class Db {
         }
     }
 
+    /**
+     * Daemon threads of the transaction functions {@link #txnValueAsync} runs when the caller gives
+     * no executor: a function may read ({@code t.get}) and so block its thread, which must not be a
+     * thread of {@code ForkJoinPool.commonPool()}, shared by the whole JVM (parallel streams,
+     * other futures): a handful of such functions would stall them all.
+     */
+    private static final Executor TXN_WORKERS = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "oliviadb-txn");
+        t.setDaemon(true);
+        return t;
+    });
+
     /** Like {@link #txn}, assembling and committing without blocking the caller. */
     public CompletableFuture<Written> txnAsync(Consumer<Txn> f) {
+        return txnAsync(f, TXN_WORKERS);
+    }
+
+    /** Like {@link #txnAsync(Consumer)}; the function runs on {@code executor}. */
+    public CompletableFuture<Written> txnAsync(Consumer<Txn> f, Executor executor) {
         return Async.map(
-                txnValueAsync(t -> {
-                    f.accept(t);
-                    return null;
-                }),
+                txnValueAsync(
+                        t -> {
+                            f.accept(t);
+                            return null;
+                        },
+                        TXN_RETRIES,
+                        executor),
                 Written.Done::written);
     }
 
@@ -549,24 +573,45 @@ public class Db {
     }
 
     /**
-     * Assembles a transaction on a worker; reads made inside the function still block that worker.
-     * Each unchanged-precondition retry collects a new transaction. A timeout or cancellation
-     * does not roll back a write; verify its outcome before trying it again.
+     * Assembles a transaction on a worker thread of this library (not the JVM's common pool);
+     * reads made inside the function still block that worker. {@code f} <b>may run more than
+     * once</b>: each unchanged-precondition retry collects a new transaction, so keep side effects
+     * out of it. A timeout or cancellation does not roll back a write; verify its outcome before
+     * trying it again.
      */
     public <T> CompletableFuture<Written.Done<T>> txnValueAsync(Function<Txn, T> f, int retries) {
+        return txnValueAsync(f, retries, TXN_WORKERS);
+    }
+
+    /**
+     * Like {@link #txnValueAsync(Function, int)}, with the function (and every run of it after an
+     * unchanged-precondition retry) on {@code executor}: give one that may block.
+     */
+    public <T> CompletableFuture<Written.Done<T>> txnValueAsync(Function<Txn, T> f, int retries, Executor executor) {
         if (retries < 0) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("retries must be nonnegative"));
         }
+        java.util.Objects.requireNonNull(executor, "executor");
         var result = new CompletableFuture<Written.Done<T>>();
-        CompletableFuture.runAsync(() -> txnAttempt(f, retries, result));
+        try {
+            executor.execute(() -> txnAttempt(f, retries, retries, result, executor));
+        } catch (RuntimeException rejected) {
+            result.completeExceptionally(rejected);
+        }
         return result;
     }
 
-    private <T> void txnAttempt(Function<Txn, T> f, int remaining, CompletableFuture<Written.Done<T>> result) {
+    private <T> void txnAttempt(
+            Function<Txn, T> f,
+            int retries,
+            int remaining,
+            CompletableFuture<Written.Done<T>> result,
+            Executor executor) {
+        int attempt = retries - remaining + 1;
         if (result.isDone()) {
             return;
         }
-        Txn t = begin();
+        Txn t = new Txn(this, attempt);
         try {
             T value = f.apply(t);
             if (result.isDone()) {
@@ -586,8 +631,8 @@ public class Db {
                 if (cause == null) {
                     result.complete(new Written.Done<>(value, answer));
                 } else if (remaining > 0 && cause instanceof OliviaDbException e && retryUnchanged(t, e)) {
-                    CompletableFuture.delayedExecutor(retryDelay(), TimeUnit.MILLISECONDS)
-                            .execute(() -> txnAttempt(f, remaining - 1, result));
+                    CompletableFuture.delayedExecutor(retryDelay(), TimeUnit.MILLISECONDS, executor)
+                            .execute(() -> txnAttempt(f, retries, remaining - 1, result, executor));
                 } else {
                     result.completeExceptionally(cause);
                 }
@@ -612,8 +657,37 @@ public class Db {
                         .anyMatch(op -> "unchanged".equals(op.path("op").asText()));
     }
 
+    /**
+     * The path of a node, checked to name the node's type (a path taken from a request body must
+     * not steer a typed call to another type or level, OliviaDB/oliviadb#343).
+     *
+     * @throws IllegalArgumentException when it names another type or level
+     */
+    static Path typed(NodePath<?> p) {
+        return p.path().requireType(p.type().tpath(), true);
+    }
+
+    /**
+     * The path of a node a write names: {@link #typed}, and not by position. A twin addressed
+     * {@code Twin.at(n)} ({@code @n} in the path) is whichever is the n-th when the write arrives,
+     * so two concurrent "delete the first note" delete two notes; a write names the twin by its
+     * ordinal ({@code Twin.ord}, stable), which a read gives (OliviaDB/oliviadb#352).
+     *
+     * @throws IllegalArgumentException for another type or level, or a position
+     */
+    static Path stable(NodePath<?> p) {
+        Path path = typed(p);
+        if (path.text().contains("@")) {
+            throw new IllegalArgumentException(path.text()
+                    + ": a write cannot address a twin by position (@n): it is whichever is n-th when the write"
+                    + " arrives, and a concurrent insert or delete makes it another one; read the twin and use"
+                    + " its ordinal (Twin.ord)");
+        }
+        return path;
+    }
+
     <M> Versioned<M> readOne(NodePath<M> p, Map<String, String> params) {
-        JsonNode v = conn.read(p.path(), params, false);
+        JsonNode v = conn.read(typed(p), params, false);
         return new Versioned<>(p.type().decode(v, conn::layoutFields), version(v));
     }
 
@@ -749,13 +823,13 @@ public class Db {
         /** Asynchronously read the model and its version. */
         public CompletableFuture<Versioned<M>> sendVersionedAsync() {
             return Async.compose(
-                    conn.readAsync(p.path(), Map.copyOf(params), false),
+                    conn.readAsync(typed(p), Map.copyOf(params), false),
                     v -> conn.decodeAsync(layouts -> new Versioned<>(p.type().decode(v, layouts), version(v))));
         }
 
         /** The model and the version it was read at. */
         public Versioned<M> sendVersioned() {
-            JsonNode v = conn.read(p.path(), params, false);
+            JsonNode v = conn.read(typed(p), params, false);
             return new Versioned<>(p.type().decode(v, conn::layoutFields), version(v));
         }
     }
@@ -1458,7 +1532,8 @@ public class Db {
                     if ("%2A".equals(level)) {
                         throw new IllegalArgumentException("watch " + p.path().text()
                                 + ": a level %2A is the key \"*\" as a literal, which matches nothing a wildcard"
-                                + " would; name a wildcard with a pattern (Customer.any().accounts().any())");
+                                + " would; name a wildcard with a pattern (Customer.any().accounts().any(); .any() below the root"
+                                + " needs code generated by oliviadb codegen 0.5.4 or later)");
                     }
                 }
             }

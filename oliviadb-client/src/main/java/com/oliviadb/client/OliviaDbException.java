@@ -221,6 +221,26 @@ public class OliviaDbException extends RuntimeException {
         }
     }
 
+    /**
+     * A write that is committed (at {@code version}) whose answer did not carry what the caller
+     * asked for (the server left the per-operation results out, {@code results_omitted}). It is
+     * an {@link OutcomeUnknownException}, never retryable: the write is applied, so sending it
+     * again would write twice.
+     *
+     * @param version the version the write committed at
+     * @param detail what is missing
+     * @return the exception to throw where the missing value is asked for
+     */
+    public static OutcomeUnknownException committedResultsUnknown(long version, String detail) {
+        JsonNode p = synthetic(
+                "outcome-unknown",
+                "the write is committed (version " + version + ") but " + detail
+                        + " (results_omitted): do not send it again, read the data back",
+                false);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) p).put("version", version);
+        return new OutcomeUnknownException(504, p, null);
+    }
+
     static OliviaDbException outcomeUnknown(String detail, Throwable cause) {
         return new OutcomeUnknownException(504, synthetic("outcome-unknown", detail, false), cause);
     }

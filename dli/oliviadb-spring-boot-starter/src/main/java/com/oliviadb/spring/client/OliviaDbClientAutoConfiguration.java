@@ -262,6 +262,34 @@ public class OliviaDbClientAutoConfiguration {
         throw new IllegalArgumentException("oliviadb.client.native-address: expected host:port");
     }
 
+    /**
+     * Declares the {@code Db} bean as the class of {@code oliviadb.client.db-class}, not as {@code Db}:
+     * Spring matches an injection point on the type the definition declares until the bean exists, so
+     * a generated {@code BankNativeDb} could not be injected into a bean created before it
+     * (OliviaDB/oliviadb#317).
+     */
+    @Bean
+    static org.springframework.beans.factory.config.BeanFactoryPostProcessor oliviaDbBeanType(
+            org.springframework.core.env.Environment env) {
+        return beanFactory -> {
+            String name = org.springframework.boot.context.properties.bind.Binder.get(env)
+                    .bind("oliviadb.client.db-class", String.class)
+                    .orElse(null);
+            if (!StringUtils.hasText(name) || !beanFactory.containsBeanDefinition("oliviaDb")) {
+                return;
+            }
+            if (beanFactory.getBeanDefinition("oliviaDb")
+                    instanceof org.springframework.beans.factory.support.RootBeanDefinition root) {
+                try {
+                    root.setTargetType(org.springframework.util.ClassUtils.forName(
+                            name, org.springframework.util.ClassUtils.getDefaultClassLoader()));
+                } catch (ClassNotFoundException | LinkageError e) {
+                    // The bean method reports it, with the property's name.
+                }
+            }
+        };
+    }
+
     /** The generated Db of {@code db-class} (or Db), on the native connection when there is one. */
     @Bean
     @ConditionalOnMissingBean(Db.class)

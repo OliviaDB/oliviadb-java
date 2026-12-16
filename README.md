@@ -110,6 +110,17 @@ updates and deletes run immediately and return `Written`. Typed transactions can
 values and bind an atomic increment as the key of a later insert; see
 [typed transactions](oliviadb-client/README.md#typed-transactions).
 
+`db.txn(f)` and `txnValue(f)` run `f` again after a failed `unchangedSince` or `updateChecked`, so
+`f` **may run several times** (`t.attempt()` is the number of the run, from 1; `txnValue(f,
+retries)` sets how often, `0` for one run): keep mail, files and metrics out of it. `t.get` is a
+plain read of the newest version, not part of the transaction. `txnAsync` and `txnValueAsync` run
+`f` on a thread of their own, not of the JVM's common pool, or on the `Executor` you give them
+(`txnValueAsync(f, retries, executor)`); a read inside `f` blocks that thread. A transaction that
+committed but whose answer left the per-operation results out (`results_omitted`) returns
+normally; `Bound.value()` then throws `OliviaDbException.OutcomeUnknownException` (committed, not
+to be sent again). A typed path must name its type, and a write cannot address an ordered child by
+position (`Twin.at(n)`): both are refused with `IllegalArgumentException`; give `Twin.ord(...)`.
+
 A watch is a batch of changes over HTTP and a stream over the native protocol, and the generated
 classes keep them apart: `BankHttpDb.watch(..).send()` and `BankNativeDb.watch(..).stream()` (both
 generated for a profile that grants a watch). `watch(..).send()` over a native connection does not

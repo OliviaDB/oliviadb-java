@@ -290,6 +290,9 @@ public final class OliviaDbClient implements AutoCloseable {
         return result;
     }
 
+    private static final System.Logger LOG = System.getLogger("com.oliviadb.client");
+    private final java.util.concurrent.atomic.AtomicBoolean warned429 = new java.util.concurrent.atomic.AtomicBoolean();
+
     private void sendAttempt(
             java.util.concurrent.CompletableFuture<JsonNode> result,
             String method,
@@ -366,16 +369,31 @@ public final class OliviaDbClient implements AutoCloseable {
                         }
                         lastRefusal = ex;
                         next(resp.headers().firstValue("oliviadb-primary").orElse(null));
-                        // A move to another node is tried at once; the same node after its Retry-After.
-                        delay = following % n == 0
-                                ? Math.max(
-                                        100L,
-                                        1000L
-                                                * resp.headers()
-                                                        .firstValueAsLong("retry-after")
-                                                        .orElse(1)
-                                                * Math.max(1, following / n))
-                                : 0;
+                        // A move to another node is tried at once; the same node after its Retry-After, or
+                        // after the exact wait of retry-after-ms (a 429's whole seconds are rounded up).
+                        if (resp.statusCode() == 429 && warned429.compareAndSet(false, true)) {
+                            LOG.log(
+                                    System.Logger.Level.WARNING,
+                                    "{0} {1}: 429 rate-limited by the server (http_limits); waiting before sending"
+                                            + " again. Set http_limits on the server for a benchmark or an"
+                                            + " internal service.",
+                                    method,
+                                    path);
+                        }
+                        long exact = resp.headers()
+                                .firstValueAsLong("retry-after-ms")
+                                .orElse(-1);
+                        delay = exact >= 0
+                                ? exact
+                                : following % n == 0
+                                        ? Math.max(
+                                                100L,
+                                                1000L
+                                                        * resp.headers()
+                                                                .firstValueAsLong("retry-after")
+                                                                .orElse(1)
+                                                        * Math.max(1, following / n))
+                                        : 0;
                     }
                     RetryEvent event = new RetryEvent(
                             method,

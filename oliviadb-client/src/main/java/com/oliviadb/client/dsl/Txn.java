@@ -26,6 +26,7 @@ public final class Txn {
         }
     };
     private boolean sent;
+    private final int attempt;
     final List<Bound<?>> bindings = new ArrayList<>();
 
     /** Seal the transaction as it is sent; a second send of it is an error too. */
@@ -37,10 +38,31 @@ public final class Txn {
     }
 
     Txn(Db db) {
-        this.db = db;
+        this(db, 1);
     }
 
-    /** Read a node now; its version is what {@link #unchangedSince} takes. */
+    Txn(Db db, int attempt) {
+        this.db = db;
+        this.attempt = attempt;
+    }
+
+    /**
+     * The number of the run of the function in {@link Db#txnValue} (1, then 2, ... after each
+     * unchanged-precondition retry): a function that is run again sees it, and must not repeat
+     * side effects.
+     *
+     * @return the run's number, from 1
+     */
+    public int attempt() {
+        return attempt;
+    }
+
+    /**
+     * Read a node now; its version is what {@link #unchangedSince} takes. The read is <b>not part
+     * of the transaction</b>: it is the newest version at this moment, and the commit does not
+     * depend on it unless the function gives the version to {@link #unchangedSince} (or uses
+     * {@link #updateChecked}, which does).
+     */
     public <M, P extends CanGet & NodePath<M>> Versioned<M> get(P p) {
         return db.readOne(p, Map.of());
     }
@@ -99,7 +121,7 @@ public final class Txn {
         String name = "b" + index;
         ObjectNode o = Conn.object()
                 .put("op", "update")
-                .put("path", path.path().text())
+                .put("path", Db.stable(path).text())
                 .setAll(body);
         o.putObject("as").put(name, field.name());
         Bound<T> bound = new Bound<>(this, name, index, field);
@@ -109,7 +131,8 @@ public final class Txn {
     }
 
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> void updateWith(P p, X patch) {
-        ObjectNode o = Conn.object().put("op", "update").put("path", p.path().text());
+        ObjectNode o =
+                Conn.object().put("op", "update").put("path", Db.stable(p).text());
         o.setAll(patch.body(p.type()));
         ops.add(o);
     }
@@ -120,11 +143,14 @@ public final class Txn {
     }
 
     public <M, P extends CanDelete & NodePath<M>> void delete(P p) {
-        ops.add(Conn.object().put("op", "delete").put("path", p.path().text()));
+        ops.add(Conn.object().put("op", "delete").put("path", Db.stable(p).text()));
     }
 
     public <M, P extends CanDelete & NodePath<M>> void deleteIfExists(P p) {
-        ops.add(Conn.object().put("op", "delete").put("path", p.path().text()).put("if_exists", true));
+        ops.add(Conn.object()
+                .put("op", "delete")
+                .put("path", Db.stable(p).text())
+                .put("if_exists", true));
     }
 
     /** The transaction applies only if the node is as it was at version {@code v} (412 otherwise). */
@@ -146,6 +172,7 @@ public final class Txn {
      */
     public <M, X extends Patch, P extends CanGet & CanUpdate<X> & NodePath<M>> void updateChecked(
             P p, UnaryOperator<M> f) {
+        Db.stable(p);
         Versioned<M> before = db.readOne(p, Map.of());
         M after = f.apply(before.model());
         p.type().refuseUnwritableChange(before.model(), after);

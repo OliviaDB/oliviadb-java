@@ -105,4 +105,14 @@ final class Native {
     static native long callLayout(long prog, int pcb, String json, int variant);
 
     static native long exportJson(long sys, String dbd, long version, String path);
+
+    /**
+     * C ABI 20: replace the content of database {@code dbd} with the segments, name and image each,
+     * in hierarchic sequence ({@code checkOnly} non-zero: validate only); the segment count, or -1.
+     */
+    static native long replaceRecords(
+            long sys, String dbd, String[] segments, byte[][] images, int runtime, int checkOnly);
+
+    /** C ABI 20: the committed segments in hierarchic sequence as name ({@code String}), image ({@code byte[]}), ...; null on failure. */
+    static native Object[] exportRecords(long sys, String dbd);
 }

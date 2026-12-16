@@ -286,5 +286,7 @@ too. A route that fails throws `OliviaDbException`; an `Ack` is always a success
 
 * Documentation: <https://docs.olivia-db.com/>
 * Repository: <https://github.com/OliviaDB/oliviadb-java>
+* Changelog of this module: <https://github.com/OliviaDB/oliviadb-java/blob/main/CHANGELOG.md>
+* Release notes of the server: <https://github.com/OliviaDB/oliviadb/releases>
 
 Licence: Apache-2.0.

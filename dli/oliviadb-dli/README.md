@@ -16,6 +16,25 @@ try (OliviaDbSystem sys = OliviaDbSystem.open(Path.of("store"))) {
 }
 ```
 
+## Replace a whole database in one call
+
+A host that sets a database to a given content before a program runs (a test harness seeding it
+for each case, a reorganisation reloading it) gives the segments in hierarchic sequence:
+
+```java
+var records = List.of(new SegmentRecord("CUST", image1), new SegmentRecord("ACCT", image2));
+sys.checkRecords("BANKDB", records, Runtime.ASCII_BE);    // validates, writes nothing; the count
+sys.replaceRecords("BANKDB", records, Runtime.ASCII_BE);  // the same checks, then one atomic swap
+List<SegmentRecord> rows = sys.exportRecords("BANKDB");  // the committed segments, in order
+```
+
+The records are validated first (segment names, parent types, duplicate keys, secondary index
+entries) with the database untouched; then the old content is replaced in one commit, so an
+error leaves the old content and a crash the old or the new one. Programs scheduled on the store
+may go on; their next call sees the new content. The keys are the sequence fields of the images.
+The three calls work on the library's own store, not in client mode (`IllegalStateException`),
+and need C ABI 20 (OliviaDB 0.5.5).
+
 ## Through a server (client mode)
 
 With OliviaDB 0.1.1 (C ABI 14) a program can run its calls in an `oliviadb-server` that holds the
@@ -32,6 +51,13 @@ try (OliviaDbSystem sys = OliviaDbSystem.connect("dli.example.com:7655", o)) {  
 
 `OliviaDbSystem.open` binds to a server too when `OLIVIADB_DLI_SERVER` is set. See
 <https://docs.olivia-db.com/> ("DL/I programs").
+
+## Release notes
+
+What DL/I does is the native library's, so the notes of the OliviaDB core releases
+(<https://github.com/OliviaDB/oliviadb/releases>) apply to the library in the jar. The binding's
+own changes are in [CHANGELOG.md](https://github.com/OliviaDB/oliviadb-java/blob/main/CHANGELOG.md).
+The pom names the repository (`<url>`, `<scm>`) and the issue tracker (`<issueManagement>`).
 
 ## Licence
 

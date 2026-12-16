@@ -54,10 +54,37 @@ class ErasedChangeTest {
         assertFalse(j.has("before") || j.has("after"));
     }
 
+    /**
+     * The 0.5.2 server's erased CHANGE frame ends at the parent: no node, no identity. It decodes as an
+     * erasure with an unknown identity (OliviaDB/oliviadb#308); the 0.5.4 decoder failed with "a frame shorter
+     * than its fields" at it.
+     */
     @Test
-    void aChangeWithNeitherNodeNorTheErasedFlagIsStillAnError() {
-        assertThrows(
-                NativeClient.NativeProtocolException.class,
-                () -> new NativeClient.Change(frame(0, false), Map.of()).toJson());
+    void theOldErasedFrameThatEndsAtTheParentMeansErased() {
+        for (int flags : new int[] {0, 4}) {
+            ObjectNode j = new NativeClient.Change(frame(flags, false), Map.of()).toJson();
+            assertEquals("delete", j.get("op").asText());
+            assertTrue(j.get("erased").asBoolean());
+            assertEquals("", j.get("path").asText());
+            assertEquals("agg_77_0", j.get("position").asText());
+            assertFalse(j.has("before") || j.has("after"));
+        }
+    }
+
+    @Test
+    void aTruncatedErasedFrameIsStillAnError() {
+        byte[] full = frame(4, true);
+        byte[] cut = java.util.Arrays.copyOf(full, full.length - 3);
+        assertThrows(NativeClient.NativeProtocolException.class, () -> new NativeClient.Change(cut, Map.of()).toJson());
+    }
+
+    @Test
+    void theTypedChangeCarriesErased() {
+        com.fasterxml.jackson.databind.node.ObjectNode j = new NativeClient.Change(frame(4, false), Map.of()).toJson();
+        var c = com.oliviadb.client.dsl.Change.<Object>of(j, Map.of());
+        assertTrue(c.erased());
+        assertEquals("delete", c.op());
+        assertEquals(null, c.before());
+        assertEquals(null, c.after());
     }
 }

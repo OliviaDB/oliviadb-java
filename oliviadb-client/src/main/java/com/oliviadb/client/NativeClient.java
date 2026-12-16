@@ -2908,6 +2908,23 @@ public final class NativeClient implements NativeTransport {
                     sides.add(new Object[] {bit, last});
                 }
             }
+            if (sides.isEmpty() && r.p == r.end) {
+                // The frame an erasure had before the server sent its identity (0.5.2 and older): it ends
+                // at the parent, no node and no path. It is an erasure whose identity is unknown
+                // (OliviaDB/oliviadb#308: a mixed deployment must not fail at it).
+                ObjectNode erased = F.objectNode();
+                erased.put("key", id);
+                erased.put("position", position);
+                erased.put("collection", "");
+                erased.put("path", "");
+                erased.put("type", "");
+                erased.putNull("node_key");
+                erased.put("op", op);
+                erased.set("version", intJson(new BigInteger(Long.toUnsignedString(version))));
+                erased.putNull("layout");
+                erased.put("erased", true);
+                return erased;
+            }
             if ((cflags & 4) != 0) {
                 // The data subject was erased: no node, so its identity follows the parent (spec
                 // native-protocol.md 6.2: path, type, key as JSON text). The record is the HTTP stream's

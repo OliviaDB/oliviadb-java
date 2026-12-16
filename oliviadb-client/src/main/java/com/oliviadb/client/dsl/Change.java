@@ -18,9 +18,25 @@ import java.util.Map;
  * @param version the version of the change
  * @param before the node before (null for an insert)
  * @param after the node after (null for a delete)
+ * @param erased the data subject was erased: no node can be shown ({@code before} and {@code after}
+ *     are null, {@code op} is {@code delete}, {@code path} and {@code type} are empty from a server
+ *     older than 0.5.4); a plain delete has {@code erased == false}
  */
 public record Change<C>(
-        String key, String position, String path, String type, String op, long version, C before, C after) {
+        String key,
+        String position,
+        String path,
+        String type,
+        String op,
+        long version,
+        C before,
+        C after,
+        boolean erased) {
+    /** A change that is not an erasure. */
+    public Change(String key, String position, String path, String type, String op, long version, C before, C after) {
+        this(key, position, path, type, op, version, before, after, false);
+    }
+
     /**
      * A record in the HTTP JSON form: each side decoded as a node of the record's type, key and
      * layout (the layout of the version shown last).
@@ -38,8 +54,9 @@ public record Change<C>(
             Map<String, ModelType<? extends C>> types,
             java.util.function.Function<String, java.util.List<ModelType.Numbered>> layouts) {
         String t = v.path("type").asText("");
+        boolean erased = v.path("erased").asBoolean(false);
         ModelType<? extends C> m = types.get(t);
-        if (m == null) {
+        if (m == null && !erased) {
             throw new DecodeException("a change of type " + t + ", which the generated code does not know");
         }
         String op = v.path("op").asText("");
@@ -53,8 +70,9 @@ public record Change<C>(
                 t,
                 op,
                 Db.version(v),
-                side(v, "before", m, layouts),
-                side(v, "after", m, layouts));
+                erased ? null : side(v, "before", m, layouts),
+                erased ? null : side(v, "after", m, layouts),
+                erased);
     }
 
     private static <C> C side(

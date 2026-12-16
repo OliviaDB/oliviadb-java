@@ -258,7 +258,7 @@ public final class ModelType<M> {
      * The node as this model's layout shows it ({@code spec/sdk-dsl.md} 1): as it is when written
      * with that layout; else its fields read by field number from the writer layout's fields
      * ({@code layouts}, null: none known): a field the writer's layout lacks gets the value the
-     * server showed for it or its declared default, a field the model lacks is left out, a field
+     * server showed for it, null for an optional field it did not show or else its type's default, a field the model lacks is left out, a field
      * under another name is renamed. A field whose written type conflicts with the model's is a
      * {@link SchemaMismatchException} naming it and both types.
      */
@@ -311,8 +311,15 @@ public final class ModelType<M> {
                 }
             } else {
                 // A field the writer's layout lacks: what the server showed (null for an optional
-                // field it has no value for), else its type's default.
-                out.set(n.name(), had.has(n.name()) ? had.get(n.name()) : defaultOf(n.type()));
+                // field it has no value for); an optional field it did not show has no value yet
+                // (null, not the type's default: OliviaDB/oliviadb#316); else its type's default.
+                F d = decl.get(n.name());
+                boolean optional = d != null && !d.required();
+                out.set(
+                        n.name(),
+                        had.has(n.name())
+                                ? had.get(n.name())
+                                : optional ? JsonNodeFactory.instance.nullNode() : defaultOf(n.type()));
             }
         }
         ObjectNode copy = ((ObjectNode) v).deepCopy();

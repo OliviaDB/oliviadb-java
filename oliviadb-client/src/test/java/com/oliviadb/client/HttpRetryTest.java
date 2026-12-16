@@ -208,4 +208,42 @@ class HttpRetryTest {
         assertFalse(OliviaDbClient.retrySafe("DELETE", "/v1/aggregates/A/1", null));
         assertFalse(OliviaDbClient.retrySafe("POST", "/v1/state/put", null));
     }
+
+    /**
+     * OliviaDB/oliviadb#319: a 429 carries {@code Retry-After} in whole seconds (at least 1) and the exact
+     * wait in {@code retry-after-ms}; the client waits the exact time, not a second.
+     */
+    @Test
+    void aRateLimitedRequestWaitsTheExactRetryAfterMs() throws Exception {
+        AtomicInteger seen = new AtomicInteger();
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s.createContext("/", x -> {
+            x.getRequestBody().readAllBytes();
+            boolean limited = seen.incrementAndGet() == 1;
+            byte[] b = (limited ? "{\"status\":429,\"type\":\"rate-limited\",\"retryable\":true}" : "{\"ok\":true}")
+                    .getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            if (limited) {
+                x.getResponseHeaders().add("retry-after", "1");
+                x.getResponseHeaders().add("retry-after-ms", "30");
+            }
+            x.sendResponseHeaders(limited ? 429 : 200, b.length);
+            x.getResponseBody().write(b);
+            x.close();
+        });
+        s.start();
+        servers.add(s);
+        List<Long> waits = new java.util.concurrent.CopyOnWriteArrayList<>();
+        OliviaDbClient c = OliviaDbClient.builder(
+                        List.of(URI.create("http://127.0.0.1:" + s.getAddress().getPort())))
+                .apiKey("k")
+                .timeout(Duration.ofSeconds(2))
+                .retries(2)
+                .onRetry(e -> waits.add(e.delay().toMillis()))
+                .build();
+        long t0 = System.nanoTime();
+        assertTrue(c.request("GET", "/v1/x", null).path("ok").asBoolean());
+        assertEquals(List.of(30L), waits);
+        assertTrue(Duration.ofNanos(System.nanoTime() - t0).toMillis() < 900, "slept the whole second");
+    }
 }

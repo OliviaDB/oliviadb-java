@@ -63,7 +63,7 @@ class AggregateExceptionTranslatorTest {
                 org.junit.jupiter.params.provider.Arguments.of(429, TransientDataAccessResourceException.class, true),
                 org.junit.jupiter.params.provider.Arguments.of(503, TransientDataAccessResourceException.class, true),
                 org.junit.jupiter.params.provider.Arguments.of(500, DataAccessResourceFailureException.class, false),
-                org.junit.jupiter.params.provider.Arguments.of(504, DataAccessResourceFailureException.class, false));
+                org.junit.jupiter.params.provider.Arguments.of(504, OutcomeUnknownDataAccessException.class, false));
     }
 
     @ParameterizedTest
@@ -131,5 +131,31 @@ class AggregateExceptionTranslatorTest {
                 PermissionDeniedDataAccessException.class,
                 translator.translateExceptionIfPossible(problem(403, "forbidden", "")));
         assertNull(translator.translateExceptionIfPossible(new IllegalStateException("not the server's")));
+    }
+
+    @Test
+    void aUniqueIndexRefusalNamesTheIndexAndTheExistingNode() {
+        OliviaDbException e =
+                problem(409, "conflict", "\"index\":\"entry_by_ref\",\"existing\":\"Account/A-1/Entry/5\"");
+        DuplicateIndexKeyException d =
+                assertInstanceOf(DuplicateIndexKeyException.class, AggregateExceptionTranslator.translate(e, null));
+        assertEquals("entry_by_ref", d.index());
+        assertEquals("Account/A-1/Entry/5", d.existingPath().orElseThrow());
+        assertInstanceOf(DuplicateKeyException.class, d);
+        // A 409 without an index stays a plain DuplicateKeyException.
+        assertEquals(
+                DuplicateKeyException.class,
+                AggregateExceptionTranslator.translate(problem(409, "conflict", ""), null)
+                        .getClass());
+    }
+
+    @Test
+    void aLostConnectionAfterTheSendIsOutcomeUnknownNotAResourceFailure() {
+        var lost = problem(504, "outcome-unknown", "\"retryable\":false");
+        DataAccessException spring = AggregateExceptionTranslator.translate(lost, null);
+        assertInstanceOf(OutcomeUnknownDataAccessException.class, spring);
+        assertFalse(spring instanceof DataAccessResourceFailureException);
+        assertFalse(spring instanceof TransientDataAccessException);
+        assertSame(lost, spring.getCause());
     }
 }

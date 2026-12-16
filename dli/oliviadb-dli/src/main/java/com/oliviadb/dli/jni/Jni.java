@@ -216,4 +216,13 @@ public final class Jni {
     public static long exportJson(Sys sys, String dbd, long version, String path) {
         return Native.exportJson(raw(sys), dbd, version, path);
     }
+
+    public static long replaceRecords(
+            Sys sys, String dbd, String[] segments, byte[][] images, int runtime, int checkOnly) {
+        return Native.replaceRecords(raw(sys), dbd, segments, images, runtime, checkOnly);
+    }
+
+    public static Object[] exportRecords(Sys sys, String dbd) {
+        return Native.exportRecords(raw(sys), dbd);
+    }
 }

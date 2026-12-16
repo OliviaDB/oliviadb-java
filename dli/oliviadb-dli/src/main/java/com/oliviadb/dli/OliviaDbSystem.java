@@ -217,6 +217,62 @@ public final class OliviaDbSystem implements AutoCloseable {
         return n;
     }
 
+    /** One segment of a whole database: its name and its image, as {@link #replaceRecords} takes them. */
+    public record SegmentRecord(String segment, byte[] image) {}
+
+    private long records(String what, String dbd, java.util.List<SegmentRecord> records, Runtime rt, int checkOnly) {
+        String[] names = new String[records.size()];
+        byte[][] images = new byte[records.size()][];
+        for (int i = 0; i < names.length; i++) {
+            SegmentRecord r = java.util.Objects.requireNonNull(records.get(i), "record " + i);
+            names[i] = java.util.Objects.requireNonNull(r.segment(), "segment name of record " + i);
+            images[i] = java.util.Objects.requireNonNull(r.image(), "image of record " + i);
+        }
+        long n = Jni.replaceRecords(handle, dbd, names, images, rt.code, checkOnly);
+        if (n < 0) {
+            throw new IllegalStateException(what + " " + dbd + ": " + Jni.lastError());
+        }
+        return n;
+    }
+
+    /**
+     * Replace the whole content of database {@code dbd} with {@code records} as one unit of work (C
+     * ABI 20, {@code oliviadb_replace_records}). The records are the segments in hierarchic sequence:
+     * every segment follows its parent, twins are in the order they are given (or by their sequence
+     * field), and the keys are the images' sequence fields. They are validated first (segment names,
+     * parent types, duplicate keys, secondary index entries) with the database untouched; then the
+     * old segments and the index entries they own are removed and the new ones written in one atomic
+     * commit. Any error leaves the old content, and a crash leaves the old or the new content,
+     * never a mixture. Programs scheduled on the store may go on: their next call sees the new
+     * content. {@code rt} says the character set of the images (the null value of index entries).
+     * Not in client mode ({@link IllegalStateException}). Returns the number of segments.
+     */
+    public long replaceRecords(String dbd, java.util.List<SegmentRecord> records, Runtime rt) {
+        return records("replace records", dbd, records, rt, 0);
+    }
+
+    /** Validate what {@link #replaceRecords} would load, writing nothing: the same errors, else the segment count. */
+    public long checkRecords(String dbd, java.util.List<SegmentRecord> records, Runtime rt) {
+        return records("check records", dbd, records, rt, 1);
+    }
+
+    /**
+     * The committed segments of database {@code dbd} in hierarchic sequence (C ABI 20,
+     * {@code oliviadb_export_records}): what {@link #replaceRecords} takes, so replacing a database
+     * with its own export leaves it as it is. Not in client mode.
+     */
+    public java.util.List<SegmentRecord> exportRecords(String dbd) {
+        Object[] a = Jni.exportRecords(handle, dbd);
+        if (a == null) {
+            throw new IllegalStateException("export records " + dbd + ": " + Jni.lastError());
+        }
+        java.util.List<SegmentRecord> out = new java.util.ArrayList<>(a.length / 2);
+        for (int i = 0; i + 1 < a.length; i += 2) {
+            out.add(new SegmentRecord((String) a[i], (byte[]) a[i + 1]));
+        }
+        return java.util.List.copyOf(out);
+    }
+
     /** Whether this node registers layouts (false on a standby or a promoted standby). */
     public OliviaDbSystem layoutRegistration(boolean allowed) {
         check(Jni.setLayoutRegistration(handle, allowed ? 1 : 0), "layout registration");

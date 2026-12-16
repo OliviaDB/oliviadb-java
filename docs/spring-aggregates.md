@@ -79,12 +79,13 @@ repository, and in a `@Repository` bean (the starter registers an
 | --- | --- |
 | 403 | `PermissionDeniedDataAccessException` |
 | 404 | `DataRetrievalFailureException` |
-| 409 | `DuplicateKeyException` |
+| 409 | `DuplicateKeyException`; one that a unique index refused is a `DuplicateIndexKeyException` (a subtype) with `index()` and `existingPath()` |
 | 412, 410 | `OptimisticLockingFailureException`: the node changed since it was read, or the version is older than the history kept |
 | 412 of a failed `check` | `ConditionFailedException`, a subtype of the one above, with `field()`, `path()` and `expected()`. A refusal of the data ("account closed", "insufficient funds"), not a lost update: catch it first |
 | 400, 413, 422 | `InvalidDataAccessApiUsageException` |
 | 429, 503 | `TransientDataAccessResourceException`: nothing was applied, try again later |
-| others, 504 | `DataAccessResourceFailureException` (504: the outcome is unknown, read before writing again) |
+| 504, a connection lost after the request was sent | `OutcomeUnknownDataAccessException`: the write may have been applied; read before writing again. Not transient, not a `DataAccessResourceFailureException`: a retry can apply it twice |
+| others | `DataAccessResourceFailureException` |
 
 ## Spring Data repositories
 
@@ -196,6 +197,20 @@ to generate `<Aggregate>Repository` interfaces and a `<Schema>Repositories`
 `@Configuration` class with `AggregateMapping` beans for every root aggregate
 whose profile grants full CRUD. Child collection changes still go through
 `AggregateTemplate`.
+
+The generated `@Configuration` names its beans after the aggregates
+(`customerMapping`, `customerRepository`), so they can collide with beans of
+the application. A bean of your own with the same name (`@Component
+CustomerMapping`) fails the start with `BeanDefinitionOverrideException`: give
+yours another name (`@Component("customerMappingOfMine")`). The generated
+package is a sub-package of the one you scan: put `@EnableAggregateRepositories`
+on one class of the parent package only (`basePackageClasses` naming two
+repositories of the same generated package registers each of them twice), and
+exclude the generated package from component scanning
+(`@ComponentScan(excludeFilters = ...)`) when it holds beans you declare
+yourself. The `Db` bean has the class of `oliviadb.client.db-class` (for
+example the generated `BankNativeDb`), so that class can be injected, and
+`Db` too. OliviaDB/oliviadb#317.
 
 ### Testing with `@ServiceConnection`
 

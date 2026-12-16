@@ -23,7 +23,8 @@ import org.springframework.dao.support.PersistenceExceptionTranslator;
  * <ul>
  *   <li>403: {@link PermissionDeniedDataAccessException};
  *   <li>404: {@link DataRetrievalFailureException};
- *   <li>409: {@link DuplicateKeyException};
+ *   <li>409: {@link DuplicateKeyException}; one that a unique index refused is a {@link
+ *       DuplicateIndexKeyException} with the index and the existing node's path;
  *   <li>412: {@link ConditionFailedException} for a failed {@code check}, else {@link
  *       OptimisticLockingFailureException} (a node changed since it was read);
  *   <li>410 (a version older than the history kept): {@link OptimisticLockingFailureException}, the
@@ -32,8 +33,9 @@ import org.springframework.dao.support.PersistenceExceptionTranslator;
  *       large: sending it again does not help);
  *   <li>429, 503: {@link TransientDataAccessResourceException} (the request was not applied; sending
  *       it again later is safe);
- *   <li>any other status, a timeout or a lost connection (504, outcome unknown): {@link
- *       DataAccessResourceFailureException}, whose cause says which.
+ *   <li>504 and a connection lost after the request was sent (the write may have been applied):
+ *       {@link OutcomeUnknownDataAccessException}, never a retry;
+ *   <li>any other status: {@link DataAccessResourceFailureException}, whose cause says which.
  * </ul>
  *
  * The {@link OliviaDbException} is the cause of each.
@@ -57,10 +59,16 @@ public final class AggregateExceptionTranslator implements PersistenceExceptionT
      */
     public static DataAccessException translate(OliviaDbException e, String what) {
         String message = (what == null ? "" : what + ": ") + e.getMessage();
+        if (e instanceof OliviaDbException.OutcomeUnknownException) {
+            return new OutcomeUnknownDataAccessException(message, e);
+        }
         return switch (e.status()) {
             case 403 -> new PermissionDeniedDataAccessException(message, e);
             case 404 -> new DataRetrievalFailureException(message, e);
-            case 409 -> new DuplicateKeyException(message, e);
+            case 409 ->
+                e.index().isPresent()
+                        ? new DuplicateIndexKeyException(message, e)
+                        : new DuplicateKeyException(message, e);
             case 412 ->
                 failedCheck(e)
                         ? new ConditionFailedException(

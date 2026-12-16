@@ -139,10 +139,32 @@ class DslTest {
         assertThrows(DecodeException.class, () -> Change.of(other, types));
     }
 
+    record Customer4(String id, String name, String tier) {}
+
+    /** Code generated for version 4: {@code tier} is optional and new. */
+    static final ModelType<Customer4> CUSTOMER4 = ModelType.<Customer4>of("Customer", "sha256:v4")
+            .key("id", FieldType.string(12))
+            .field(1, "name", FieldType.string(80))
+            .optional(2, "tier", FieldType.string(10))
+            .build(m -> new Customer4(m.str("id"), m.str("name"), m.opt("tier", String.class)));
+
+    @Test
+    void anOptionalFieldAV3ServerLacksIsNullInCodeOfV4() throws Exception {
+        // OliviaDB/oliviadb#316: the node was written with the v3 layout (no `tier`); it read as "".
+        List<ModelType.Numbered> v3 = List.of(new ModelType.Numbered(1, "name", "string(80)"));
+        JsonNode v = new ObjectMapper()
+                .readTree("{\"type\": \"Customer\", \"layout\": \"sha256:v3\", \"key\": {\"id\": \"C1\"},"
+                        + " \"fields\": {\"name\": \"Ann\"}}");
+        Customer4 c = CUSTOMER4.decode(v, id -> id.equals("sha256:v3") ? v3 : null);
+        assertEquals("Ann", c.name());
+        assertNull(c.tier());
+    }
+
     @Test
     void aNodeOfAnOlderLayoutIsReadByFieldNumber() throws Exception {
         // Written: balance under an older name, kind with one member less, a field the model lacks;
-        // the model adds field 5 (spec/schema.md 4.5: a new field reads as its type's default).
+        // the model adds field 5 (spec/schema.md 4.5: a new required field reads as its type's default, a new optional
+        // field as absent).
         List<ModelType.Numbered> written = List.of(
                 new ModelType.Numbered(1, "bal", "decimal(18,2)"),
                 new ModelType.Numbered(2, "kind", "{\"enum\":[{\"name\":\"a\",\"value\":\"A\"}]}"),
@@ -155,7 +177,7 @@ class DslTest {
                 id -> id.equals("sha256:old") ? written : null;
         assertEquals(
                 new ObjectMapper()
-                        .readTree("{\"balance\": \"1.00\", \"kind\": \"a\", \"x_val\": \"y\", \"memo\": \"\"}"),
+                        .readTree("{\"balance\": \"1.00\", \"kind\": \"a\", \"x_val\": \"y\", \"memo\": null}"),
                 ACCOUNT.adapt(v, layouts).path("fields"));
         assertEquals(new BigDecimal("1.00"), ACCOUNT.decode(v, layouts).balance());
         // Unknown to the connection: a mismatch, never a guess.
