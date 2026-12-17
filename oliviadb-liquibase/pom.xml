@@ -24,7 +24,7 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- The last Liquibase release under the Apache License 2.0 (5.x is under another license). -->
-    <liquibase.version>4.33.0</liquibase.version>
+    <liquibase.version>5.0.5</liquibase.version>
   </properties>
   <dependencyManagement>
     <dependencies>
@@ -49,7 +49,7 @@
         <version>3.5.1</version>
         <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.liquibase</Automatic-Module-Name></manifestEntries></archive></configuration>
       </plugin>
-      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version><configuration><includes><include>**/*Test.java</include></includes></configuration></plugin>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.7.0</version><configuration><includes><include>**/*Test.java</include></includes></configuration></plugin>
     </plugins>
   </build>
   <profiles>
