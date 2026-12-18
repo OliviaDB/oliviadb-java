@@ -164,6 +164,19 @@ class NativePoolTest {
                                             .put(j)
                                             .array()));
                             out.flush();
+                            // End the connection the way a server does after its answer: stop
+                            // writing, then read what the client still sends. Closing with
+                            // unread input makes the kernel send a reset, which can discard
+                            // the answer before the client reads it (seen on Linux runners).
+                            s.shutdownOutput();
+                            s.setSoTimeout(2000);
+                            try {
+                                while (in.read() >= 0) {
+                                    // drain
+                                }
+                            } catch (IOException drained) {
+                                // the client closed first, or the timeout passed
+                            }
                             return;
                         }
                         default -> throw new IllegalStateException();
