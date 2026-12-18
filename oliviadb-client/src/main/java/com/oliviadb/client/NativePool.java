@@ -216,6 +216,9 @@ public final class NativePool implements NativeTransport {
         };
     }
 
+    /** How long a retry waits for the connection of a refusal to end, see {@link #call}. */
+    private static final long REFUSAL_GRACE_MS = 100;
+
     /**
      * The connection of slot {@code i}: the open one, or a new one in its place. The slot's lock is
      * held only to look and to install, never while connecting: a node that accepts and stays
@@ -358,6 +361,13 @@ public final class NativePool implements NativeTransport {
             if (!retryHooks.isEmpty()) {
                 tell(retryHooks, new RetryEvent(e));
             }
+            if (e.answered()) {
+                // The server may close the connection right after its refusal and the reader may
+                // not have seen that yet: sending the request again on it would be lost with the
+                // connection (outcome unknown). Give the end a moment to show; a connection that
+                // stays open is used again.
+                c.awaitClosed(REFUSAL_GRACE_MS);
+            }
             return request.apply(connection(i));
         }
     }
@@ -394,7 +404,14 @@ public final class NativePool implements NativeTransport {
                         if (!retryHooks.isEmpty()) {
                             tell(retryHooks, new RetryEvent(e));
                         }
-                        callAsync(result, i, request, false);
+                        if (e.answered() && !client.isClosed()) {
+                            com.oliviadb.client.internal.Async.SOCKET_IO.execute(() -> {
+                                client.awaitClosed(REFUSAL_GRACE_MS);
+                                callAsync(result, i, request, false);
+                            });
+                        } else {
+                            callAsync(result, i, request, false);
+                        }
                     } else if (failure != null) {
                         result.completeExceptionally(cause);
                     } else {

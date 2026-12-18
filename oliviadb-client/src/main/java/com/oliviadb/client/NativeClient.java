@@ -1713,6 +1713,31 @@ public final class NativeClient implements NativeTransport {
         return closed.get() != null;
     }
 
+    /**
+     * Waits until the connection has ended or {@code ms} milliseconds have passed; returns whether
+     * it has ended. A server that refuses a request (a connection limit, a node going down) sends the
+     * refusal and then closes the connection (native-protocol.md 8: the ERROR is sent first, the
+     * connection closes after it), so the refusal can be read before the reader has seen the end.
+     */
+    boolean awaitClosed(long ms) {
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(ms);
+        synchronized (wake) {
+            while (closed.get() == null) {
+                long left = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime());
+                if (left <= 0) {
+                    return false;
+                }
+                try {
+                    wake.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return closed.get() != null;
+                }
+            }
+        }
+        return true;
+    }
+
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
         return v == null ? "0.6.0" : v;
