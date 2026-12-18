@@ -32,6 +32,24 @@ class SilentDataTest {
             .optional(2, "memo", FieldType.TEXT)
             .build(r -> new Acct(r.str("number"), r.int64("balance"), r.opt("memo", String.class)));
 
+    /** The same type with an update grant of {@code balance} only (code generated for 0.6). */
+    static final ModelType<Acct> ACCT_BALANCE = ModelType.<Acct>of("Account", "sha256:00")
+            .key("number", FieldType.TEXT)
+            .field(1, "balance", FieldType.INT64)
+            .optional(2, "memo", FieldType.TEXT)
+            .granted("balance")
+            .build(r -> new Acct(r.str("number"), r.int64("balance"), r.opt("memo", String.class)));
+
+    record AcctBalancePath(Path path) implements NodePath<Acct>, CanGet, CanUpdate<Edit> {
+        public ModelType<Acct> type() {
+            return ACCT_BALANCE;
+        }
+
+        public Edit patch() {
+            return new Edit();
+        }
+    }
+
     static class Edit extends Patch {
         Edit setBalance(long v) {
             putSet("balance", v);
@@ -137,6 +155,34 @@ class SilentDataTest {
             assertTrue(e.getMessage().contains("number cannot be changed"), e.getMessage());
             assertTrue(txns.isEmpty(), "nothing is sent");
         });
+    }
+
+    @Test
+    void updateCheckedRefusesAFieldTheGrantDoesNotListBeforeSending() throws Exception {
+        serve(List.of(NODE), (db, txns) -> {
+            var node = new AcctBalancePath(Path.root("Account").key("a"));
+            var e = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> db.txn(t -> t.updateChecked(node, a -> new Acct(a.number(), a.balance(), "other"))));
+            assertTrue(e.getMessage().contains("memo is not a field the profile lets update"), e.getMessage());
+            assertTrue(txns.isEmpty(), "nothing is sent");
+            // A granted field goes through.
+            db.txn(t -> t.updateChecked(node, a -> new Acct(a.number(), 11, a.memo())));
+            assertEquals(1, txns.size());
+        });
+    }
+
+    // ---- #343 ----
+    @Test
+    void aPathOfTheSameTypeWithAnotherKeyIsRefusedForAModelsKey() {
+        Path.of("Account/a").requireKey("a");
+        Path.of("Account/a~02").requireKey("a");
+        assertThrows(
+                IllegalArgumentException.class, () -> Path.of("Account/OTHER").requireKey("a"));
+        assertThrows(IllegalArgumentException.class, () -> Path.of("Account/ab").requireKey("a"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> Path.of("Customer/C1/Account/OTHER").requireKey("a"));
     }
 
     // ---- #350 ----

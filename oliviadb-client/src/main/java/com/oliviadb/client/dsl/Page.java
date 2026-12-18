@@ -23,6 +23,11 @@ public record Page<T>(List<T> nodes, String next, long version, Supplier<Page<T>
         this(nodes, next, version, null);
     }
 
+    /** The continuation as a value for {@code after(Cursor)}; empty after the last page. */
+    public Optional<Cursor> cursor() {
+        return Optional.ofNullable(next).map(Cursor::new);
+    }
+
     /**
      * The page after this one; empty after the last. A page built by hand (not read by a listing)
      * cannot continue: {@link IllegalStateException}.

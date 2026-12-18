@@ -43,6 +43,8 @@ jobs:
           ls dist
           n=$(unzip -l "dist/oliviadb-dli-$v.jar" | grep -c 'native/.*/liboliviadb_dli_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-dli-$v.jar carries $n JNI libraries, not 4"; exit 1; }
+          n=$(unzip -l "dist/oliviadb-embedded-$v.jar" | grep -c 'native/.*/liboliviadb_embedded_jni\.')
+          [ "$n" = 4 ] || { echo "::error::oliviadb-embedded-$v.jar carries $n JNI libraries, not 4"; exit 1; }
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
@@ -110,5 +112,9 @@ jobs:
           # first; its deploy installs it).
           mvn -B -f oliviadb-maven-plugin/pom.xml -P release -DskipTests deploy
           mvn -B -f oliviadb-liquibase/pom.xml -P release -DskipTests deploy
+          mvn -B -f oliviadb-flyway/pom.xml -P release -DskipTests deploy
           # The OpenTelemetry module depends on oliviadb-client only (OliviaDB/oliviadb#237).
           mvn -B -f oliviadb-otel/pom.xml -P release -DskipTests deploy
+          # The embedded engine depends on oliviadb-client only and carries the core's
+          # liboliviadb_embedded_jni from tools/natives.sh (OliviaDB/oliviadb#212).
+          mvn -B -f oliviadb-embedded/pom.xml -P release -DskipTests deploy

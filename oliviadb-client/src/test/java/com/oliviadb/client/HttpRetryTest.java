@@ -57,6 +57,40 @@ class HttpRetryTest {
         return URI.create("http://127.0.0.1:" + s.getAddress().getPort());
     }
 
+    /**
+     * OliviaDB/oliviadb#114: {@code find} is {@code GET /v1/find/{type}?by=..&key=..}, the type's slashes
+     * kept, each key part percent-encoded to be joined by a comma and the whole once more as a query value.
+     */
+    @Test
+    void findIsAGetOfTheTypeWithByAndKey() throws Exception {
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s.createContext("/", x -> {
+            seen.add(x.getRequestMethod() + " " + x.getRequestURI().getRawPath() + "?"
+                    + x.getRequestURI().getRawQuery());
+            byte[] b = "{\"index\":\"i\",\"results\":[]}".getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            x.sendResponseHeaders(200, b.length);
+            x.getResponseBody().write(b);
+            x.close();
+        });
+        s.start();
+        servers.add(s);
+        var c = OliviaDbClient.builder(
+                        URI.create("http://127.0.0.1:" + s.getAddress().getPort()))
+                .token("t")
+                .build();
+        assertEquals(
+                "i",
+                c.find("Shelf/Book", List.of("isbn", "ed"), List.of("a,b", "2"), java.util.Map.of("limit", "5"))
+                        .path("index")
+                        .asText());
+        assertEquals(List.of("GET /v1/find/Shelf/Book?by=isbn%2Ced&key=a%252Cb%2C2&limit=5"), seen);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> c.find("Shelf", List.of("a", "b"), List.of("1"), java.util.Map.of()));
+    }
+
     private static URI refused() throws IOException {
         try (ServerSocket s = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
             return URI.create("http://127.0.0.1:" + s.getLocalPort());

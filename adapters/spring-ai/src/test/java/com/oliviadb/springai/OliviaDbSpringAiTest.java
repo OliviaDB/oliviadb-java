@@ -34,6 +34,84 @@ class OliviaDbSpringAiTest {
     }
 
     @Test
+    void nullConversationIdIsRefusedAndToolMessagesDoNotBreakReading() {
+        // OliviaDB/oliviadb#407, #408
+        var root = List.of("spring-test", UUID.randomUUID().toString());
+        var repo = new OliviaDbChatMemoryRepository(oliviadb(), root);
+        repo.saveAll("keep", List.of(new UserMessage("must survive")));
+        assertThrows(IllegalArgumentException.class, () -> repo.deleteByConversationId(null));
+        assertThrows(IllegalArgumentException.class, () -> repo.saveAll(null, List.of(new UserMessage("x"))));
+        assertEquals(1, repo.findByConversationId("keep").size());
+        repo.saveAll(
+                "tools",
+                List.of(
+                        new UserMessage("what is the weather?"),
+                        org.springframework.ai.chat.messages.ToolResponseMessage.builder()
+                                .responses(List.of(
+                                        new org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse(
+                                                "1", "getWeather", "15C in Paris")))
+                                .build()));
+        assertEquals(1, repo.findByConversationId("tools").size());
+    }
+
+    /**
+     * OliviaDB/oliviadb#411: {@code upsert} of documents with computed embeddings replaces by id
+     * (text, metadata and vector), and a search by a query embedding ranks the nearest first.
+     * Spring AI 2.1 VectorStore: upsert(List&lt;EmbeddedDocument&gt;), similaritySearch(float[], SearchRequest).
+     */
+    @Test
+    void upsertAndSearchByQueryEmbedding() {
+        var model = new HashEmbeddingModel();
+        var store = new OliviaDbVectorStore(oliviadb(), root(), model);
+        var cats =
+                new org.springframework.ai.document.Document("c1", "cats purr and sleep", java.util.Map.of("k", "a"));
+        var dogs = new org.springframework.ai.document.Document("d1", "dogs bark loudly", java.util.Map.of("k", "b"));
+        store.upsert(List.of(
+                new org.springframework.ai.vectorstore.EmbeddedDocument(cats, model.embed(cats)),
+                new org.springframework.ai.vectorstore.EmbeddedDocument(dogs, model.embed(dogs))));
+        var hits = store.similaritySearch(
+                model.embed("purr cats"),
+                org.springframework.ai.vectorstore.SearchRequest.builder()
+                        .query("ignored")
+                        .topK(2)
+                        .build());
+        assertEquals("c1", hits.get(0).getId());
+        // the same id replaces the document: new text, new vector
+        var cats2 =
+                new org.springframework.ai.document.Document("c1", "ferrets dig tunnels", java.util.Map.of("k", "a"));
+        store.upsert(List.of(new org.springframework.ai.vectorstore.EmbeddedDocument(cats2, model.embed(cats2))));
+        var again = store.similaritySearch(
+                model.embed("ferrets tunnels"),
+                org.springframework.ai.vectorstore.SearchRequest.builder()
+                        .query("x")
+                        .topK(5)
+                        .build());
+        assertEquals(2, again.size());
+        assertEquals("ferrets dig tunnels", again.get(0).getText());
+        // a query of another length is refused, and so is a batch that mixes lengths (nothing written)
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> store.similaritySearch(
+                        new float[] {1f, 0f},
+                        org.springframework.ai.vectorstore.SearchRequest.builder()
+                                .query("x")
+                                .build()));
+        var odd = new org.springframework.ai.document.Document("o1", "odd", java.util.Map.of());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> store.upsert(List.of(
+                        new org.springframework.ai.vectorstore.EmbeddedDocument(odd, model.embed(odd)),
+                        new org.springframework.ai.vectorstore.EmbeddedDocument(odd, new float[] {1f}))));
+        assertEquals(
+                2,
+                store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
+                                .query("odd")
+                                .topK(10)
+                                .build())
+                        .size());
+    }
+
+    @Test
     void readmeExample() {
         var client = oliviadb();
         var repository = new OliviaDbChatMemoryRepository(client);
@@ -361,5 +439,103 @@ class OliviaDbSpringAiTest {
         assertEquals(
                 "Shipping to Bulgaria takes five working days. (3 messages so far)",
                 d2.ask("c1", "How long is shipping to Bulgaria?"));
+    }
+
+    /** OliviaDB/oliviadb#409: metadata and media come back as Spring AI's in-memory repository keeps them. */
+    @Test
+    void metadataAndMediaAreKept() {
+        var ref = new org.springframework.ai.chat.memory.InMemoryChatMemoryRepository();
+        var repo = new OliviaDbChatMemoryRepository(oliviadb(), root());
+        List<org.springframework.ai.chat.messages.Message> msgs = List.of(
+                UserMessage.builder()
+                        .text("with metadata")
+                        .metadata(java.util.Map.of("source", "web", "n", 7))
+                        .build(),
+                UserMessage.builder()
+                        .text("with media")
+                        .media(org.springframework.ai.content.Media.builder()
+                                .mimeType(org.springframework.util.MimeTypeUtils.IMAGE_PNG)
+                                .data(java.net.URI.create("https://example.com/a.png"))
+                                .build())
+                        .build(),
+                UserMessage.builder()
+                        .text("with bytes")
+                        .media(org.springframework.ai.content.Media.builder()
+                                .mimeType(org.springframework.util.MimeTypeUtils.IMAGE_PNG)
+                                .data(new byte[] {1, 2, 3})
+                                .build())
+                        .build(),
+                org.springframework.ai.chat.messages.AssistantMessage.builder()
+                        .content("assistant with props")
+                        .properties(java.util.Map.of("model", "stub"))
+                        .build(),
+                org.springframework.ai.chat.messages.SystemMessage.builder()
+                        .text("system")
+                        .metadata(java.util.Map.of("k", "v"))
+                        .build());
+        ref.saveAll("c", msgs);
+        repo.saveAll("c", msgs);
+        assertEquals(ref.findByConversationId("c"), repo.findByConversationId("c"));
+    }
+
+    /** OliviaDB/oliviadb#410: generations left behind by parallel saves are removed by a later save. */
+    @Test
+    void orphanedGenerationsAreSwept() throws Exception {
+        List<String> root = root();
+        var repo = new OliviaDbChatMemoryRepository(oliviadb(), root);
+        List<org.springframework.ai.chat.messages.Message> ten = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            ten.add(new UserMessage("m" + i));
+        }
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        var jobs = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+        for (int i = 0; i < 8; i++) {
+            jobs.add(pool.submit(() -> repo.saveAll("race", ten)));
+        }
+        for (var j : jobs) {
+            j.get();
+        }
+        pool.shutdown();
+        List<String> ns = new java.util.ArrayList<>(root);
+        ns.add("race");
+        int before = 0;
+        for (var n : oliviadb().stateNamespacesAll(ns, root.size() + 2)) {
+            if (n.size() == root.size() + 2) {
+                before++;
+            }
+        }
+        assertTrue(before > 1, "parallel saves leave generations behind: " + before);
+        // The default grace keeps young generations (a save may still be writing them).
+        repo.saveAll("race", ten);
+        repo.orphanGrace(java.time.Duration.ZERO).saveAll("race", ten);
+        int after = 0;
+        for (var n : oliviadb().stateNamespacesAll(ns, root.size() + 2)) {
+            if (n.size() == root.size() + 2) {
+                after++;
+            }
+        }
+        assertEquals(1, after);
+        assertEquals(10, repo.findByConversationId("race").size());
+    }
+
+    /** OliviaDB/oliviadb#410: a save refused part-way (a message over the body limit) leaves no generation behind. */
+    @Test
+    void failedSaveLeavesNoGeneration() {
+        List<String> root = root();
+        var repo = new OliviaDbChatMemoryRepository(oliviadb(), root);
+        repo.saveAll("fail", List.of(new UserMessage("keep1"), new UserMessage("keep2")));
+        List<org.springframework.ai.chat.messages.Message> bad =
+                List.of(new UserMessage("a"), new UserMessage("b"), new UserMessage("x".repeat(2_000_000)));
+        assertThrows(RuntimeException.class, () -> repo.saveAll("fail", bad));
+        List<String> ns = new java.util.ArrayList<>(root);
+        ns.add("fail");
+        int generations = 0;
+        for (var n : oliviadb().stateNamespacesAll(ns, root.size() + 2)) {
+            if (n.size() == root.size() + 2) {
+                generations++;
+            }
+        }
+        assertEquals(1, generations);
+        assertEquals(2, repo.findByConversationId("fail").size());
     }
 }

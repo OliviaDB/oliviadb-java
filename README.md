@@ -26,11 +26,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.5.5` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.6.0` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.5.5
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.6.0
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +56,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.5.5.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.6.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -161,12 +161,18 @@ model read back, so `@RequestBody Customer` works. The module is found by `findA
 Typed listings support lazy snapshot iteration (`all()` and `stream()`). An open native
 watch supports for-each and a stream view. See [listing and watching](oliviadb-client/README.md#listing-and-watching).
 
+A change stream waits for the server's acknowledgement: `NativeClient.changes` and `OliviaDbClient.changeStream` return after it, and the typed `NativeDb.watch(..).stream()` has `startPosition()` and `startConfirmed()`. Against a server older than 0.6.0 the start is unconfirmed (no position, `start_confirmed` false) and the stream behaves as before; the [typed clients page](https://docs.olivia-db.com/latest/typed-clients/) has the same for the four clients.
+
+A listing takes `ListReq.descending()` (reverse key order), `ListReq.from(parts)` (inclusive start key) and `ListReq.after(Cursor)` with `Page.cursor()`. A server certificate the client does not trust is an `UnavailableException`: the request did not reach the server, not retryable.
+
 ## What is here
 
 | Directory | What | Licence |
 |---|---|---|
 | `oliviadb-client/` | `com.olivia-db:oliviadb-client`, the client of OliviaDB's network API (memory, paths, agent state, native aggregates, change streams; failover over a list of nodes) | Apache-2.0 (`LICENSE`) |
 | `oliviadb-liquibase/` | `com.olivia-db:oliviadb-liquibase`, [Liquibase extension](oliviadb-liquibase/README.md) for `.olv` schema versioning (`deploySchema`), guarded backfills (`backfillField`), and changelog lock/history in OliviaDB agent state | Apache-2.0 (`LICENSE`) |
+| `oliviadb-flyway/` | `com.olivia-db:oliviadb-flyway`, [Flyway migrations](oliviadb-flyway/README.md): `DeploySchemaMigration` (plan first, breaking changes refused) and `BackfillMigration` (guarded, resumable); Flyway's history stays in its JDBC database | Apache-2.0 (`LICENSE`) |
+| `oliviadb-kafka-connect/` | `com.olivia-db:oliviadb-kafka-connect`, a [Kafka Connect sink connector](oliviadb-kafka-connect/README.md) that writes the records of topics into aggregates (whole-node `PUT`, delete on tombstone or marker field) | Apache-2.0 (`LICENSE`) |
 | `adapters/langchain4j/`, `adapters/spring-ai/` | LangChain4j and Spring AI memory backed by OliviaDB | Apache-2.0 |
 | `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, the Spring Boot starter and its test support, [Spring Data for typed aggregates and DL/I](dli/spring-data-oliviadb/README.md), the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
 | `docs/` | `java.md` (DL/I API, starter, mapping), `spring-data.md` | as the part they describe |
@@ -187,13 +193,13 @@ NDJSON fixtures and a Spring Boot `@ServiceConnection`. Three ways to a server i
 
 ```java
 // 1. A container: data survives restartWith(...), for tests of a schema's evolution.
-@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.5")
+@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.0")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of());
 
 // 2. An ephemeral container (server 0.5.0 or newer): the same, with the store in a temporary directory,
 //    no syncs, thrown away when the server ends. restartWith is refused.
-@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.5")
+@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.0")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of())
         .ephemeral();

@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
  */
 class OliviaDbContainerNamingTest {
     private static OliviaDbContainer container() {
-        return new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.5");
+        return new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.0");
     }
 
     private static List<String> created(OliviaDbContainer c) {
@@ -53,6 +53,29 @@ class OliviaDbContainerNamingTest {
             assertTrue(c.nativePort() >= 21100 && c.nativePort() < 21200);
             assertTrue(c.httpUri().getPort() != c.nativePort());
         }
+    }
+
+    /** OliviaDB/oliviadb#275: a port that is only bound makes the HTTP wait strategy warn on every start. */
+    @Test
+    void thePortsAreExposedAsWellAsBound() {
+        for (var c : List.of(
+                container(), container().withPorts(21100, 21101), container().withPortRange(21100, 21200))) {
+            assertEquals(
+                    List.of(7655, 8443), c.getExposedPorts().stream().sorted().toList(), "exposed once each");
+        }
+    }
+
+    /** OliviaDB/oliviadb#275: the connection of {@code @ServiceConnection} can be a fresh tenant. */
+    @Test
+    void theConnectionCanBeAFreshTenant() {
+        var plain = container().withKey("sdk-agent", java.util.Map.of());
+        assertEquals(null, plain.connectionTenant());
+        var c = container().withKey("sdk-agent", java.util.Map.of()).withFreshTenantConnection("sdk-agent");
+        var t = c.connectionTenant();
+        assertEquals("sdk-agent", t.principal());
+        assertTrue(!t.token().isEmpty());
+        assertEquals(t, c.connectionTenant(), "one tenant for the whole connection");
+        assertTrue(!t.tenant().equals(c.freshTenant("sdk-agent").tenant()));
     }
 
     @Test

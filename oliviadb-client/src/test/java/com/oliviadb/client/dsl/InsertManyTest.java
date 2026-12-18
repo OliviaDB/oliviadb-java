@@ -46,8 +46,11 @@ class InsertManyTest {
             }
             live.decrementAndGet();
             boolean fail = failOn != null && body.contains(failOn);
+            // op_index: the place of the operation that holds the path (spec native-protocol.md 4.11).
+            int at = fail ? body.substring(0, body.indexOf(failOn)).split("\"op\":\"insert\"", -1).length - 2 : 0;
             String answer = fail
-                    ? "{\"type\":\"conflict\",\"title\":\"exists\",\"status\":409,\"retryable\":false}"
+                    ? "{\"type\":\"conflict\",\"title\":\"exists\",\"status\":409,\"retryable\":false,"
+                            + "\"op_index\":" + at + ",\"reason\":\"exists\"}"
                     : "{\"version\":5,\"results\":[]}";
             byte[] b = answer.getBytes(StandardCharsets.UTF_8);
             x.getResponseHeaders().add("content-type", "application/json");
@@ -92,6 +95,16 @@ class InsertManyTest {
         assertNotNull(r.items().get(10).error());
         assertTrue(r.items().get(10).sent());
         assertFalse(r.items().get(20).sent());
+    }
+
+    @Test
+    void theNodeTheServerNamesIsTheCauseOfAFailedChunk() throws Exception {
+        Db db = db("\"Account/A-13\"");
+        InsertedMany r = db.insertMany(COLL, items(25), 10, 1);
+        assertEquals(List.of(13), r.causes());
+        assertTrue(r.items().get(13).cause());
+        assertNotNull(r.items().get(12).error());
+        assertFalse(r.items().get(12).cause());
     }
 
     @Test

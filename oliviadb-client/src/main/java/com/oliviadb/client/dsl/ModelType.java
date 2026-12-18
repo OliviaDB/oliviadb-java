@@ -32,6 +32,9 @@ public final class ModelType<M> {
     private final Map<String, Child> children;
     private final Map<String, F> decl;
     private final List<String> writable;
+    /** The properties the update grant lets change; {@code null}: code generated before 0.6 does not say. */
+    private final List<String> granted;
+
     private final Function<Row, M> make;
 
     private ModelType(
@@ -44,6 +47,7 @@ public final class ModelType<M> {
             Map<String, Child> children,
             Map<String, F> decl,
             List<String> writable,
+            List<String> granted,
             Function<Row, M> make) {
         this.tpath = tpath;
         this.layout = layout;
@@ -54,6 +58,7 @@ public final class ModelType<M> {
         this.children = children;
         this.decl = decl;
         this.writable = writable;
+        this.granted = granted;
         this.make = make;
     }
 
@@ -575,6 +580,14 @@ public final class ModelType<M> {
                         + " cannot be changed by an update (a key, a path, a child listing or a field the profile"
                         + " does not show or write); the change would have been dropped");
             }
+            if (granted != null
+                    && writable.contains(c.getName())
+                    && !granted.contains(c.getName())
+                    && !java.util.Objects.equals(component(before, c.getName()), component(after, c.getName()))) {
+                throw new IllegalArgumentException(tpath + "." + c.getName()
+                        + " is not a field the profile lets update (granted: " + String.join(", ", granted)
+                        + "); nothing was sent");
+            }
         }
     }
 
@@ -743,6 +756,7 @@ public final class ModelType<M> {
         private final Map<String, F> declared = new java.util.LinkedHashMap<>();
         private final Map<Integer, Numbered> numbers = new java.util.TreeMap<>();
         private final List<String> writable = new ArrayList<>();
+        private List<String> granted;
         private final Map<String, Child> children = new java.util.LinkedHashMap<>();
         private String last;
         private Map<String, F> lastTable;
@@ -773,6 +787,15 @@ public final class ModelType<M> {
          */
         public Builder<M> readOnly() {
             readOnly = true;
+            return this;
+        }
+
+        /**
+         * The fields the profile's update grant lets change, by schema name: {@code updateChecked}
+         * refuses a change to any other field before it sends anything (OliviaDB/oliviadb#339).
+         */
+        public Builder<M> granted(String... names) {
+            granted = java.util.Arrays.stream(names).map(ModelType::property).toList();
             return this;
         }
 
@@ -893,6 +916,7 @@ public final class ModelType<M> {
                     new java.util.LinkedHashMap<>(children),
                     new java.util.LinkedHashMap<>(decl),
                     List.copyOf(writable),
+                    granted == null ? null : List.copyOf(granted),
                     make);
         }
     }

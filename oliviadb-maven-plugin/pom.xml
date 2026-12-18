@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-maven-plugin</artifactId>
-  <version>0.5.5</version>
+  <version>0.6.0</version>
   <packaging>maven-plugin</packaging>
   <name>OliviaDB Maven plugin</name>
   <description>Code-first schemas: emits the .olv schema of annotated classes and plans it against the deployed schema</description>
@@ -34,7 +34,7 @@
     <dependency>
       <groupId>org.apache.maven</groupId>
       <artifactId>maven-plugin-api</artifactId>
-      <version>3.10.2</version>
+      <version>3.10.3</version>
       <scope>provided</scope>
     </dependency>
     <dependency>

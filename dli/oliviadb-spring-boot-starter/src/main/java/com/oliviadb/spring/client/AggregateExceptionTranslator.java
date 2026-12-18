@@ -58,10 +58,14 @@ public final class AggregateExceptionTranslator implements PersistenceExceptionT
      * "the transaction was not committed".
      */
     public static DataAccessException translate(OliviaDbException e, String what) {
-        String message = (what == null ? "" : what + ": ") + e.getMessage();
         if (e instanceof OliviaDbException.OutcomeUnknownException) {
-            return new OutcomeUnknownDataAccessException(message, e);
+            // Not "was not committed": it may have been.
+            return new OutcomeUnknownDataAccessException(
+                    (what == null ? "" : "the outcome of the call is unknown (it may have been applied): ")
+                            + e.getMessage(),
+                    e);
         }
+        String message = (what == null ? "" : what + ": ") + e.getMessage();
         return switch (e.status()) {
             case 403 -> new PermissionDeniedDataAccessException(message, e);
             case 404 -> new DataRetrievalFailureException(message, e);

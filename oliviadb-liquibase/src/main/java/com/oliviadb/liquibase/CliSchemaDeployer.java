@@ -14,8 +14,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
-import liquibase.Scope;
-import liquibase.logging.Logger;
 
 /**
  * Default {@link SchemaDeployer} that runs the {@code oliviadb} CLI to validate ({@code schema
@@ -29,7 +27,7 @@ import liquibase.logging.Logger;
  * {@code oliviadb-server} process or container with the new schema file).
  */
 public final class CliSchemaDeployer implements SchemaDeployer {
-    private static final Logger LOG = Scope.getCurrentScope().getLog(CliSchemaDeployer.class);
+    private static final System.Logger LOG = System.getLogger(CliSchemaDeployer.class.getName());
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Output of one {@code oliviadb} CLI invocation. */
@@ -265,7 +263,7 @@ public final class CliSchemaDeployer implements SchemaDeployer {
      */
     public static void enforcePlan(SchemaPlanResult plan, boolean allowBreaking) throws SchemaDeploymentException {
         for (SchemaPlanChange w : plan.warnings()) {
-            LOG.warning("OliviaDB schema plan warning: " + w.what() + ": " + w.change());
+            LOG.log(System.Logger.Level.WARNING, "OliviaDB schema plan warning: " + w.what() + ": " + w.change());
         }
         if (plan.breaking()) {
             StringBuilder details = new StringBuilder();
@@ -281,7 +279,9 @@ public final class CliSchemaDeployer implements SchemaDeployer {
                         "Refusing incompatible OliviaDB schema change (set allowBreaking=true to override): " + summary,
                         plan);
             }
-            LOG.warning("Allowing breaking OliviaDB schema change because allowBreaking=true: " + summary);
+            LOG.log(
+                    System.Logger.Level.WARNING,
+                    "Allowing breaking OliviaDB schema change because allowBreaking=true: " + summary);
         }
     }
 

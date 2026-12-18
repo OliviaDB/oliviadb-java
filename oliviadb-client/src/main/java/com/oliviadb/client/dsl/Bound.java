@@ -35,7 +35,9 @@ public final class Bound<T extends Number> {
                     committedVersion, "the bound value of " + field.name() + " is not in the answer");
         }
         if (result == null) {
-            throw new IllegalStateException("the transaction has not returned the bound value of " + field.name());
+            throw new IllegalStateException("the bound value of " + field.name() + " is read after the outermost "
+                    + "transaction commits: the transaction has not committed yet (inside a @Transactional method, "
+                    + "or a TransactionTemplate that joined an outer transaction, read it after that call returns)");
         }
         return result;
     }

@@ -158,4 +158,14 @@ class AggregateExceptionTranslatorTest {
         assertFalse(spring instanceof TransientDataAccessException);
         assertSame(lost, spring.getCause());
     }
+
+    /** Outcome unknown is not "not committed": the message of a commit must not say the write did not happen. */
+    @Test
+    void anOutcomeUnknownCommitDoesNotSayTheTransactionWasNotCommitted() {
+        var lost = problem(504, "outcome-unknown", "\"retryable\":false");
+        DataAccessException spring = AggregateExceptionTranslator.translate(lost, "the transaction was not committed");
+        assertInstanceOf(OutcomeUnknownDataAccessException.class, spring);
+        assertFalse(spring.getMessage().contains("was not committed"), spring.getMessage());
+        assertTrue(spring.getMessage().contains("unknown"), spring.getMessage());
+    }
 }

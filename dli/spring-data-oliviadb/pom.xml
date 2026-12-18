@@ -3,7 +3,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.5.5</version></parent>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.0</version></parent>
   <artifactId>spring-data-oliviadb</artifactId>
   <name>Spring Data OliviaDB: aggregates, derived queries, paging, projections over DL/I</name>
   <description>Spring Data for data described by a DBD/PSB: aggregates of segments, derived queries, paging, projections and transactions</description>
@@ -16,8 +16,15 @@
   </dependencyManagement>
   <dependencies>
     <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-spring-boot-starter</artifactId><version>${project.version}</version></dependency>
+    <!-- The DL/I repositories use the DL/I system, which the starter no longer brings (optional, #274). -->
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-dli-mapping</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.springframework.data</groupId><artifactId>spring-data-commons</artifactId></dependency>
     <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>
+    <!-- @DataOliviaDbTest (package com.oliviadb.data.test): needed only by tests of the application -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-test</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-test-autoconfigure</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-test</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter-api</artifactId><optional>true</optional></dependency>
     <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-spring-boot-starter-test</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
   </dependencies>

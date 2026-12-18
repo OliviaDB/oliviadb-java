@@ -25,11 +25,17 @@ python3 tools/check_deployed_modules.py
 if [ -z "${OLIVIADB_JNI_LIB:-}" ] || [ -z "${OLIVIADB_SQL_SERVER:-}" ]; then
   OLIVIADB_NATIVE=${OLIVIADB_NATIVE:-${OLIVIADB_CORE:-../oliviadb}}
   T=${OLIVIADB_NATIVE_TARGET:-$OLIVIADB_NATIVE/target}
-  cargo build -q --release --manifest-path "$OLIVIADB_NATIVE/Cargo.toml" --target-dir "$T" -p oliviadb-dli-jni -p oliviadb-sql
+  cargo build -q --release --manifest-path "$OLIVIADB_NATIVE/Cargo.toml" --target-dir "$T" -p oliviadb-dli-jni -p oliviadb-embedded-jni -p oliviadb-sql
   case "$(uname -s)" in Darwin) ext=dylib ;; *) ext=so ;; esac
   OLIVIADB_JNI_LIB=$T/release/liboliviadb_dli_jni.$ext
   OLIVIADB_SQL_SERVER=$T/release/oliviadb-sql-server
 fi
+# The embedded aggregates (OliviaDB/oliviadb#212): its JNI library is built beside the DL/I one, and the tests of
+# oliviadb-embedded fail, not skip, without it.
+if [ -z "${OLIVIADB_EMBEDDED_LIB:-}" ]; then
+  OLIVIADB_EMBEDDED_LIB=$(dirname "$OLIVIADB_JNI_LIB")/liboliviadb_embedded_jni.${OLIVIADB_JNI_LIB##*.}
+fi
+export OLIVIADB_EMBEDDED_LIB OLIVIADB_REQUIRE_EMBEDDED=1
 export OLIVIADB_JNI_LIB OLIVIADB_SQL_SERVER
 # The typed client tests of the Spring Boot starter need the test server: required, not skipped.
 export OLIVIADB_REQUIRE_SERVER=1

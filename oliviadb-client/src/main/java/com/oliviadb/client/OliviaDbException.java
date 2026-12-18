@@ -3,6 +3,7 @@ package com.oliviadb.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 /**
@@ -67,7 +68,7 @@ public class OliviaDbException extends RuntimeException {
             case 412 -> new PreconditionFailedException(status, problem);
             case 403 -> new ForbiddenException(status, problem);
             case 400, 422 -> new InvalidRequestException(status, problem);
-            case 503 -> new UnavailableException(status, problem, null);
+            case 503 -> new UnavailableException(status, problem, null, true);
             default -> new OliviaDbException(status, problem);
         };
     }
@@ -157,6 +158,27 @@ public class OliviaDbException extends RuntimeException {
         return text("target");
     }
 
+    /**
+     * The place of the refused operation in the transaction's {@code ops} (a single write is operation
+     * 0); empty when the problem names none. Not the member {@code op} of a failed {@code check}, which is
+     * the comparison (spec native-protocol.md 4.11).
+     */
+    public OptionalInt opIndex() {
+        JsonNode n = problem.path("op_index");
+        return n.isIntegralNumber() && n.canConvertToInt() && n.asInt() >= 0
+                ? OptionalInt.of(n.asInt())
+                : OptionalInt.empty();
+    }
+
+    /**
+     * Why the server refused, in its stable word ({@code exists}, {@code unique-index}, {@code
+     * referenced}, {@code changed}, ...); a word this client does not know is returned as it is. Branch on
+     * the problem type and this, never on the detail.
+     */
+    public Optional<String> reason() {
+        return text("reason");
+    }
+
     private Optional<String> text(String member) {
         JsonNode n = problem.path(member);
         return n.isTextual() ? Optional.of(n.asText()) : Optional.empty();
@@ -216,8 +238,20 @@ public class OliviaDbException extends RuntimeException {
 
     /** 503: the request was not applied; sending it again, later or to another node, is safe. */
     public static class UnavailableException extends OliviaDbException {
+        private final boolean answered;
+
         UnavailableException(int status, JsonNode problem, Throwable cause) {
+            this(status, problem, cause, false);
+        }
+
+        UnavailableException(int status, JsonNode problem, Throwable cause, boolean answered) {
             super(status, problem, cause);
+            this.answered = answered;
+        }
+
+        /** Whether the server sent this refusal (as against an error the client made itself). */
+        boolean answered() {
+            return answered;
         }
     }
 
@@ -246,6 +280,24 @@ public class OliviaDbException extends RuntimeException {
     }
 
     static OliviaDbException unavailable(String detail, Throwable cause) {
+        // A certificate the client does not trust: the handshake failed, no request reached the
+        // server, and sending it again cannot help (OliviaDB/oliviadb#400).
+        for (Throwable c = cause; c != null; c = c.getCause()) {
+            if (c instanceof javax.net.ssl.SSLHandshakeException
+                    || c instanceof java.security.cert.CertificateException) {
+                return new UnavailableException(
+                        503,
+                        synthetic(
+                                "unavailable",
+                                detail + " (the request did not reach the server: its certificate is not trusted;"
+                                        + " pass caFile)",
+                                false),
+                        cause);
+            }
+            if (c.getCause() == c) {
+                break;
+            }
+        }
         return new UnavailableException(503, synthetic("unavailable", detail, true), cause);
     }
 

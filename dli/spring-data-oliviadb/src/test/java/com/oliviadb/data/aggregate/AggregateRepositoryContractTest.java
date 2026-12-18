@@ -161,6 +161,16 @@ public class AggregateRepositoryContractTest {
                     assertThatThrownBy(() -> shelves.save(new Shelf(a, "stale", 500, version)))
                             .isInstanceOf(OptimisticLockingFailureException.class);
                     assertThat(shelves.findById(a).orElseThrow().count()).isEqualTo(25);
+                    // A child posted after the read is a change of the aggregate: the version guard of
+                    // a save or a delete of the root covers the subtree (OliviaDB/oliviadb#250).
+                    long read = template.getVersioned(Shelf.key(a)).version();
+                    template.insert(bookPath, new NewBook("2", "second", new BigDecimal("2.00")));
+                    assertThatThrownBy(() -> shelves.save(new Shelf(a, "after a child", 7, read)))
+                            .isInstanceOf(OptimisticLockingFailureException.class);
+                    assertThat(shelves.findById(a).orElseThrow().count()).isEqualTo(25);
+                    assertThatThrownBy(() -> shelves.delete(new Shelf(a, "changed", 25, read)))
+                            .isInstanceOf(OptimisticLockingFailureException.class);
+                    assertThat(shelves.findById(a)).isPresent();
                     assertThat(shelves.findAllById(List.of(a, b, c)))
                             .extracting(Shelf::id)
                             .containsExactly(a, b);

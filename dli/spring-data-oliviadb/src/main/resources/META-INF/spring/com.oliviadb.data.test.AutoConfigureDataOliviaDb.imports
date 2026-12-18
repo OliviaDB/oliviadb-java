@@ -1,0 +1,3 @@
+com.oliviadb.spring.client.OliviaDbClientAutoConfiguration
+com.oliviadb.spring.client.OliviaDbJacksonAutoConfiguration
+com.oliviadb.data.aggregate.AggregateMappingsAutoConfiguration

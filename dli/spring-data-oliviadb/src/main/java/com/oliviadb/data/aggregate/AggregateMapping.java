@@ -38,11 +38,14 @@ public final class AggregateMapping<M, ID> {
     final Function<M, ID> id;
     final Function<ID, NodePath<M>> path;
     final BiFunction<AggregateTemplate<?>, ID, Optional<M>> find;
+    /** One batch read (at most 100 ids) of the roots: an item per id, a 404 item for a missing one. */
+    final BiFunction<AggregateTemplate<?>, java.util.List<ID>, com.oliviadb.client.dsl.Batch<M>> findMany;
+
     final BiFunction<Db, ID, Db.Get<M>> get;
     final Function<AggregateTemplate<?>, Db.ListReq<M>> list;
     final BiConsumer<AggregateTemplate<?>, M> put;
     final BiConsumer<AggregateTemplate<?>, M> insert;
-    final BiConsumer<AggregateTemplate<?>, ID> delete;
+    BiConsumer<AggregateTemplate<?>, ID> delete;
     final int maxPageSize;
     final AggregateEntityMetadata<M> metadata;
     final Map<String, Index<M>> indexes = new LinkedHashMap<>();
@@ -51,6 +54,13 @@ public final class AggregateMapping<M, ID> {
     Function<M, Long> version;
     boolean readVersionConfigured;
     BiConsumer<AggregateTemplate<?>, M> children;
+    BiFunction<Db, ID, Db.TreeGet<M>> treeGet;
+    /** Only for a child mapping ({@link #child}): the parent's id type, the id's parent part, and the listing under a parent. */
+    Class<?> parentType;
+
+    Function<ID, ?> parentOf;
+    BiFunction<AggregateTemplate<?>, Object, Db.ListReq<M>> listUnder;
+    Function<Object, java.util.OptionalInt> grantUnder;
 
     private <N, P extends CanGet & CanUpdate<?> & CanDelete & NodePath<M>, C extends CanList & CanPut & CollPath<M, N>>
             AggregateMapping(
@@ -73,13 +83,14 @@ public final class AggregateMapping<M, ID> {
             try {
                 Versioned<M> v = t.getVersioned(key.apply(value));
                 return Optional.of(this.metadata.withVersion(v.model(), v.version()));
-            } catch (OliviaDbException failure) {
-                if (failure.status() == 404) {
+            } catch (OliviaDbException | org.springframework.dao.DataRetrievalFailureException failure) {
+                if (isNotFound(failure)) {
                     return Optional.empty();
                 }
                 throw failure;
             }
         };
+        this.findMany = (t, values) -> t.getAll(values.stream().map(key).toList());
         this.get = (db, value) -> db.get(key.apply(value));
         this.list = t -> t.listing(all);
         this.put = (t, model) -> t.put(key.apply(id.apply(model)), all, newNode.apply(model));
@@ -101,6 +112,216 @@ public final class AggregateMapping<M, ID> {
         this.maxPageSize = all.grantLimit().isEmpty()
                 ? 1000
                 : Math.min(1000, all.grantLimit().getAsInt());
+    }
+
+    private <N, P extends CanGet & NodePath<M>, C extends CanList & CollPath<M, N>> AggregateMapping(
+            Class<M> modelType,
+            Class<ID> idType,
+            String keyProperty,
+            Function<M, ID> id,
+            Function<ID, P> key,
+            C all,
+            Function<M, N> newNode,
+            String missing) {
+        Assert.hasText(keyProperty, "keyProperty must name the id property for Spring Data Sort");
+        this.modelType = modelType;
+        this.idType = idType;
+        this.keyProperty = keyProperty;
+        this.id = id;
+        this.path = key::apply;
+        this.metadata = AggregateEntityMetadata.inspect(modelType);
+        this.version = this.metadata::readVersion;
+        this.find = (t, value) -> {
+            try {
+                Versioned<M> v = t.getVersioned(key.apply(value));
+                return Optional.of(this.metadata.withVersion(v.model(), v.version()));
+            } catch (OliviaDbException | org.springframework.dao.DataRetrievalFailureException failure) {
+                if (isNotFound(failure)) {
+                    return Optional.empty();
+                }
+                throw failure;
+            }
+        };
+        this.get = (db, value) -> db.get(key.apply(value));
+        this.findMany = (t, values) -> t.getAll(values.stream().map(key).toList());
+        this.list = t -> t.listing(all);
+        this.put = (t, model) -> {
+            throw refused(modelType, "save of an existing entity", missing);
+        };
+        if (newNode == null || !(all instanceof com.oliviadb.client.dsl.CanInsert)) {
+            this.insert = (t, model) -> {
+                throw refused(modelType, "save", missing);
+            };
+        } else {
+            this.insert = (t, model) -> {
+                if (children == null) {
+                    refuseUnwrittenChildren(modelType, model);
+                }
+                insertInto(t, all, newNode.apply(model));
+                if (children != null) {
+                    children.accept(t, model);
+                }
+            };
+        }
+        this.delete = (t, value) -> {
+            throw refused(modelType, "delete", "the profile's delete grant");
+        };
+        this.maxPageSize = all.grantLimit().isEmpty()
+                ? 1000
+                : Math.min(1000, all.grantLimit().getAsInt());
+    }
+
+    private <
+                    PID,
+                    N,
+                    P extends CanGet & NodePath<M>,
+                    C extends CanList & com.oliviadb.client.dsl.CanInsert & CollPath<M, N>>
+            AggregateMapping(
+                    Class<M> modelType,
+                    Class<ID> idType,
+                    Class<PID> parentType,
+                    String keyProperty,
+                    Function<M, ID> id,
+                    Function<ID, PID> parentOf,
+                    Function<ID, P> key,
+                    Function<PID, C> collection,
+                    Function<M, N> newNode) {
+        Assert.hasText(keyProperty, "keyProperty must name the id property for Spring Data Sort");
+        Assert.notNull(parentType, "parentType must not be null");
+        Assert.notNull(collection, "collection must not be null");
+        Assert.notNull(newNode, "newNode must not be null");
+        this.modelType = modelType;
+        this.idType = idType;
+        this.keyProperty = keyProperty;
+        this.id = id;
+        this.path = key::apply;
+        this.metadata = AggregateEntityMetadata.inspect(modelType);
+        this.version = this.metadata::readVersion;
+        this.parentType = parentType;
+        this.parentOf = parentOf;
+        this.find = (t, value) -> {
+            try {
+                Versioned<M> v = t.getVersioned(key.apply(value));
+                return Optional.of(this.metadata.withVersion(v.model(), v.version()));
+            } catch (OliviaDbException | org.springframework.dao.DataRetrievalFailureException failure) {
+                if (isNotFound(failure)) {
+                    return Optional.empty();
+                }
+                throw failure;
+            }
+        };
+        this.get = (db, value) -> db.get(key.apply(value));
+        this.findMany = (t, values) -> t.getAll(values.stream().map(key).toList());
+        this.list = t -> {
+            throw new UnsupportedOperationException(modelType.getSimpleName()
+                    + " is a child type: it is listed under its parent (findAllByParent), not as a whole");
+        };
+        this.listUnder = (t, parent) -> t.listing(collection.apply(parentType.cast(parent)));
+        this.grantUnder = parent -> collection.apply(parentType.cast(parent)).grantLimit();
+        this.put = (t, model) -> {
+            throw refused(modelType, "save of an existing entity", "the profile's update grant");
+        };
+        this.insert = (t, model) -> {
+            if (children == null) {
+                refuseUnwrittenChildren(modelType, model);
+            }
+            ID modelId = id.apply(model);
+            insertInto(t, collection.apply(parentOf.apply(modelId)), newNode.apply(model));
+            if (children != null) {
+                children.accept(t, model);
+            }
+        };
+        this.delete = (t, value) -> {
+            throw refused(modelType, "delete", "the profile's delete grant");
+        };
+        this.maxPageSize = 1000;
+    }
+
+    /**
+     * A mapping for a child type: the id is a composite (the parent's id and the child's key), the
+     * collection is the one under that parent, and the repository is a {@link ChildRepository}.
+     * It reads ({@code get}, {@code list}) and inserts; an update or a delete is refused with an
+     * {@link UnsupportedOperationException} naming the grant, until {@link #withDelete} binds
+     * the delete the profile grants (OliviaDB/oliviadb#327).
+     *
+     * @param parentType the parent id's type: the argument of the repository's {@code findAllByParent}
+     * @param parentOf the parent part of an id (an id whose parent is not the one listed is never read)
+     */
+    public static <
+                    M,
+                    ID,
+                    PID,
+                    N,
+                    P extends CanGet & NodePath<M>,
+                    C extends CanList & com.oliviadb.client.dsl.CanInsert & CollPath<M, N>>
+            AggregateMapping<M, ID> child(
+                    Class<M> modelType,
+                    Class<ID> idType,
+                    Class<PID> parentType,
+                    String keyProperty,
+                    Function<M, ID> id,
+                    Function<ID, PID> parentOf,
+                    Function<ID, P> key,
+                    Function<PID, C> collection,
+                    Function<M, N> newNode) {
+        return new AggregateMapping<>(
+                modelType, idType, parentType, keyProperty, id, parentOf, key, collection, newNode);
+    }
+
+    /** Bind the delete of a node the profile grants (a child mapping, or a read-only or append-only one). */
+    public <D extends CanDelete & NodePath<M>> AggregateMapping<M, ID> withDelete(Function<ID, D> key) {
+        Assert.notNull(key, "delete key must not be null");
+        delete = (t, value) -> t.deleteIfExists(key.apply(value));
+        return this;
+    }
+
+    private static UnsupportedOperationException refused(Class<?> type, String operation, String grant) {
+        return new UnsupportedOperationException(type.getSimpleName() + ": " + operation
+                + " is not available: this repository was bound without " + grant
+                + " (a read-only or append-only mapping), so it is refused here instead of failing with 403");
+    }
+
+    /**
+     * A mapping for a profile that reads only ({@code get} and {@code list}): the reads, derived
+     * queries and scrolling work, and every write ({@code save}, {@code delete}) is refused with an
+     * {@link UnsupportedOperationException} that names the missing grant, not with a 403 at
+     * run time (OliviaDB/oliviadb#253, #327).
+     */
+    public static <M, ID, N, P extends CanGet & NodePath<M>, C extends CanList & CollPath<M, N>>
+            AggregateMapping<M, ID> readOnly(
+                    Class<M> modelType,
+                    Class<ID> idType,
+                    String keyProperty,
+                    Function<M, ID> id,
+                    Function<ID, P> key,
+                    C all) {
+        return new AggregateMapping<>(
+                modelType, idType, keyProperty, id, key, all, null, "the profile's insert and update grants");
+    }
+
+    /**
+     * A mapping for a profile that reads and inserts ({@code get}, {@code list}, {@code insert}),
+     * as an append-only aggregate does: {@code save} of a new entity inserts it (an existing key
+     * is a {@code DuplicateKeyException}), and an update or delete is refused with an {@link
+     * UnsupportedOperationException} that names the missing grant (OliviaDB/oliviadb#253, #327).
+     */
+    public static <
+                    M,
+                    ID,
+                    N,
+                    P extends CanGet & NodePath<M>,
+                    C extends CanList & com.oliviadb.client.dsl.CanInsert & CollPath<M, N>>
+            AggregateMapping<M, ID> appendOnly(
+                    Class<M> modelType,
+                    Class<ID> idType,
+                    String keyProperty,
+                    Function<M, ID> id,
+                    Function<ID, P> key,
+                    C all,
+                    Function<M, N> newNode) {
+        Assert.notNull(newNode, "newNode must not be null");
+        return new AggregateMapping<>(
+                modelType, idType, keyProperty, id, key, all, newNode, "the profile's update grant");
     }
 
     /**
@@ -134,6 +355,18 @@ public final class AggregateMapping<M, ID> {
     public AggregateMapping<M, ID> withChildren(BiConsumer<AggregateTemplate<?>, M> writer) {
         Assert.notNull(writer, "children writer must not be null");
         children = writer;
+        return this;
+    }
+
+    /**
+     * Bind the tree read of a root ({@code CanTree}: the profile lets a root be read with its
+     * subtree), which {@code findById(id, Fetch.tree())} uses (OliviaDB/oliviadb#327). Without
+     * it a tree fetch is refused naming this, before anything is sent.
+     */
+    public <P extends com.oliviadb.client.dsl.CanTree & NodePath<M>> AggregateMapping<M, ID> withTree(
+            Function<ID, P> key) {
+        Assert.notNull(key, "tree key must not be null");
+        treeGet = (db, value) -> db.get(key.apply(value));
         return this;
     }
 
@@ -253,6 +486,16 @@ public final class AggregateMapping<M, ID> {
         Assert.hasText(property, "index property must not be blank");
         Assert.isTrue(indexes.putIfAbsent(property, index) == null, "duplicate index binding for " + property);
         return this;
+    }
+
+    /**
+     * A 404 of the server, as the client raises it or as the template's Spring exception carries it
+     * (OliviaDB/oliviadb#249: the template raises {@code DataRetrievalFailureException}).
+     */
+    static boolean isNotFound(RuntimeException failure) {
+        Throwable t =
+                failure instanceof org.springframework.dao.DataRetrievalFailureException ? failure.getCause() : failure;
+        return t instanceof OliviaDbException e && e.status() == 404;
     }
 
     /**

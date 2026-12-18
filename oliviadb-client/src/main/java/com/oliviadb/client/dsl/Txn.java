@@ -162,6 +162,22 @@ public final class Txn {
     }
 
     /**
+     * The transaction applies only if the node <b>and everything below it</b> is as it was at
+     * version {@code v}: a child changed, added or removed since is a change (412
+     * {@code precondition-failed} with {@code scope: "aggregate"}; a version older than the
+     * history kept is 410). The check reads the subtree (at most 100 000 nodes), and a profile
+     * with {@code rows} rules on the aggregate cannot use it (docs/write-conditions.md of the
+     * server).
+     */
+    public void unchangedSinceAggregate(NodePath<?> p, long v) {
+        ops.add(Conn.object()
+                .put("op", "unchanged")
+                .put("path", p.path().text())
+                .put("scope", "aggregate")
+                .set("since", Values.toJson(new java.math.BigInteger(Long.toUnsignedString(v)))));
+    }
+
+    /**
      * Read the node, give its model to {@code f} for a changed copy, and write back the fields that
      * changed, on the condition that the node is unchanged since the read (a 412 runs the
      * transaction again).

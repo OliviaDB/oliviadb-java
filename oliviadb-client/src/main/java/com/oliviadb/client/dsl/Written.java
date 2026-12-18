@@ -9,7 +9,8 @@ import java.util.List;
  *
  * @param version the version it was written at
  * @param path the written node's path, when the answer names it (an insert: a twin's path carries
- *     the ordinal the server gave it); null otherwise (a transaction: see {@code results})
+ *     the ordinal the server gave it); of a write of one operation (a {@code put}) the path of
+ *     its result; null for a transaction of several operations (see {@code results})
  * @param results a transaction's answer per operation, in the order the operations were collected
  *     (empty for a single write); not available when {@code resultsOmitted}
  * @param resultsOmitted true when the transaction committed but its answer did not fit a frame of

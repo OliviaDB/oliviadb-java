@@ -28,7 +28,7 @@ class JacksonRegistrationTest {
         context.run(app -> {
             assertThat(app).hasNotFailed().hasSingleBean(OliviaDbJackson3Module.class);
             JsonMapper mapper = app.getBean(JsonMapper.class);
-            Account a = new Account("A-1", Path.of("Customer/C1/Account/A-1"), new Ref<>("C1"), new Ref<>(""));
+            Account a = new Account("A-1", Path.of("Customer/C1/Account/A-1"), new Ref<>("C1"), null);
             String json = mapper.writeValueAsString(a);
             assertThat(json)
                     .isEqualTo(

@@ -117,6 +117,9 @@ public final class SchemaEmitter {
                 throw new SchemaException(where + ": exactly one of @Key and @Field");
             }
             if (k != null) {
+                if (m.optionalType()) {
+                    throw new SchemaException(where + ": a key part cannot be optional");
+                }
                 keys.add(ident(m.name()) + ": " + type(where, k.type(), m.type()) + (k.desc() ? " desc" : ""));
                 continue;
             }
@@ -130,6 +133,9 @@ public final class SchemaEmitter {
                     .append(ident(m.name()))
                     .append(": ")
                     .append(type(where, f.type(), m.type()));
+            if (f.optional() || m.optionalType()) {
+                fields.append(" optional");
+            }
             if (f.pii()) {
                 fields.append(f.piiClass().isEmpty() ? " pii" : " pii(" + f.piiClass() + ")");
             }
@@ -191,7 +197,37 @@ public final class SchemaEmitter {
         out.append(ind).append("}\n");
     }
 
-    private record Member(String name, Class<?> type, java.lang.reflect.AnnotatedElement element) {
+    /** {@code type} is the Java type with an {@code Optional<T>} unwrapped to {@code T}. */
+    private record Member(
+            String name, Class<?> type, boolean optionalType, java.lang.reflect.AnnotatedElement element) {
+        Member(String name, java.lang.reflect.Field field) {
+            this(name, unwrap(field.getGenericType(), field.getType()), isOptional(field.getType()), field);
+        }
+
+        private static boolean isOptional(Class<?> c) {
+            return c == java.util.Optional.class
+                    || c == java.util.OptionalInt.class
+                    || c == java.util.OptionalLong.class
+                    || c == java.util.OptionalDouble.class;
+        }
+
+        private static Class<?> unwrap(java.lang.reflect.Type generic, Class<?> raw) {
+            if (raw == java.util.OptionalInt.class) {
+                return int.class;
+            } else if (raw == java.util.OptionalLong.class) {
+                return long.class;
+            } else if (raw == java.util.OptionalDouble.class) {
+                return double.class;
+            } else if (raw == java.util.Optional.class) {
+                if (generic instanceof java.lang.reflect.ParameterizedType p
+                        && p.getActualTypeArguments()[0] instanceof Class<?> inner) {
+                    return inner;
+                }
+                return Object.class; // no type to infer: the annotation must give it
+            }
+            return raw;
+        }
+
         <A extends java.lang.annotation.Annotation> A annotation(Class<A> a) {
             return element.getAnnotation(a);
         }
@@ -203,7 +239,7 @@ public final class SchemaEmitter {
             for (RecordComponent rc : c.getRecordComponents()) {
                 try {
                     // The annotation sits on the component, and on the field and accessor when its target allows.
-                    out.add(new Member(rc.getName(), rc.getType(), c.getDeclaredField(rc.getName())));
+                    out.add(new Member(rc.getName(), c.getDeclaredField(rc.getName())));
                 } catch (NoSuchFieldException e) {
                     throw new SchemaException(c.getSimpleName() + "." + rc.getName() + ": no field", e);
                 }
@@ -211,7 +247,7 @@ public final class SchemaEmitter {
         } else {
             for (Field f : c.getDeclaredFields()) {
                 if (!f.isSynthetic() && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
-                    out.add(new Member(f.getName(), f.getType(), f));
+                    out.add(new Member(f.getName(), f));
                 }
             }
         }

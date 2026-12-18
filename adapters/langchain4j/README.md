@@ -7,7 +7,7 @@ the agent to call OliviaDB's full memory API, use [MCP](https://docs.olivia-db.c
 
 ## Install
 
-Add `com.olivia-db:oliviadb-langchain4j:0.5.5` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-langchain4j:0.6.0` to your Maven dependencies.
 Use a matching OliviaDB client. The module tests use LangChain4j 1.24.1.
 
 ## Read and write a conversation
@@ -35,7 +35,24 @@ Pass the store to `MessageWindowChatMemory.builder().chatMemoryStore(store)` to 
 the library-managed window.
 
 > **Ask your agent:** Wire this store to our agent and test that a fresh instance
-> can resume a conversation using the same id.
+> can resume a conversation using the same id, and that a chat of 1,200 messages of
+> 1,000 characters is stored and read back whole.
+
+**One document per message.** A chat is stored in the namespace `[...namespace, memoryId]`, one
+document per message under a counter key (`000000000001`, ...), so a chat can be longer than the
+server's request body limit (1 MiB; a single message still has to fit it). `updateMessages` gets the
+whole list, as `ChatMemoryStore` defines, and writes only what changed: an added message is one
+write, a window that drops the oldest message is one delete and one write, and a change in the
+middle rewrites the list. A chat has one writer at a time. A chat stored as one document by earlier
+versions (key = memory id in the namespace itself) is still read and is replaced at the next update.
+
+## Async methods and removal
+
+`OliviaDbChatMemoryStore` implements the `CompletableFuture` methods LangChain4j 1.24 calls for AI Service
+methods that return one (`getMessagesAsync`, `updateMessagesAsync`, `deleteMessagesAsync`); each runs the blocking
+call on the common pool. A null or blank memory id is an `IllegalArgumentException`, and the id is keyed as text
+(42 and "42" are one chat). `OliviaDbEmbeddingStore.removeAll` with no ids does nothing and `remove` of a null or
+blank id is an `IllegalArgumentException`.
 
 ## Switches and limits
 

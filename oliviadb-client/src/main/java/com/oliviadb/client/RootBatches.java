@@ -10,7 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * refuses a transaction that writes two aggregate records (403, nothing applied; OliviaDB/oliviadb#269):
  * {@link #send} then sends the batch again as one transaction for each run of operations on the same
  * root (the first two levels of the path, {@code Customer/C1}), in the order given, and sets
- * {@code byRoot} so that later batches are cut that way at once.
+ * {@code byRoot} so that later batches are cut that way at once. A transaction the server refuses with 413
+ * {@code txn-too-large} (above the profile's bound, nothing applied) is sent again in halves, down to one
+ * operation, which then fails.
  */
 public final class RootBatches {
     private RootBatches() {}
@@ -87,6 +89,17 @@ public final class RootBatches {
                 out.add(new Result(r[0], r[1], true, e));
                 failed = true;
             } catch (RuntimeException e) {
+                // A transaction above the profile's bound (413 txn-too-large, nothing applied;
+                // OliviaDB/oliviadb#269) is sent again in halves, down to one operation.
+                if (r[1] - r[0] > 1
+                        && e instanceof OliviaDbException x
+                        && x.status() == 413
+                        && x.type().endsWith("txn-too-large")) {
+                    int mid = r[0] + (r[1] - r[0] + 1) / 2;
+                    todo.add(0, new int[] {mid, r[1]});
+                    todo.add(0, new int[] {r[0], mid});
+                    continue;
+                }
                 out.add(new Result(r[0], r[1], true, e));
                 failed = true;
             }

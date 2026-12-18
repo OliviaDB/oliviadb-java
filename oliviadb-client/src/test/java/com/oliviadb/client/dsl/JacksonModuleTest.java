@@ -14,10 +14,20 @@ class JacksonModuleTest {
 
     @Test
     void aPathAndARefAreTheirTextAndComeBack() throws Exception {
-        Account a = new Account("A-1", Path.of("Customer/C1/Account/A-1"), new Ref<>("C1"), new Ref<>(""));
+        Account a = new Account("A-1", Path.of("Customer/C1/Account/A-1"), new Ref<>("C1"), null);
         String json = MAPPER.writeValueAsString(a);
         assertEquals("{\"number\":\"A-1\",\"path\":\"Customer/C1/Account/A-1\",\"owner\":\"C1\",\"none\":null}", json);
         assertEquals(a, MAPPER.readValue(json, Account.class));
+    }
+
+    // OliviaDB/oliviadb#344: no reference is null; an empty text from older data is still read.
+    @Test
+    void aNullRefReadsAsNullAndAnEmptyTextStillReads() throws Exception {
+        Account none = MAPPER.readValue("{\"number\":\"A-1\",\"owner\":null}", Account.class);
+        assertNull(none.owner());
+        assertNull(none.none());
+        Account old = MAPPER.readValue("{\"number\":\"A-1\",\"owner\":\"\"}", Account.class);
+        assertEquals(new Ref<>(""), old.owner());
     }
 
     @Test

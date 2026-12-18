@@ -35,7 +35,7 @@ import org.testcontainers.utility.DockerImageName;
  * clients this class returns), the HTTP port and the native protocol's port.
  *
  * <pre>{@code
- * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.5.5")
+ * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.0")
  *         .withSchema(Path.of("src/main/resources/ledger.olv"))
  *         .withKey("teller", Map.of())
  *         .withKey("support", Map.of("branch", "B1"));
@@ -71,6 +71,8 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     private final Set<String> jwtAttrClaims = new LinkedHashSet<>();
     private final TestJwtIssuer jwtIssuer = new TestJwtIssuer();
     private final AtomicLong freshTenantSeq = new AtomicLong();
+    private String connectionPrincipal;
+    private TenantSession connectionTenant;
     private String tenant = "test";
     private String defaultPrincipal;
     private boolean ephemeral;
@@ -81,7 +83,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     private String containerName;
     private Path caFile;
 
-    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.5.5}. */
+    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.6.0}. */
     public OliviaDbContainer(String image) {
         this(DockerImageName.parse(image));
     }
@@ -113,6 +115,11 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     }
 
     private void bindPorts() {
+        // Exposed as well as bound: the HTTP wait strategy asks for the mapping of an exposed port and
+        // logs a warning (and waits anyway) for one that is only bound.
+        if (!getExposedPorts().contains(HTTP_PORT)) {
+            addExposedPorts(HTTP_PORT, NATIVE_PORT);
+        }
         setPortBindings(
                 List.of("127.0.0.1:" + httpPort + ":" + HTTP_PORT, "127.0.0.1:" + nativePort + ":" + NATIVE_PORT));
     }
@@ -445,6 +452,29 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     public TenantSession freshTenant(String principal, Map<String, String> attrs, List<String> profiles) {
         String id = "test-" + freshTenantSeq.incrementAndGet();
         return tenant(id, principal, attrs, profiles);
+    }
+
+    /**
+     * Makes the connection Spring Boot's {@code @ServiceConnection} wires (HTTP and native clients of the
+     * application under test) a {@linkplain #freshTenant(String) fresh tenant} of {@code principal} instead of
+     * the default principal's key: the beans of a {@code @SpringBootTest} see a tenant of their own, and the
+     * test reaches the same tenant with {@link #connectionTenant()} (to seed it, say).
+     */
+    public OliviaDbContainer withFreshTenantConnection(String principal) {
+        beforeStart("withFreshTenantConnection");
+        this.connectionPrincipal = Objects.requireNonNull(principal, "principal must not be null");
+        return this;
+    }
+
+    /**
+     * The tenant session the connection of {@code @ServiceConnection} uses (minted at the first call), or {@code
+     * null} when {@link #withFreshTenantConnection} was not given.
+     */
+    public synchronized TenantSession connectionTenant() {
+        if (connectionPrincipal != null && connectionTenant == null) {
+            connectionTenant = freshTenant(connectionPrincipal);
+        }
+        return connectionTenant;
     }
 
     /** Mint a bearer JWT session for a specific tenant without restarting the container. */

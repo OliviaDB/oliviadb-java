@@ -4,9 +4,9 @@ package com.oliviadb.client.dsl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.oliviadb.client.JsonTransport;
 import com.oliviadb.client.NativeClient;
 import com.oliviadb.client.NativeTransport;
-import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
 import com.oliviadb.client.internal.Async;
 import java.util.ArrayList;
@@ -16,9 +16,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** What requests go through: an HTTP client (with its failover and retries) or a native connection. */
+/**
+ * What requests go through: an HTTP client (with its failover and retries), an in-process transport
+ * (embedded mode) or a native connection.
+ */
 final class Conn {
-    private final OliviaDbClient http;
+    private final JsonTransport http;
     private final NativeTransport nat;
     /** Writer layouts read over HTTP ({@code GET /v1/layouts/{id}}), by id (empty: not known). */
     private final Map<String, java.util.Optional<List<ModelType.Numbered>>> layouts =
@@ -64,7 +67,7 @@ final class Conn {
         }
     }
 
-    Conn(OliviaDbClient http) {
+    Conn(JsonTransport http) {
         this.http = http;
         this.nat = null;
     }

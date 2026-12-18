@@ -38,13 +38,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Native DL/I library and SQL server from the core's native image
+      - name: Native DL/I and embedded libraries and SQL server from the core's native image
         run: |
           id=$(docker create "$OLIVIADB_NATIVE_IMAGE" /none)
           docker cp "$id:/oliviadb" "$RUNNER_TEMP/native"
           docker rm "$id" >/dev/null
-          echo "OLIVIADB_JNI_LIB=$RUNNER_TEMP/native/lib/liboliviadb_dli_jni.so" >> "$GITHUB_ENV"
-          echo "OLIVIADB_SQL_SERVER=$RUNNER_TEMP/native/bin/oliviadb-sql-server" >> "$GITHUB_ENV"
+          {
+            echo "OLIVIADB_JNI_LIB=$RUNNER_TEMP/native/lib/liboliviadb_dli_jni.so"
+            echo "OLIVIADB_EMBEDDED_LIB=$RUNNER_TEMP/native/lib/liboliviadb_embedded_jni.so"
+            echo "OLIVIADB_SQL_SERVER=$RUNNER_TEMP/native/bin/oliviadb-sql-server"
+          } >> "$GITHUB_ENV"
       - run: ./check.sh
 
 

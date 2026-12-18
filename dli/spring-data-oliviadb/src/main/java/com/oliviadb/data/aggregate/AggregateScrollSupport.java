@@ -51,6 +51,17 @@ final class AggregateScrollSupport {
             ScrollPosition position,
             int pageSize,
             Predicate<M> matchWhile) {
+        return scrollListing(mapping, request, position, pageSize, matchWhile, mapping.maxPageSize);
+    }
+
+    /** {@code maxPage}: the largest page the listing may be asked for (a child listing's grant depends on its parent). */
+    static <M, ID> Window<M> scrollListing(
+            AggregateMapping<M, ID> mapping,
+            Db.ListReq<M> request,
+            ScrollPosition position,
+            int pageSize,
+            Predicate<M> matchWhile,
+            int maxPage) {
         Assert.notNull(position, "scroll position must not be null");
         if (position instanceof OffsetScrollPosition offset) {
             return scrollOffset(mapping, request, offset, pageSize, matchWhile);
@@ -61,7 +72,7 @@ final class AggregateScrollSupport {
         }
         validateForward(keyset);
         applyKeyset(mapping, request, keyset);
-        int fetch = pageSize < mapping.maxPageSize ? pageSize + 1 : pageSize;
+        int fetch = pageSize < maxPage ? pageSize + 1 : pageSize;
         Page<M> page = request.limit(fetch).send();
         List<M> raw = page.nodes();
         List<M> matched = new ArrayList<>(Math.min(raw.size(), pageSize));

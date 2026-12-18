@@ -36,12 +36,13 @@ public class AggregateRepositoriesRegistrar extends RepositoryBeanDefinitionRegi
 
             @Override
             protected Collection<Class<?>> getIdentifyingTypes() {
-                return List.of(AggregateRepository.class);
+                return List.of(AggregateRepository.class, ChildRepository.class);
             }
 
             @Override
             protected boolean useRepositoryConfiguration(RepositoryMetadata metadata) {
-                return AggregateRepository.class.isAssignableFrom(metadata.getRepositoryInterface());
+                return AggregateRepository.class.isAssignableFrom(metadata.getRepositoryInterface())
+                        || ChildRepository.class.isAssignableFrom(metadata.getRepositoryInterface());
             }
         };
     }

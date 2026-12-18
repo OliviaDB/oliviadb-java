@@ -162,6 +162,53 @@ class SchemaEmitterTest {
         assertTrue(e.getMessage().contains("Bad.raw: give its type"), e.getMessage());
     }
 
+    // docs/schema-language.md "Optional fields": the keyword follows the type, before pii.
+    @Test
+    void optionalFieldsAreWrittenWithTheKeyword() {
+        @Aggregate
+        record P(
+                @Key(type = "string(4)") String id,
+
+                @com.oliviadb.client.schema.Field(number = 1, type = "string(20)", optional = true, pii = true)
+                String nick,
+
+                @com.oliviadb.client.schema.Field(number = 2)
+                java.util.Optional<Long> age,
+
+                @com.oliviadb.client.schema.Field(number = 3)
+                java.util.OptionalInt n,
+
+                @com.oliviadb.client.schema.Field(number = 4, type = "text")
+                String name) {}
+
+        String olv = SchemaEmitter.emit("p", 1, P.class);
+        assertTrue(olv.contains("  1 nick: string(20) optional pii\n"), olv);
+        assertTrue(olv.contains("  2 age: int64 optional\n"), olv);
+        assertTrue(olv.contains("  3 n: int32 optional\n"), olv);
+        assertTrue(olv.contains("  4 name: text\n"), olv);
+
+        @Aggregate
+        record K(@Key(type = "string(4)") java.util.Optional<String> id) {}
+
+        SchemaException e = assertThrows(SchemaException.class, () -> SchemaEmitter.emit("k", 1, K.class));
+        assertTrue(e.getMessage().contains("K.id: a key part cannot be optional"), e.getMessage());
+    }
+
+    // OliviaDB/oliviadb#290: a Java enum has no stored value but its constant, so without an
+    // explicit `type` each constant is its own stored text (docs/code-first.md "In your language").
+    @Test
+    void anEnumWithoutATypeStoresItsConstantNames() {
+        @Aggregate
+        record E(
+                @Key(type = "string(4)") String id,
+
+                @com.oliviadb.client.schema.Field(number = 1)
+                AccountStatus status) {}
+
+        assertTrue(SchemaEmitter.emit("e", 1, E.class)
+                .contains("  1 status: enum { open = \"open\", closed = \"closed\" }\n"));
+    }
+
     @Test
     void refusesAChildWithoutItsParent() {
         SchemaException e = assertThrows(SchemaException.class, () -> SchemaEmitter.emit("bad", 1, Account.class));

@@ -13,6 +13,7 @@ module com.oliviadb.client {
 
     exports com.oliviadb.client;
     exports com.oliviadb.client.dsl;
+    exports com.oliviadb.client.v2;
 
     // ObjectMapper.findAndRegisterModules() finds the module that reads and writes generated models.
     provides com.fasterxml.jackson.databind.Module with

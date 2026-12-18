@@ -66,7 +66,7 @@ public final class OliviaDbJacksonModule extends SimpleModule {
 
             @Override
             public void serialize(Ref v, JsonGenerator g, SerializerProvider p) throws IOException {
-                if (v.isNone()) {
+                if (v.text().isEmpty()) {
                     g.writeNull();
                 } else {
                     g.writeString(v.text());
@@ -85,7 +85,7 @@ public final class OliviaDbJacksonModule extends SimpleModule {
 
             @Override
             public Ref<?> getNullValue(DeserializationContext c) {
-                return new Ref<>("");
+                return null;
             }
         };
         addDeserializer(Ref.class, refIn);

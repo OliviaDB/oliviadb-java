@@ -35,6 +35,7 @@ import org.springframework.transaction.PlatformTransactionManager;
             "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
             "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
         })
+@ConditionalOnClass(name = "com.oliviadb.dli.OliviaDbSystem")
 @ConditionalOnProperty(prefix = "oliviadb", name = "data-dir")
 @EnableConfigurationProperties(OliviaDbProperties.class)
 public class OliviaDbAutoConfiguration {
@@ -89,8 +90,9 @@ public class OliviaDbAutoConfiguration {
     }
 
     /**
-     * Primary: with the typed client's {@code aggregateTransactionManager} in the same context,
-     * an unqualified {@code @Transactional} and injection by type get this one.
+     * Primary when it is alone. With the typed client's {@code aggregateTransactionManager} in the
+     * same context the aggregate one is primary, unless {@code
+     * oliviadb.client.primary-transaction-manager=dli} (OliviaDB/oliviadb#260).
      */
     @Bean
     @Primary

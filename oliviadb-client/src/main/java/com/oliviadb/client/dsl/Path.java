@@ -93,6 +93,23 @@ public final class Path {
         return this;
     }
 
+    /**
+     * Refuses a path whose last level is not the one these key parts make: a typed path taken from
+     * a request body must not name another node of the same type (OliviaDB/oliviadb#343). A twin's
+     * ordinal ({@code ~n}) may follow the level.
+     *
+     * @throws IllegalArgumentException with the path and the key the model holds
+     */
+    public Path requireKey(Object... parts) {
+        String want = levelOf(parts);
+        String last = text.substring(text.lastIndexOf('/') + 1);
+        if (!last.equals(want) && !last.startsWith(want + "~")) {
+            throw new IllegalArgumentException(
+                    text + ": not the path of the node the model holds (its key is " + want + ")");
+        }
+        return this;
+    }
+
     public String text() {
         return text;
     }

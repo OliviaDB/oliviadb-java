@@ -12,7 +12,9 @@ import org.springframework.boot.testcontainers.service.connection.ContainerConne
  *
  * <p>Wires both the native protocol address and the HTTPS URL, the container's generated CA file,
  * and {@link OliviaDbContainer#defaultKey()} (the first registered key, or the principal selected
- * with {@link OliviaDbContainer#withDefaultPrincipal(String)}).
+ * with {@link OliviaDbContainer#withDefaultPrincipal(String)}); a container given {@link
+ * OliviaDbContainer#withFreshTenantConnection(String)} wires the bearer token of a fresh tenant
+ * instead.
  */
 class OliviaDbContainerConnectionDetailsFactory
         extends ContainerConnectionDetailsFactory<OliviaDbContainer, OliviaDbConnectionDetails> {
@@ -44,7 +46,16 @@ class OliviaDbContainerConnectionDetailsFactory
 
         @Override
         public String getApiKey() {
-            return getContainer().defaultKey();
+            // A container that connects as a fresh tenant gives the token and no key.
+            return getContainer().connectionTenant() != null
+                    ? null
+                    : getContainer().defaultKey();
+        }
+
+        @Override
+        public String getToken() {
+            OliviaDbContainer.TenantSession t = getContainer().connectionTenant();
+            return t == null ? null : t.token();
         }
 
         @Override

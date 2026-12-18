@@ -50,7 +50,7 @@ import javax.net.ssl.SSLContext;
  * each ({@link #close}, or try-with-resources) to release the selector thread and the pooled
  * connections of its {@link java.net.http.HttpClient}.
  */
-public final class OliviaDbClient implements AutoCloseable {
+public final class OliviaDbClient implements AutoCloseable, JsonTransport {
     private final java.util.List<URI> bases;
     private volatile int cur;
     private final String auth;
@@ -275,6 +275,7 @@ public final class OliviaDbClient implements AutoCloseable {
      * Cancellation or a future timeout stops waiting and cancels the active exchange if possible.
      * It does not roll back a write; verify its outcome before trying it again.
      */
+    @Override
     public java.util.concurrent.CompletableFuture<JsonNode> requestAsync(String method, String path, Object body) {
         var result = new java.util.concurrent.CompletableFuture<JsonNode>();
         try {
@@ -316,8 +317,11 @@ public final class OliviaDbClient implements AutoCloseable {
                 // A large body waits for the server's go-ahead (RFC 9110, 10.1.1): a server that
                 // refuses it (413) answers instead, and that answer is read. Sent blind, the
                 // server's close would surface as a failed send, reported as "may have been applied".
+                // Over HTTP/2 the server sends no 100 (curl and the JDK wait for it: the JDK for seconds,
+                // under load until the request timeout, which then reads as "may have been applied"), so
+                // such a request is made over HTTP/1.1, where the server answers the Expect.
                 if (encoded.length() > EXPECT_CONTINUE_CHARS) {
-                    r.expectContinue(true);
+                    r.version(HttpClient.Version.HTTP_1_1).expectContinue(true);
                 }
                 r.header("content-type", "application/json")
                         .method(method, HttpRequest.BodyPublishers.ofString(encoded));
@@ -513,6 +517,7 @@ public final class OliviaDbClient implements AutoCloseable {
      * OliviaDbException} after the client's retries and failover. The typed models and queries
      * ({@code com.oliviadb.client.dsl}) send their requests through it.
      */
+    @Override
     public JsonNode request(String method, String path, Object body) {
         return send(method, path, body);
     }
@@ -593,6 +598,45 @@ public final class OliviaDbClient implements AutoCloseable {
         return send("GET", "/v1/layouts/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
     }
 
+    /**
+     * {@code GET /v1/find/{type}}: ask a node type (its path, {@code Shelf/Book}) by the value of the fields
+     * {@code by}; the server chooses the index (none that starts with those fields: 422 {@code no-index}, never a
+     * scan). {@code key} lists the values in the order of {@code by}; the answer is a lookup's and its {@code index}
+     * names the index used. {@code params} are those of a lookup ({@code limit}, {@code after}, ...).
+     */
+    public JsonNode find(String type, List<String> by, List<String> key, Map<String, String> params) {
+        return Async.await(findAsync(type, by, key, params));
+    }
+
+    /** {@link #find} without waiting for the answer. */
+    public java.util.concurrent.CompletableFuture<JsonNode> findAsync(
+            String type, List<String> by, List<String> key, Map<String, String> params) {
+        if (by.isEmpty() || by.size() != key.size()) {
+            return java.util.concurrent.CompletableFuture.failedFuture(
+                    new IllegalArgumentException("find: one value in key for each field in by"));
+        }
+        var q = new java.util.TreeMap<String, String>(params);
+        q.put("by", String.join(",", by));
+        // Each part percent-encoded to be joined by commas, the whole once more as a query value.
+        q.put("key", String.join(",", key.stream().map(OliviaDbClient::enc).toList()));
+        var url = new StringBuilder("/v1/find/")
+                .append(String.join(
+                        "/",
+                        java.util.Arrays.stream(type.split("/"))
+                                .map(OliviaDbClient::enc)
+                                .toList()));
+        char sep = '?';
+        for (var e : q.entrySet()) {
+            url.append(sep).append(enc(e.getKey())).append('=').append(enc(e.getValue()));
+            sep = '&';
+        }
+        return requestAsync("GET", url.toString(), null);
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
     /** List registered layouts (admin). */
     public JsonNode adminLayouts() {
         return send("GET", "/v1/admin/layouts", null);
@@ -650,8 +694,12 @@ public final class OliviaDbClient implements AutoCloseable {
 
     // ---- agent state (namespaced documents) ------------------------------------------
 
-    /** Write a document; returns its version. expectedVersion 0: only if absent. */
-    public long statePut(List<String> namespace, String key, Object value, Long ttlMs, Long expectedVersion) {
+    /**
+     * Write a document; returns its revision (the document's counter; the answer carries it as {@code
+     * revision} and, deprecated, as {@code version}). {@code expectedRevision} 0: only if absent. The
+     * argument is sent as {@code expected_revision}, the name of the older {@code expected_version}.
+     */
+    public long statePut(List<String> namespace, String key, Object value, Long ttlMs, Long expectedRevision) {
         return send(
                         "POST",
                         "/v1/state/put",
@@ -664,15 +712,35 @@ public final class OliviaDbClient implements AutoCloseable {
                                 value,
                                 "ttl_ms",
                                 ttlMs,
-                                "expected_version",
-                                expectedVersion))
-                .path("version")
+                                "expected_revision",
+                                expectedRevision))
+                .path("revision")
                 .asLong();
     }
 
-    /** Write a document with any of the tool's arguments (index, vector, visibility, ...). */
+    /**
+     * Write a document with any of the tool's arguments (index, vector, visibility, ...). The
+     * deprecated argument {@code expected_version} is sent as {@code expected_revision}; both is an
+     * error.
+     */
     public long statePut(Map<String, ?> arguments) {
-        return send("POST", "/v1/state/put", arguments).path("version").asLong();
+        return send("POST", "/v1/state/put", renamedExpectedRevision(arguments))
+                .path("revision")
+                .asLong();
+    }
+
+    /** {@code expected_version} (deprecated) as {@code expected_revision}; both given is refused. */
+    static Map<String, ?> renamedExpectedRevision(Map<String, ?> arguments) {
+        if (!arguments.containsKey("expected_version")) {
+            return arguments;
+        }
+        if (arguments.containsKey("expected_revision")) {
+            throw new IllegalArgumentException(
+                    "give expected_revision or its deprecated alias expected_version, not both");
+        }
+        Map<String, Object> m = new java.util.LinkedHashMap<>(arguments);
+        m.put("expected_revision", m.remove("expected_version"));
+        return m;
     }
 
     /**
@@ -882,6 +950,50 @@ public final class OliviaDbClient implements AutoCloseable {
         return send("GET", "/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
     }
 
+    /** How long {@link #changeStream} waits for the {@code started} event of a server that may be too old to send one. */
+    public static final Duration STARTED_WAIT = Duration.ofSeconds(3);
+
+    /**
+     * The change stream under {@code paths} as server-sent events ({@code GET /v1/changes}), opened
+     * now: it returns when the server has fixed the stream's start (its {@code started} event), so a
+     * write made after this returns is on the stream; {@link ChangeEvents#startPosition()} is that
+     * start. A server older than 0.6 sends no such event and nothing until the first change: after
+     * {@code wait} the stream is returned with the start unconfirmed, and a write made right after
+     * may fall before it.
+     */
+    public ChangeEvents changeStream(List<String> paths, String from, Duration wait) {
+        StringBuilder q = new StringBuilder("/v1/changes?");
+        for (String p : paths) {
+            q.append("path=")
+                    .append(URLEncoder.encode(p, StandardCharsets.UTF_8))
+                    .append('&');
+        }
+        q.append("from=").append(URLEncoder.encode(from, StandardCharsets.UTF_8));
+        HttpRequest.Builder r = req(q.toString(), traceparent == null ? null : traceparentOf(traceparent))
+                .setHeader("accept", "text/event-stream")
+                .GET();
+        HttpResponse<Stream<String>> resp;
+        try {
+            resp = http.send(r.build(), HttpResponse.BodyHandlers.ofLines());
+        } catch (IOException e) {
+            throw OliviaDbException.unavailable("GET /v1/changes: " + describe(e), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        if (resp.statusCode() >= 400) {
+            try (Stream<String> lines = resp.body()) {
+                throw OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
+            }
+        }
+        return new ChangeEvents(resp.body(), wait, OliviaDbClient::parse);
+    }
+
+    /** As {@link #changeStream(List, String, Duration)}, waiting {@link #STARTED_WAIT}. */
+    public ChangeEvents changeStream(List<String> paths, String from) {
+        return changeStream(paths, from, STARTED_WAIT);
+    }
+
     /**
      * Server-sent events of a watch, delivered to {@code onEvent} on the calling thread until
      * it returns false or the stream ends.
@@ -890,7 +1002,7 @@ public final class OliviaDbClient implements AutoCloseable {
         HttpRequest.Builder r = req(
                         "/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/events",
                         traceparent == null ? null : traceparentOf(traceparent))
-                .header("accept", "text/event-stream")
+                .setHeader("accept", "text/event-stream")
                 .GET();
         if (lastEventId != null) {
             r.header("last-event-id", lastEventId);

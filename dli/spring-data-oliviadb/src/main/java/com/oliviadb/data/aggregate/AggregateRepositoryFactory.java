@@ -72,12 +72,30 @@ final class AggregateRepositoryFactory extends RepositoryFactorySupport {
 
     @Override
     protected Object getTargetRepository(RepositoryInformation information) {
-        return new SimpleAggregateRepository<>(mapping(information), template, manager, auditorAware, dateTimeProvider);
+        var mapping = mapping(information);
+        if (ChildRepository.class.isAssignableFrom(information.getRepositoryInterface())) {
+            if (mapping.listUnder == null) {
+                throw new IllegalArgumentException(
+                        information.getRepositoryInterface().getName()
+                                + " is a ChildRepository, but the mapping of " + mapping.modelType.getName()
+                                + " is not a child mapping (AggregateMapping.child)");
+            }
+            return new SimpleChildRepository<>(mapping, template, manager, auditorAware, dateTimeProvider);
+        }
+        if (mapping.listUnder != null) {
+            throw new IllegalArgumentException(
+                    information.getRepositoryInterface().getName()
+                            + ": " + mapping.modelType.getName() + " is a child type, so its repository extends"
+                            + " ChildRepository (a child is listed under its parent)");
+        }
+        return new SimpleAggregateRepository<>(mapping, template, manager, auditorAware, dateTimeProvider);
     }
 
     @Override
     protected Class<?> getRepositoryBaseClass(RepositoryMetadata metadata) {
-        return SimpleAggregateRepository.class;
+        return ChildRepository.class.isAssignableFrom(metadata.getRepositoryInterface())
+                ? SimpleChildRepository.class
+                : SimpleAggregateRepository.class;
     }
 
     @Override
@@ -87,6 +105,10 @@ final class AggregateRepositoryFactory extends RepositoryFactorySupport {
             if (key == QueryLookupStrategy.Key.USE_DECLARED_QUERY
                     || named.hasQuery(metadata.getDomainType().getSimpleName() + "." + method.getName())) {
                 throw new IllegalArgumentException("aggregate repository named queries are unsupported: " + method);
+            }
+            if (ChildRepository.class.isAssignableFrom(metadata.getRepositoryInterface())) {
+                throw new UnsupportedOperationException(method + ": derived query methods of a ChildRepository are"
+                        + " not supported yet (docs/spring-aggregates.md, open); use findAllByParent or the template");
             }
             return new AggregateDerivedQuery<>(
                     method, new QueryMethod(method, metadata, projections), mapping(metadata), template);

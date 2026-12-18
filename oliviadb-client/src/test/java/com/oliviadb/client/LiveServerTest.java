@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -179,10 +180,11 @@ public class LiveServerTest {
             // 10 nodes in chunks of 4: three transactions, all inserted.
             InsertedMany r = db.insertMany(coll, many.apply("m", 10), 4, 1);
             assertTrue(r.allInserted(), r.toString());
-            // A chunk over the profile's bound of 4 records is refused whole: 413 for its nodes.
+            // A chunk over the profile's bound of 4 records is refused whole (413 txn-too-large, nothing
+            // applied) and is sent again in halves: every node is inserted (OliviaDB/oliviadb#269).
             InsertedMany big = db.insertMany(coll, many.apply("b", 5), 5, 1);
-            assertEquals(0L, big.inserted());
-            assertEquals(413, ((OliviaDbException) big.items().get(0).error()).status());
+            assertTrue(big.allInserted(), big.toString());
+            assertEquals(5L, big.inserted());
             // In order: the second chunk holds a node that exists, so it fails whole, the third is not sent.
             List<NewShelf> again = many.apply("n", 10);
             again.set(5, new NewShelf(t + "m3", "dup", 0));
@@ -198,6 +200,49 @@ public class LiveServerTest {
             assertEquals(6L, parallel.inserted());
             assertNotNull(parallel.items().get(5).error());
             assertTrue(parallel.items().get(9).sent());
+        }
+    }
+
+    /**
+     * OliviaDB/oliviadb#114 on a live server: {@code find Shelf/Book by isbn} is answered by the unique
+     * index book_by_isbn (tools/sdk.olv) over HTTP, the native protocol and the async native call, with
+     * the same hit; a field with no index is 422, never a scan. The shelf and the isbn are the ones
+     * written here.
+     */
+    @Test
+    void findAsksATypeByAFieldOnEveryTransport() throws Exception {
+        try (Spawned s = new Spawned(null)) {
+            OliviaDbClient h = s.http(Duration.ofSeconds(5));
+            h.request("POST", "/v1/aggregates/Shelf/s1", Map.of("fields", Map.of("label", "L", "count", 1)));
+            h.request(
+                    "POST",
+                    "/v1/aggregates/Shelf/s1/Book/978-1",
+                    Map.of("fields", Map.of("title", "T", "price", "1.50")));
+            java.util.function.Consumer<JsonNode> hit = v -> {
+                assertEquals("book_by_isbn", v.path("index").asText(), v.toString());
+                assertEquals(1, v.path("results").size(), v.toString());
+                assertEquals(
+                        "Shelf/s1/Book/978-1",
+                        v.path("results").get(0).path("path").asText());
+            };
+            hit.accept(h.find("Shelf/Book", List.of("isbn"), List.of("978-1"), Map.of()));
+            hit.accept(h.findAsync("Shelf/Book", List.of("isbn"), List.of("978-1"), Map.of())
+                    .get(10, java.util.concurrent.TimeUnit.SECONDS));
+            var e = assertThrows(
+                    OliviaDbException.class, () -> h.find("Shelf/Book", List.of("title"), List.of("T"), Map.of()));
+            assertEquals(422, e.status());
+            try (NativeClient n = s.nativeClient()) {
+                var a = n.find("Shelf/Book", List.of("isbn"), List.of("978-1"), Map.of());
+                assertEquals(200, a.status);
+                hit.accept(a.body);
+                var b = n.findAsync("Shelf/Book", List.of("isbn"), List.of("978-1"), Map.of())
+                        .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(200, b.status);
+                hit.accept(b.body);
+                var err = assertThrows(
+                        OliviaDbException.class, () -> n.find("Shelf/Book", List.of("title"), List.of("T"), Map.of()));
+                assertEquals(422, err.status());
+            }
         }
     }
 
@@ -270,6 +315,24 @@ public class LiveServerTest {
                                     OliviaDbException.class,
                                     () -> db.list(coll).limit(1).sum(secret))
                             .status());
+        }
+    }
+
+    @Test
+    void aLargeBodyIsNotHeldUpWaitingForA100Continue() throws Exception {
+        // The server does not send 100 Continue over HTTP/2 and the JDK waits for it (5 s alone, the whole
+        // request timeout under load: a 800 KB chat of LangChain4j came back "outcome unknown").
+        try (Spawned s = new Spawned(null)) {
+            OliviaDbClient c = s.http(Duration.ofSeconds(60));
+            var body = JSON.createObjectNode();
+            body.putArray("namespace").add("big");
+            body.put("key", "k");
+            body.putObject("value").put("c", "x".repeat(300_000));
+            c.request("POST", "/v1/state/put", body); // connection and TLS set up
+            long t = System.nanoTime();
+            c.request("POST", "/v1/state/put", body);
+            long ms = (System.nanoTime() - t) / 1_000_000;
+            assertTrue(ms < 2500, "a 300 KB put took " + ms + " ms");
         }
     }
 

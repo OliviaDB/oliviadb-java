@@ -366,6 +366,13 @@ public class OliviaDbClientAutoConfiguration {
         return new AggregateTransactionManager(db);
     }
 
+    /** Which manager an unqualified {@code @Transactional} gets with the DL/I one present: see {@link PrimaryTransactionManager}. */
+    @Bean
+    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+    static PrimaryTransactionManager oliviaDbPrimaryTransactionManager() {
+        return new PrimaryTransactionManager();
+    }
+
     @Bean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
     static StaticMethodMatcherPointcutAdvisor oliviaDbAsOfAdvisor() {

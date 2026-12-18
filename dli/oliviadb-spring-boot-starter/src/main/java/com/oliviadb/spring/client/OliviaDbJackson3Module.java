@@ -48,7 +48,7 @@ public final class OliviaDbJackson3Module extends SimpleModule {
         StdSerializer<Ref> ref = new StdSerializer<>(Ref.class) {
             @Override
             public void serialize(Ref v, JsonGenerator g, SerializationContext c) {
-                if (v.isNone()) {
+                if (v.text().isEmpty()) {
                     g.writeNull();
                 } else {
                     g.writeString(v.text());
@@ -65,7 +65,7 @@ public final class OliviaDbJackson3Module extends SimpleModule {
 
             @Override
             public Ref<?> getNullValue(DeserializationContext c) {
-                return new Ref<>("");
+                return null;
             }
         };
         addDeserializer(Ref.class, refIn);

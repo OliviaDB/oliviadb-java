@@ -68,8 +68,10 @@ class SwitchesTest {
     }
 
     /**
-     * DL/I in process and the typed client in one application: the DL/I manager is the default
-     * one, the bean named {@code transactionManager} that an unqualified {@code @Transactional}
+     * DL/I in process and the typed client in one application: the typed client's manager is the
+     * primary one since 0.6 (OliviaDB/oliviadb#260), and {@code
+     * oliviadb.client.primary-transaction-manager=dli} keeps the DL/I one, the bean named {@code
+     * transactionManager} that an unqualified {@code @Transactional}
      * uses (Spring Framework reference, Data Access, "Multiple Transaction Managers with
      * {@code @Transactional}": "The default ... target bean name, transactionManager, is still used
      * if no specifically qualified TransactionManager bean is found",
@@ -78,12 +80,19 @@ class SwitchesTest {
      * {@code @Transactional("aggregateTransactionManager")}, whichever configuration ran first.
      */
     @Test
-    void bothManagersAndTheDliOneIsTheDefault() {
+    void bothManagersAndTheAggregateOneIsPrimaryUnlessTheDliOneIsAsked() {
         runner().run(ctx -> {
             assertThat(ctx).hasNotFailed();
-            assertThat(ctx.getBean(TransactionManager.class)).isInstanceOf(OliviaDbTransactionManager.class);
-            assertThat(ctx.getBean("aggregateTransactionManager")).isInstanceOf(AggregateTransactionManager.class);
+            assertThat(ctx.getBean(TransactionManager.class)).isInstanceOf(AggregateTransactionManager.class);
+            assertThat(ctx.getBean("transactionManager")).isInstanceOf(OliviaDbTransactionManager.class);
         });
+        runner().withPropertyValues("oliviadb.client.primary-transaction-manager=dli")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx.getBean(TransactionManager.class)).isInstanceOf(OliviaDbTransactionManager.class);
+                    assertThat(ctx.getBean("aggregateTransactionManager"))
+                            .isInstanceOf(AggregateTransactionManager.class);
+                });
         new ApplicationContextRunner()
                 .withConfiguration(
                         AutoConfigurations.of(OliviaDbClientAutoConfiguration.class, OliviaDbAutoConfiguration.class))
@@ -94,7 +103,7 @@ class SwitchesTest {
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     assertThat(ctx).hasBean("transactionManager");
-                    assertThat(ctx.getBean(TransactionManager.class)).isInstanceOf(OliviaDbTransactionManager.class);
+                    assertThat(ctx.getBean("transactionManager")).isInstanceOf(OliviaDbTransactionManager.class);
                 });
     }
 

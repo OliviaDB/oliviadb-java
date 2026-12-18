@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.client;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Stream;
+
+/**
+ * The change stream of {@code GET /v1/changes} as server-sent events, opened by {@link
+ * OliviaDbClient#changeStream}: iterate it for the records (a {@link WatchEvent}, the id the
+ * position). {@link #startPosition()} is the position the stream starts after, as the server fixed
+ * it (the {@code started} event, spec native-protocol.md 4); empty when the server did not say.
+ */
+public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
+    private record Item(String id, String event, String data) {}
+
+    private static final Item END = new Item("", "", "");
+
+    private final BlockingQueue<Item> queue = new LinkedBlockingQueue<>();
+    private final Stream<String> lines;
+    private final Function<String, JsonNode> parse;
+    private String start;
+    private Item held;
+    private WatchEvent next;
+    private boolean ended;
+
+    ChangeEvents(Stream<String> lines, Duration wait, Function<String, JsonNode> parse) {
+        this.lines = lines;
+        this.parse = parse;
+        Thread reader = new Thread(this::read, "oliviadb-sse");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            Item first = queue.poll(wait.toMillis(), TimeUnit.MILLISECONDS);
+            if (first == END) {
+                ended = true;
+            } else if (first != null && "started".equals(first.event())) {
+                start = parse.apply(first.data()).path("position").asText("");
+            } else {
+                held = first;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void read() {
+        String id = "";
+        String event = "message";
+        List<String> data = new ArrayList<>();
+        try {
+            for (Iterator<String> it = lines.iterator(); it.hasNext(); ) {
+                String line = it.next();
+                if (line.isEmpty()) {
+                    if (!data.isEmpty()) {
+                        queue.add(new Item(id, event, String.join("\n", data)));
+                    }
+                    id = "";
+                    event = "message";
+                    data.clear();
+                } else if (line.startsWith("id:")) {
+                    id = line.substring(3).trim();
+                } else if (line.startsWith("event:")) {
+                    event = line.substring(6).trim();
+                } else if (line.startsWith("data:")) {
+                    data.add(line.substring(5).trim());
+                }
+            }
+        } catch (RuntimeException e) {
+            // a closed or dropped connection ends the stream
+        }
+        queue.add(END);
+    }
+
+    /** The position the stream starts after, as the server fixed it; empty when it did not say. */
+    public Optional<String> startPosition() {
+        return Optional.ofNullable(start);
+    }
+
+    /** Whether the server acknowledged the start ({@link #startPosition()} is present). */
+    public boolean startConfirmed() {
+        return start != null;
+    }
+
+    @Override
+    public boolean hasNext() {
+        if (next != null) {
+            return true;
+        }
+        while (!ended) {
+            Item it;
+            if (held != null) {
+                it = held;
+                held = null;
+            } else {
+                try {
+                    it = queue.take();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }
+            if (it == END) {
+                ended = true;
+            } else if (!"started".equals(it.event())) {
+                next = new WatchEvent(it.id(), parse.apply(it.data()));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public WatchEvent next() {
+        if (!hasNext()) {
+            throw new NoSuchElementException();
+        }
+        WatchEvent e = next;
+        next = null;
+        return e;
+    }
+
+    /** Ends the stream. */
+    @Override
+    public void close() {
+        lines.close();
+    }
+}

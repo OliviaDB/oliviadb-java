@@ -17,8 +17,26 @@ public record InsertedMany(List<Item> items) {
      * @param error why its chunk failed: nothing of the chunk was applied, unless the error is an
      *     {@link com.oliviadb.client.OliviaDbException.OutcomeUnknownException} (read before you
      *     write again); null when inserted or not sent
+     * @param cause true for the node the server named as the cause of the refusal ({@code op_index} of
+     *     the problem, spec native-protocol.md 4.11): the other nodes of its transaction failed with it
      */
-    public record Item(boolean inserted, boolean sent, RuntimeException error) {}
+    public record Item(boolean inserted, boolean sent, RuntimeException error, boolean cause) {
+        /** An outcome that names no cause. */
+        public Item(boolean inserted, boolean sent, RuntimeException error) {
+            this(inserted, sent, error, false);
+        }
+    }
+
+    /** The positions, in the nodes given, of the nodes the server named as the cause of a refusal. */
+    public List<Integer> causes() {
+        List<Integer> out = new java.util.ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).cause()) {
+                out.add(i);
+            }
+        }
+        return List.copyOf(out);
+    }
 
     /** How many nodes were inserted. */
     public long inserted() {

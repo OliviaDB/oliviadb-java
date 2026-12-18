@@ -13,6 +13,10 @@ import java.lang.annotation.Target;
  * inferred only where Java's type says all of it: {@code boolean}, {@code short}/{@code int}/{@code long}
  * (int16/int32/int64), {@code byte} (int8), {@code double}, {@code LocalDate} (date), {@code Instant}
  * (timestamp) and a Java {@code enum} (members stored under their names).
+ *
+ * <p>{@link #optional()} (or a {@code java.util.Optional<T>}, {@code OptionalInt}, {@code OptionalLong}
+ * or {@code OptionalDouble} component, whose {@code T} then gives the inferred type) declares the
+ * field {@code optional}: it may have no value. A key part cannot be optional.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
@@ -30,4 +34,7 @@ public @interface Field {
     String label() default "";
 
     String description() default "";
+
+    /** The field may have no value (the schema language's {@code optional}). */
+    boolean optional() default false;
 }

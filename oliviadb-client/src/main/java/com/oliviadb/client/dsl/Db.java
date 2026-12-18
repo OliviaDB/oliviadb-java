@@ -4,6 +4,7 @@ package com.oliviadb.client.dsl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.oliviadb.client.JsonTransport;
 import com.oliviadb.client.NativeClient;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
@@ -50,7 +51,15 @@ public class Db {
     private final Conn conn;
 
     public Db(OliviaDbClient client) {
-        this.conn = new Conn(client);
+        this.conn = new Conn((JsonTransport) client);
+    }
+
+    /**
+     * Requests answered by a transport: the embedded engine of {@code oliviadb-embedded}, or any
+     * other implementation of the network API's routes.
+     */
+    public Db(JsonTransport transport) {
+        this.conn = new Conn(transport);
     }
 
     /**
@@ -98,11 +107,15 @@ public class Db {
 
     /** A page of a listing. */
     public <M, C extends CanList & CollPath<M, ?>> ListReq<M> list(C c) {
-        return new ListReq<>(
+        var req = new ListReq<M>(
                 conn,
                 c.path(),
                 c.type()::decode,
                 c.grantLimit().isPresent() ? c.grantLimit().getAsInt() : null);
+        if (c instanceof CanFilter<?> filter) {
+            req.whereType = filter.where().getClass();
+        }
+        return req;
     }
 
     /**
@@ -288,8 +301,9 @@ public class Db {
      * that holds several roots is refused (403, nothing applied) and is then sent again as one
      * transaction for each run of nodes of the same root (give the nodes grouped by root, a root
      * with its children, to fill the transactions; later chunks are cut that way at once). A chunk must fit the profile's bound
-     * on a transaction ({@code txn scope ... max N records}): a larger one is refused (413) and its
-     * nodes fail, so set {@code chunk} to the bound. The outcome
+     * on a transaction ({@code txn scope ... max N records}): a larger one is refused (413
+     * {@code txn-too-large}, nothing applied) and is sent again in halves, down to one node (one that is too
+     * large alone fails); {@code chunk} set to the bound avoids the refusals. The outcome
      * of every node comes back in the order given. With {@code concurrency} 1 the chunks go one
      * after another and the first failed chunk stops the rest ({@code sent} false for the nodes
      * not sent); with more, up to that many chunks are in flight, every chunk is attempted, and the
@@ -349,6 +363,14 @@ public class Db {
                     InsertedMany.Item item = new InsertedMany.Item(r.error() == null, true, r.error());
                     for (int k = r.start(); k < r.end(); k++) {
                         outcomes[k] = item;
+                    }
+                    // The refusal names the operation it came from: that node is the cause, the rest
+                    // of the transaction failed with it (OliviaDB/oliviadb#359).
+                    if (r.error() instanceof com.oliviadb.client.OliviaDbException ex
+                            && ex.opIndex().isPresent()
+                            && r.start() + ex.opIndex().getAsInt() < r.end()) {
+                        outcomes[r.start() + ex.opIndex().getAsInt()] =
+                                new InsertedMany.Item(false, true, r.error(), true);
                     }
                 }
             }
@@ -488,8 +510,11 @@ public class Db {
      * {@code updateChecked} can run {@code f} again, at most {@link #TXN_RETRIES} times, so {@code f}
      * <b>may run more than once</b> ({@link Txn#attempt()} is the number of the run): keep side
      * effects (mail, files, metrics) out of it and do them after {@code txn} returns; {@code
-     * txnValue(f, retries)} sets the count ({@code 0}: one run, never again). {@link Txn#get} is a
-     * plain read, not part of the transaction. A failed field check is returned without retrying. No operations return a write with version zero
+     * txnValue(f, retries)} sets the count ({@code 0}: one run, never again). When {@code f} builds the
+     * same operations as the run that was refused (the version it gave {@code unchangedSince} is the
+     * caller's, not one it read) the 412 is thrown at once: the same request cannot succeed. A 503
+     * busy (not carried out) is sent again for up to 10 s. {@link Txn#get} is a plain read, not part
+     * of the transaction. A failed field check is returned without retrying. No operations return a write with version zero
      * and no results, without contacting the server.
      */
     public Written txn(Consumer<Txn> f) {
@@ -518,17 +543,35 @@ public class Db {
         if (retries < 0) {
             throw new IllegalArgumentException("retries must be nonnegative");
         }
-        for (int remaining = retries; ; remaining--) {
+        long busyUntil = System.nanoTime() + BUSY_RETRY_NANOS;
+        long busyPause = 50;
+        List<ObjectNode> refused = null;
+        OliviaDbException refusal = null;
+        for (int remaining = retries; ; ) {
             Txn t = new Txn(this, retries - remaining + 1);
             T value = f.apply(t);
+            if (refused != null && t.ops.equals(refused)) {
+                // The refused request again (a version the caller gave): it cannot succeed.
+                throw refusal;
+            }
             try {
                 return new Written.Done<>(value, sendTxn(t));
             } catch (OliviaDbException e) {
-                if (remaining == 0 || !retryUnchanged(t, e)) {
+                long pause;
+                if (isBusy(e) && System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(busyPause) < busyUntil) {
+                    // Not carried out (a worker was not free): safe to send again, also a write.
+                    pause = busyPause;
+                    busyPause = Math.min(busyPause * 2, 1000);
+                } else if (remaining > 0 && retryUnchanged(t, e)) {
+                    remaining--;
+                    refused = new ArrayList<>(t.ops);
+                    refusal = e;
+                    pause = retryDelay();
+                } else {
                     throw e;
                 }
                 try {
-                    Thread.sleep(retryDelay());
+                    Thread.sleep(pause);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("interrupted while waiting to retry the transaction", interrupted);
@@ -594,7 +637,8 @@ public class Db {
         java.util.Objects.requireNonNull(executor, "executor");
         var result = new CompletableFuture<Written.Done<T>>();
         try {
-            executor.execute(() -> txnAttempt(f, retries, retries, result, executor));
+            executor.execute(() -> txnAttempt(
+                    f, retries, retries, result, executor, new AsyncRetry(System.nanoTime() + BUSY_RETRY_NANOS)));
         } catch (RuntimeException rejected) {
             result.completeExceptionally(rejected);
         }
@@ -606,7 +650,8 @@ public class Db {
             int retries,
             int remaining,
             CompletableFuture<Written.Done<T>> result,
-            Executor executor) {
+            Executor executor,
+            AsyncRetry state) {
         int attempt = retries - remaining + 1;
         if (result.isDone()) {
             return;
@@ -621,6 +666,10 @@ public class Db {
                 result.complete(new Written.Done<>(value, new Written(0, null)));
                 return;
             }
+            if (state.refused != null && t.ops.equals(state.refused)) {
+                result.completeExceptionally(state.refusal); // the refused request again cannot succeed
+                return;
+            }
             var active = Async.map(conn.txnAsync(txnBody(t)), json -> resolve(t, json));
             Async.track(result, active);
             active.whenComplete((answer, failure) -> {
@@ -630,9 +679,18 @@ public class Db {
                 Throwable cause = Async.cause(failure);
                 if (cause == null) {
                     result.complete(new Written.Done<>(value, answer));
+                } else if (cause instanceof OliviaDbException e
+                        && isBusy(e)
+                        && System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(state.busyPause) < state.busyUntil) {
+                    long pause = state.busyPause;
+                    state.busyPause = Math.min(pause * 2, 1000);
+                    CompletableFuture.delayedExecutor(pause, TimeUnit.MILLISECONDS, executor)
+                            .execute(() -> txnAttempt(f, retries, remaining, result, executor, state));
                 } else if (remaining > 0 && cause instanceof OliviaDbException e && retryUnchanged(t, e)) {
+                    state.refused = new ArrayList<>(t.ops);
+                    state.refusal = e;
                     CompletableFuture.delayedExecutor(retryDelay(), TimeUnit.MILLISECONDS, executor)
-                            .execute(() -> txnAttempt(f, retries, remaining - 1, result, executor));
+                            .execute(() -> txnAttempt(f, retries, remaining - 1, result, executor, state));
                 } else {
                     result.completeExceptionally(cause);
                 }
@@ -642,8 +700,29 @@ public class Db {
         }
     }
 
+    /** What the asynchronous transaction keeps between its runs. */
+    private static final class AsyncRetry {
+        final long busyUntil;
+        long busyPause = 50;
+        List<ObjectNode> refused;
+        OliviaDbException refusal;
+
+        AsyncRetry(long busyUntil) {
+            this.busyUntil = busyUntil;
+        }
+    }
+
     private static long retryDelay() {
         return java.util.concurrent.ThreadLocalRandom.current().nextLong(1, 11);
+    }
+
+    /** How long a transaction is sent again while the server answers 503 busy (not carried out). */
+    static final long BUSY_RETRY_NANOS = TimeUnit.SECONDS.toNanos(10);
+
+    private static boolean isBusy(OliviaDbException failure) {
+        String type = failure.type();
+        String kind = type.substring(type.lastIndexOf('/') + 1);
+        return failure.status() == 503 && failure.retryable() && "busy".equals(kind);
     }
 
     private static boolean retryUnchanged(Txn txn, OliviaDbException failure) {
@@ -708,9 +787,13 @@ public class Db {
                     r.hasNonNull("path") ? r.path("path").asText() : null,
                     r));
         }
+        // The path of a write of one operation: the answer's own, else its only result's.
+        String path = p != null && p.isTextual()
+                ? p.textValue()
+                : results.size() == 1 ? results.get(0).path() : null;
         return new Written(
                 version(v),
-                p != null && p.isTextual() ? p.textValue() : null,
+                path,
                 List.copyOf(results),
                 v.path("results_omitted").asBoolean(false));
     }
@@ -856,7 +939,7 @@ public class Db {
             Map<String, NodePath<T>> asked = new LinkedHashMap<>();
             for (M m : page.nodes()) {
                 Ref<T> ref = field.apply(m);
-                if (ref != null && !ref.isNone() && !asked.containsKey(ref.text())) {
+                if (ref != null && !ref.text().isEmpty() && !asked.containsKey(ref.text())) {
                     asked.put(ref.text(), target.apply(ref));
                 }
             }
@@ -1032,6 +1115,9 @@ public class Db {
 
         private final Integer grant;
 
+        /** The generated {@code Where} of the collection, null for an untyped listing. */
+        private Class<? extends Where> whereType;
+
         ListReq(
                 Conn conn,
                 Path path,
@@ -1055,6 +1141,30 @@ public class Db {
         /** After a page's {@code next}, as given. */
         public ListReq<M> afterNext(String next) {
             params.put("after", next);
+            return this;
+        }
+
+        /** After the page that {@code cursor} came from: {@code db.list(c).after(page.cursor().orElseThrow())}. */
+        public ListReq<M> after(Cursor cursor) {
+            return afterNext(java.util.Objects.requireNonNull(cursor, "cursor").text());
+        }
+
+        /**
+         * From the key with these first parts, included (native-protocol.md 4.6, {@code from}).
+         * It combines with {@code after}: the later start wins on the server.
+         */
+        public ListReq<M> from(Object... parts) {
+            params.put("from", Path.levelOf(parts));
+            return this;
+        }
+
+        /**
+         * In reverse key order ({@code order=desc}, native-protocol.md 4.6): with a limit, the
+         * last nodes of the listing. Not for a tree read; a server that does not offer
+         * {@code list.desc} refuses the request, and the refusal is thrown.
+         */
+        public ListReq<M> descending() {
+            params.put("order", "desc");
             return this;
         }
 
@@ -1102,6 +1212,10 @@ public class Db {
 
         /** Keep the nodes that hold these values; {@code limit} is then the nodes examined. */
         public ListReq<M> where(Where w) {
+            if (whereType != null && !whereType.isInstance(w)) {
+                throw new IllegalArgumentException("where " + w.getClass().getName() + ": this listing of "
+                        + path.text() + " filters with " + whereType.getName() + " (OliviaDB/oliviadb#359)");
+            }
             params.put("where", w.text());
             return this;
         }
@@ -1675,6 +1789,21 @@ public class Db {
             this.inner = inner;
             this.types = types;
             this.layouts = layouts;
+        }
+
+        /**
+         * The position the stream starts after, as the server fixed it before {@code stream()}
+         * returned (OliviaDB/oliviadb#379): a write made after the call is on the stream, and the
+         * position is usable as {@code from} of a later stream. Empty against a server older than
+         * 0.6 that does not say; a write made right after the call may then fall before the start.
+         */
+        public java.util.Optional<String> startPosition() {
+            return inner.startPosition();
+        }
+
+        /** Whether the server acknowledged the start ({@link #startPosition()} is present). */
+        public boolean startConfirmed() {
+            return inner.startConfirmed();
         }
 
         @Override

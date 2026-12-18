@@ -348,9 +348,11 @@ public final class NativePool implements NativeTransport {
             // Unavailable: a write never left, or a read got no answer (the client's own errors,
             // marked retryable), or a refusal the server marked retryable. A refusal without that
             // mark (503, retryable false) was answered: it is thrown even when the server then
-            // closed the connection. A connection that ended is replaced and the request goes
-            // again; a timeout on a live connection is not retried.
-            if (!c.isClosed() || !e.retryable()) {
+            // closed the connection. A refusal the server marked retryable goes again at once (the
+            // reader may not have seen the connection end yet); an error of the client's own goes
+            // again on a new connection only when the connection ended; a timeout on a live
+            // connection is not retried.
+            if (!e.retryable() || !(e.answered() || c.isClosed())) {
                 throw e;
             }
             if (!retryHooks.isEmpty()) {
@@ -388,7 +390,7 @@ public final class NativePool implements NativeTransport {
                     if (retry
                             && cause instanceof OliviaDbException.UnavailableException e
                             && e.retryable()
-                            && client.isClosed()) {
+                            && (e.answered() || client.isClosed())) {
                         if (!retryHooks.isEmpty()) {
                             tell(retryHooks, new RetryEvent(e));
                         }
@@ -452,6 +454,20 @@ public final class NativePool implements NativeTransport {
     @Override
     public JsonNode count(boolean lookup, String path, Map<String, String> params) {
         return call(c -> c.count(lookup, path, params));
+    }
+
+    @Override
+    public NativeClient.Ack find(String type, List<String> by, List<String> key, Map<String, String> params) {
+        return call(c -> c.find(type, by, key, params));
+    }
+
+    @Override
+    public CompletableFuture<NativeClient.Ack> findAsync(
+            String type, List<String> by, List<String> key, Map<String, String> params) {
+        List<String> b = List.copyOf(by);
+        List<String> k = List.copyOf(key);
+        Map<String, String> query = Map.copyOf(params);
+        return callAsync(c -> c.findAsync(type, b, k, query));
     }
 
     @Override

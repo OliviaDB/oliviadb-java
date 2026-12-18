@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.oliviadb.kafka.connect;
+
+import java.util.List;
+import java.util.Map;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.types.Password;
+
+/** Configuration of {@link OliviaDbSourceConnector}; every key is documented in the module README. */
+public final class OliviaDbSourceConfig extends AbstractConfig {
+    public static final String URL = OliviaDbSinkConfig.URL;
+    public static final String API_KEY = OliviaDbSinkConfig.API_KEY;
+    public static final String CA_FILE = OliviaDbSinkConfig.CA_FILE;
+    public static final String PATHS = "oliviadb.source.paths";
+    public static final String TOPIC = "oliviadb.source.topic";
+    public static final String FROM = "oliviadb.source.from";
+    public static final String BATCH = "oliviadb.source.batch.size";
+    public static final String POLL_MS = "oliviadb.source.poll.ms";
+    public static final String RECONNECT_MS = "oliviadb.source.reconnect.backoff.ms";
+
+    public static final ConfigDef DEF = new ConfigDef()
+            .define(
+                    URL,
+                    ConfigDef.Type.STRING,
+                    ConfigDef.NO_DEFAULT_VALUE,
+                    ConfigDef.Importance.HIGH,
+                    "Base URL of the OliviaDB server, e.g. https://oliviadb:8443.")
+            .define(
+                    API_KEY,
+                    ConfigDef.Type.PASSWORD,
+                    null,
+                    ConfigDef.Importance.HIGH,
+                    "API key of a profile with a watch grant on every path read.")
+            .define(
+                    CA_FILE,
+                    ConfigDef.Type.STRING,
+                    null,
+                    ConfigDef.Importance.MEDIUM,
+                    "PEM file of the server certificate to trust (a self-signed server).")
+            .define(
+                    PATHS,
+                    ConfigDef.Type.LIST,
+                    ConfigDef.NO_DEFAULT_VALUE,
+                    ConfigDef.Importance.HIGH,
+                    "Paths of the change stream, e.g. Customer/*,Account/*/Entry (a prefix, or * in a key position).")
+            .define(
+                    TOPIC,
+                    ConfigDef.Type.STRING,
+                    "{aggregate}",
+                    ConfigDef.Importance.HIGH,
+                    "Topic template of a change: {aggregate} is the first segment of its path, {op} its operation. Default: the aggregate's name.")
+            .define(
+                    FROM,
+                    ConfigDef.Type.STRING,
+                    "now",
+                    ConfigDef.Importance.MEDIUM,
+                    "Where the stream starts when Connect has no stored position: now (changes after the connector starts) or start (every change the server still keeps).")
+            .define(
+                    BATCH,
+                    ConfigDef.Type.INT,
+                    500,
+                    ConfigDef.Range.between(1, 10_000),
+                    ConfigDef.Importance.LOW,
+                    "The most records one poll returns.")
+            .define(
+                    POLL_MS,
+                    ConfigDef.Type.LONG,
+                    500L,
+                    ConfigDef.Range.atLeast(1),
+                    ConfigDef.Importance.LOW,
+                    "How long a poll waits for the first change.")
+            .define(
+                    RECONNECT_MS,
+                    ConfigDef.Type.LONG,
+                    1000L,
+                    ConfigDef.Range.atLeast(1),
+                    ConfigDef.Importance.LOW,
+                    "Pause before the stream is opened again after it ended or failed.");
+
+    public OliviaDbSourceConfig(Map<String, String> props) {
+        super(DEF, props, false);
+        if (paths().isEmpty()) {
+            throw new ConfigException(PATHS, getList(PATHS), "name at least one path");
+        }
+        String from = getString(FROM);
+        if (!"now".equals(from) && !"start".equals(from)) {
+            throw new ConfigException(FROM, from, "now or start");
+        }
+        if (getString(TOPIC).isBlank()) {
+            throw new ConfigException(TOPIC, getString(TOPIC), "a topic name or template");
+        }
+    }
+
+    public String url() {
+        return getString(URL);
+    }
+
+    public String apiKey() {
+        Password p = getPassword(API_KEY);
+        return p == null ? null : p.value();
+    }
+
+    public List<String> paths() {
+        return getList(PATHS).stream()
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
+    }
+}

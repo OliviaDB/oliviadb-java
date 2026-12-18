@@ -318,11 +318,14 @@ class NativePoolTest {
             }
         }
         // A refusal marked retryable is sent again, on a new connection.
-        try (Server s = new Server(n -> n == 0 ? Mode.REFUSE_RETRY : Mode.OK);
-                NativePool p = pool(s, 1)) {
-            assertEquals(200, p.write("POST", "Shelf/x", empty()).status);
-            assertEquals(2, s.connections.get());
-            assertEquals(2, s.requests.get());
+        // (Repeated: the client may read the answer before it sees the connection end.)
+        for (int i = 0; i < 50; i++) {
+            try (Server s = new Server(n -> n == 0 ? Mode.REFUSE_RETRY : Mode.OK);
+                    NativePool p = pool(s, 1)) {
+                assertEquals(200, p.write("POST", "Shelf/x", empty()).status);
+                assertEquals(2, s.connections.get());
+                assertEquals(2, s.requests.get());
+            }
         }
     }
 

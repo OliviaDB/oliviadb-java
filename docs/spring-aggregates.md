@@ -67,13 +67,57 @@ or a `check` of the transaction.
   The check finds the method by the name Spring gives the transaction (`Class.method`): an overload
   with a reactive return type refuses the others of the same name too.
 
+### Which transaction manager `@Transactional` gets
+
+With the DL/I side and the typed client in one application there are two managers,
+`transactionManager` (DL/I) and `aggregateTransactionManager`. Since 0.6 the aggregate one is the
+primary, so an unqualified `@Transactional` reaches the typed client's writes; a DL/I method names its
+manager (`@Transactional("transactionManager")`). Set
+`oliviadb.client.primary-transaction-manager=dli` to keep the 0.5 choice. Which of the three
+repository models to use: `AggregateTemplateRepository` (hand-written, on `AggregateTemplate`), the
+Spring Data `AggregateRepository` (generated with `codegen --spring`), or the DL/I `OliviaDbRepository`
+(`@Segment` classes).
+
+### Which enable annotation, and upgrading from 0.5
+
+| Model | Repository type | Enable annotation |
+|---|---|---|
+| Typed client, hand-written | `AggregateTemplateRepository` (starter) | none: a bean |
+| Typed client, generated (`codegen --spring`) | Spring Data `AggregateRepository<M, ID>` | `@EnableAggregateRepositories`; the generated `<Schema>Repositories` registers itself next to `oliviadb.client.db-class` |
+| DL/I, Spring Data | `OliviaDbRepository` | `@EnableOliviaDbRepositories` |
+| DL/I, starter | `DliCrudRepository` | `@EnableDliRepositories` |
+
+Upgrading from 0.5: the starter's base class `com.oliviadb.spring.client.AggregateRepository` is
+now `AggregateTemplateRepository` (the old name stays as a deprecated subclass, removed in 0.7:
+change the `extends` clause and the import); drop `@Import(<Schema>Repositories.class)` when
+`oliviadb.client.db-class` is set; name `@Transactional("transactionManager")` on DL/I methods, or set
+`oliviadb.client.primary-transaction-manager=dli`.
+
+### `check` and `updateAs` in the template
+
+`AggregateTemplate` has the transaction operations that need no `Txn`: `check(path, w -> w.balance(Order.GE, 0))`
+makes the commit fail with `ConditionFailedException` when the comparison does not hold (outside a
+transaction it is refused), and `updateAs(path, p -> p.addBalance(-30), Account.Added.BALANCE)` adds to a
+field and returns a `Bound` whose `value()` is the field's new value. In a `@Transactional` method the value
+exists once the outermost transaction has committed, so return the `Bound` (or read it after the call
+returns); `value()` before that fails with a message that says so. Outside a transaction `updateAs` is a
+transaction of its own and the value is there when it returns.
+
 ### Exceptions
 
 A refusal of the server is the same Spring exception at a commit, in a
 repository, and in a `@Repository` bean (the starter registers an
 `AggregateExceptionTranslator`, a `PersistenceExceptionTranslator`); the server's
-`OliviaDbException` is its cause. The template's own reads throw the
-`OliviaDbException`.
+`OliviaDbException` is its cause. The template's reads and writes outside a transaction
+raise the same Spring exceptions (`find` answers empty for a 404, and so does a repository's
+`findById`).
+
+**No read of your own writes.** A transaction sends its operations at its commit, so a read inside
+it cannot see what the transaction wrote. The template refuses such a read: `get`, `find`, `tree`
+and `listing` of a node or collection that overlaps a path the transaction has written (the node,
+one below it or one above it) throw an `IllegalStateException` that names both paths, instead of
+answering "not found". Read before the write, or after the commit. (Reads `@AsOf` a version are
+not refused: they read the past.)
 
 | Status | Exception |
 | --- | --- |
@@ -89,10 +133,12 @@ repository, and in a `@Repository` bean (the starter registers an
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.5.5` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.6.0` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
-existing abstract `com.oliviadb.spring.client.AggregateRepository` class.
+template-based base class, which is now `com.oliviadb.spring.client.AggregateTemplateRepository`
+(0.5's `com.oliviadb.spring.client.AggregateRepository` stays as a deprecated subclass until 0.7;
+only its `extends` clause changes).
 
 Declare the interface and one mapping per generated root type. The mapping
 names the id property for Spring Data sorting and binds the generated paths,
@@ -139,14 +185,14 @@ profile that doesn't grant CRUD.
 
 | Contract | How it runs |
 | --- | --- |
-| `findById`, `existsById`, `findAllById` | Read roots by key. Missing ids are not returned. |
+| `findById`, `existsById`, `findAllById` | Read roots by key. Missing ids are not returned. `findAllById` reads the roots in one `batchGet` request per 100 ids, in one snapshot (an entity with a `@Version` component, or a configured version reader, is read id by id, because a batch item carries no version). Tested in `FindAllByIdBatchTest`. |
 | `save`, `saveAll` | A new entity is inserted with the children it holds (the generated mapping's `withChildren` inserts each child type the profile may insert, in the same transaction; a child type it cannot insert, or an entity of a mapping without `withChildren` that holds children, is refused with `InvalidDataAccessApiUsageException`, never dropped); an existing key is a `DuplicateKeyException`; one that is stored is updated. New or stored is told by `Persistable#isNew`, or by a `@Version` that is null (a record with neither, such as a generated one, is always new): `save` of it never overwrites an existing aggregate. Returns the submitted model; no generated keys. |
 | `upsert`, `upsertAll` | The server's transaction `put` writes the root over a stored one, or inserts it: the fields the model has are set, children are not replaced. The explicit overwrite for an entity without a version. |
 | `delete`, `deleteById`, bulk deletes | Delete roots and their subtrees. Absent ids are ignored. `deleteAll()` enumerates visible roots. |
 | `findAll`, `count`, `streamAll` | Traverse server listing cursors; `count()` and `sum` also work on the starter's default transport, the native pool (OliviaDB/oliviadb#317). Streams are lazy and sequential. |
 | `findAll(Pageable)`, `findSlice(Pageable)` | Traverse cursors to reach the offset. A `Page` continues through the listing for an exact total; a `Slice` only checks whether another item exists. Only ascending database key order or unsorted requests are accepted. |
 | `findAll(ScrollPosition, Limit)` | Spring Data `Window` scrolling mapped to server listing continuation tokens (`KeysetScrollPosition`) and snapshot versions (`as_of`), or offset traversal (`OffsetScrollPosition`). Works with `WindowIterator`. Backward keyset scrolling is refused with `IllegalArgumentException`. |
-| `findAllAfter` | Use `next` to resume directly, without scanning prior pages. Pass the first page's `version` to keep that snapshot. |
+| `findAllAfter` (deprecated since 0.6.0: use `findAll(ScrollPosition, Limit)`) | Use `next` to resume directly, without scanning prior pages. Pass the first page's `version` to keep that snapshot. |
 
 An individual write or batch joins `aggregateTransactionManager`; without
 an active transaction, the repository starts one. A batch that exceeds the
@@ -160,6 +206,57 @@ or missed. `count()`, `findAll()`, `streamAll()`, `findAll(Pageable)`, a
 limit, version)` and `@AsOf` ask for a version and do. Large offsets and full
 counts are expensive.
 
+### Read-only and append-only mappings
+
+`AggregateMapping.of` needs get, list, insert, update and delete. For a profile that grants less, bind
+`AggregateMapping.readOnly(type, idType, "id", Shelf::id, Shelf::key, Shelf.all())` (reads, derived
+queries and scrolling) or `AggregateMapping.appendOnly(..., Shelf.all(), m -> new Shelf.New(...))`
+(also `save` of a new entity; an existing key is a `DuplicateKeyException`). `delete`, `upsert` and
+`save` of an existing entity throw `UnsupportedOperationException` that names the missing grant, so the
+call fails where it is written, not as a 403 from the server. `oliviadb codegen --spring` writes these
+mappings by itself when the profile grants less (one line says which).
+
+### Child repositories: `ChildRepository`
+
+A child type (a book under a shelf, a posting under an account) has no repository of its own in
+the root's sense: it is read by a composite id and listed under its parent. Bind it with
+`AggregateMapping.child` and declare a `ChildRepository<M, ID, P>` (`P` is the parent's id):
+
+```java
+public record BookId(String shelf, String isbn) {}
+
+@Bean
+AggregateMapping<ShelfBook, BookId> books() {
+    return AggregateMapping.child(ShelfBook.class, BookId.class, String.class, "isbn",
+            ShelfBook::idOf,                 // the id of a model (a generated model keeps its path)
+            BookId::shelf,                   // the parent part of an id
+            id -> new BookNode(...),         // the node path of an id
+            shelf -> new BookColl(...),      // the collection under a parent
+            b -> new NewBook(b.isbn(), b.title(), b.price()))
+        .withDelete(id -> new BookNode(...));    // only when the profile grants the delete
+}
+
+public interface Books extends ChildRepository<ShelfBook, BookId, String> {}
+
+books.findAllByParent("s1");                                          // all, ascending key order
+books.findAllByParent("s1", ScrollPosition.keyset(), Limit.of(50));   // a Window
+books.save(newBook);   // inserts; an existing key is a DuplicateKeyException
+```
+
+The repository has `findById`, `existsById`, `save`, `saveAll`, `deleteById`, `delete`,
+`findAllByParent` (list, stream, window), and nothing across parents, because the server lists a
+collection only under its parent. The mapping reads and inserts; an update of an existing child
+and a delete are refused with an `UnsupportedOperationException` that names the missing grant,
+until the delete is bound with `withDelete`, so a profile that grants a child only `get, list,
+insert` gets a repository that cannot call what it lacks. A window is at most the profile's limit
+for that listing. A `ChildRepository` on a mapping of a root, or a root repository on a child
+mapping, is refused when the context starts.
+
+Open (OliviaDB/oliviadb#327): the newest N children needs a descending listing in the server
+(OliviaDB/oliviadb#324), and until then a posting history is read from the start; derived query
+methods and index lookups on a `ChildRepository` are refused when the context starts; counts over a
+parent; `codegen --spring` does not write child mappings yet.
+
 ### Optimistic locking (`@Version`) and auditing
 
 * **`@Version`.** A `Long` or `long` field or record component annotated with
@@ -167,7 +264,10 @@ counts are expensive.
   the mapped model (without needing `withReadVersion`). Reads (`findById`,
   listings, scroll windows) and standalone `save`/`saveAll` commits populate it
   with the node's server commit version, and `save`/`delete` automatically send
-  `unchangedSince` in the transaction; a stale write fails with
+  `unchangedSince` with `scope: "aggregate"` in the transaction, so the guard covers the root and everything below it:
+  a child changed, added or removed since the read refuses a save or a delete of the root (the server reads the
+  subtree for this, at most 100 000 nodes, and a profile with `rows` rules on the aggregate cannot use it;
+  `template.unchangedSinceAggregate(path, version)` is the same guard for your own code). A stale write fails with
   `OptimisticLockingFailureException`. `withReadVersion` remains supported to
   supply a version accessor explicitly.
 * **Auditing.** Fields or record components annotated with `@CreatedDate`,
@@ -212,6 +312,40 @@ yourself. The `Db` bean has the class of `oliviadb.client.db-class` (for
 example the generated `BankNativeDb`), so that class can be injected, and
 `Db` too. OliviaDB/oliviadb#317.
 
+### Generated mappings register themselves
+
+With `oliviadb.client.db-class` set to the generated `Db` (for example `BankNativeDb`), the
+`<Schema>Repositories` class that `codegen --spring` wrote in the same package is registered
+by the auto-configuration of `spring-data-oliviadb`: no `@Import` and no component scan of
+the generated package are needed, and a context that already holds the class (scanned or
+imported) gets it once. `oliviadb.client.aggregate-mappings=off` turns it off. Only classes of
+the `db-class` package itself are looked at, not of the packages below it.
+
+### Reading a root with its tree: `Fetch`
+
+`findById(id)` reads the root; its child collections are `Children` that report
+`isRead() == false`. `findById(id, Fetch.tree())` reads the root with its subtree in one
+round trip, and `Fetch.tree(50)` cuts each child collection at 50 children (`Children.isCut()`
+and `Children.next()` say so):
+
+```java
+Optional<Customer> customer = customers.findById("C1", Fetch.tree(50));
+```
+
+The mapping needs the profile's tree read: generated mappings bind it where the profile
+grants it, and a hand-written one calls `withTree(Customer::key)`. Without it, a tree fetch
+throws `UnsupportedOperationException` that names `withTree`, before anything is sent. The
+read of a missing root is empty, as for `findById(id)`; the version of the root is the version
+the tree was read at.
+
+!!! agent "Ask your agent"
+    ```text
+    In our Spring Boot service, remove the @Import of the generated BankRepositories (the
+    mappings register from oliviadb.client.db-class now) and read a customer with its accounts
+    in one call with customers.findById(id, Fetch.tree(50)); say which child collections of the
+    result were cut.
+    ```
+
 ### Testing with `@ServiceConnection`
 
 With `com.olivia-db:oliviadb-testcontainers` and
@@ -222,6 +356,41 @@ certificate, and the default principal's API key). `OliviaDbFixtures.loadNdjson`
 loads NDJSON seed operations through `POST /v1/txn` (a batch of several roots that `txn scope aggregate` refuses is sent again per root), and
 `OliviaDbContainer.freshTenant(principal)` mints an isolated tenant bearer JWT
 without restarting the container.
+
+To make the beans of a `@SpringBootTest` themselves use a fresh tenant, give the container
+`withFreshTenantConnection(principal)`: the connection details then carry that tenant's bearer
+token instead of the default key, and `db.connectionTenant()` is the same tenant for seeding it.
+
+### The slice test `@DataOliviaDbTest`
+
+`@DataOliviaDbTest` (`com.oliviadb.data.test`, in `spring-data-oliviadb`; the test dependencies
+`spring-boot-test`, `spring-boot-test-autoconfigure` and `spring-test` are optional there, add them
+to the application's test scope) loads the data layer only, as `@DataJpaTest` does for JPA:
+
+```java
+@DataOliviaDbTest
+class LedgerRepositoryTests {
+    @Container @ServiceConnection
+    static OliviaDbContainer db = new OliviaDbContainer("0.6");
+
+    @Autowired CustomerRepository customers;
+    @Autowired AggregateTemplate<?> template;
+    ...
+}
+```
+
+The application's `@SpringBootConfiguration` is found and its `@EnableAggregateRepositories`
+registers the repositories. The auto-configuration is limited to the aggregate client (client,
+Jackson module, exception translation, transaction manager) and the generated mappings of
+`oliviadb.client.db-class`; the DL/I store's is not part of it. The `@Component` classes of the scan
+(services, controllers) are left out; `includeFilters` / `excludeFilters` change that, and
+`useDefaultFilters = false` keeps them all. The list of auto-configurations is
+`META-INF/spring/com.oliviadb.data.test.AutoConfigureDataOliviaDb.imports`, also usable alone as
+`@AutoConfigureDataOliviaDb`.
+
+The test does **not** roll back: a transaction of the aggregate transaction manager sends its
+operations when it commits, so a rollback would only mean "never sent" and a repository would read
+back nothing. Give each test its own tenant (`OliviaDbContainer.freshTenant`) or its own keys.
 
 References: [Spring Data Commons repository interfaces](https://docs.spring.io/spring-data/commons/reference/repositories/definition.html),
 [query keywords](https://docs.spring.io/spring-data/commons/reference/repositories/query-keywords-reference.html),

@@ -125,7 +125,7 @@ class SilentDataTxnTest {
                             t.unchangedSince(
                                     new TypedRequestsTest.AccountPath(
                                             Path.root("Account").level("A1")),
-                                    1);
+                                    t.attempt()); // read afresh by each run: another request each time
                             return null;
                         },
                         1));

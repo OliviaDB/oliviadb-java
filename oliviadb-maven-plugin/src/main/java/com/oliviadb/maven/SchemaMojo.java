@@ -125,7 +125,13 @@ public class SchemaMojo extends AbstractMojo {
                     }
                 }
             }
-        } catch (ClassNotFoundException | IOException | SchemaException e) {
+        } catch (ClassNotFoundException e) {
+            throw new MojoExecutionException(
+                    "oliviadb schema: class " + e.getMessage() + " is not on the project's compile classpath: the goal"
+                            + " reads compiled classes, so compile first (mvn compile oliviadb:schema), or run it in the"
+                            + " build, where it is bound to process-classes",
+                    e);
+        } catch (IOException | SchemaException e) {
             if (e instanceof SchemaException.DeployRefused) {
                 throw new MojoFailureException(e.getMessage(), e);
             }

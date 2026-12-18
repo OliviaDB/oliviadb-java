@@ -108,13 +108,17 @@ public class OliviaDbEmbeddingStore implements EmbeddingStore<TextSegment> {
 
     @Override
     public void remove(String id) {
+        // As LangChain4j's EmbeddingStoreWithRemovalIT requires.
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("id cannot be null or blank");
+        }
         oliviadb.stateDelete(ns, id, false);
     }
 
     @Override
     public void removeAll(Collection<String> ids) {
         if (ids == null || ids.isEmpty()) {
-            throw new IllegalArgumentException("ids cannot be null or empty");
+            return; // nothing to remove (EmbeddingStoreWithRemovalIT)
         }
         for (String id : ids) {
             remove(id);

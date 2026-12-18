@@ -3,6 +3,7 @@ package com.oliviadb.data.aggregate;
 
 import com.oliviadb.client.dsl.Page;
 import java.util.stream.Stream;
+import org.jspecify.annotations.Nullable;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.ScrollPosition;
@@ -28,6 +29,13 @@ public interface AggregateRepository<M, ID> extends ListCrudRepository<M, ID>, L
     /** {@link #upsert} for several roots in one transaction. */
     <S extends M> java.util.List<S> upsertAll(Iterable<S> entities);
 
+    /**
+     * The root read with what {@code fetch} asks for: {@link Fetch#tree()} brings its subtree in
+     * one trip (the mapping needs {@code withTree}; the generated one has it where the profile
+     * grants the tree read), {@link Fetch#root()} is {@code findById}.
+     */
+    java.util.Optional<M> findById(ID id, Fetch fetch);
+
     /** Offset paging without computing a total. Use cursors rather than large offsets. */
     Slice<M> findSlice(Pageable pageable);
 
@@ -37,11 +45,24 @@ public interface AggregateRepository<M, ID> extends ListCrudRepository<M, ID>, L
      */
     Window<M> findAll(ScrollPosition position, Limit limit);
 
-    /** Server cursor paging in ascending key order. Pass null for the first page. */
-    Page<M> findAllAfter(String cursor, int limit);
+    /**
+     * Server cursor paging in ascending key order. Pass null for the first page.
+     *
+     * @deprecated returns the SDK's own {@code Page} beside Spring Data's {@code Page} of {@code
+     *     findAll(Pageable)}; use {@link #findAll(ScrollPosition, Limit)}, which continues at the
+     *     first page's snapshot and returns Spring Data's {@code Window}
+     *     (OliviaDB/oliviadb#359, java 18)
+     */
+    @Deprecated(since = "0.6.0")
+    Page<M> findAllAfter(@Nullable String cursor, int limit);
 
-    /** Continue at the first page's version (requires the profile's as-of grant). */
-    Page<M> findAllAfter(String cursor, int limit, long version);
+    /**
+     * Continue at the first page's version (requires the profile's as-of grant).
+     *
+     * @deprecated see {@link #findAllAfter(String, int)}
+     */
+    @Deprecated(since = "0.6.0")
+    Page<M> findAllAfter(@Nullable String cursor, int limit, long version);
 
     /** A lazy sequential listing. Continuation pages use the first page's snapshot. */
     Stream<M> streamAll();

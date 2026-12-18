@@ -11,13 +11,45 @@ package com.oliviadb.client.dsl;
  * <p>Make one from a typed path, so that the type is checked and the text is the key:
  * {@code Ref.to(Customer.key("C1"))}. Follow one with the generated {@code of}, which gives the
  * typed path (and so only compiles where the profile grants a read): {@code
- * db.get(Customer.of(account.customer()))}. {@code new Ref<>("C1")} stays for tools that hold the
- * text.
+ * db.get(Customer.of(account.customer()))}. That {@code of} is the typed key of the target (the
+ * generated {@code <Type>Path} of a type with no parent and no twins): Java has no way to derive the
+ * path's class from {@code Ref<T>} alone, so the typed key is not a method of the reference, as it is
+ * in Rust, TypeScript and Python ({@code ref.key()}); {@link #keyParts} gives the decoded parts.
+ * {@code new Ref<>("C1")} stays for tools that hold the text.
  *
  * @param <T> the model of the target
- * @param text the target's key, levels separated by {@code /} ({@code ""}: none)
+ * @param text the target's key, levels separated by {@code /} (no reference is {@code null}, not
+ *     {@code ""})
  */
 public record Ref<T>(String text) {
+    /**
+     * The key parts of the target in order across the levels, decoded (the text holds them
+     * percent-encoded, a level's parts joined by {@code ,}): {@code Ref.to(Customer.key("S 1")).keyParts()}
+     * is {@code ["S 1"]}, to compare with the target's own key without decoding by hand. An empty
+     * reference has none (OliviaDB/oliviadb#344).
+     */
+    public java.util.List<String> keyParts() {
+        if (text.isEmpty()) {
+            return java.util.List.of();
+        }
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        for (String level : text.split("/", -1)) {
+            for (String part : level.split(",", -1)) {
+                parts.add(
+                        java.net.URLDecoder.decode(part.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
+        return java.util.List.copyOf(parts);
+    }
+
+    /**
+     * Whether the text is empty, the old spelling of "no reference".
+     *
+     * @deprecated no reference is {@code null} (an optional field the server wrote as null, or a
+     *     field the JSON left out); a required reference is never {@code ""} (the server refuses
+     *     it). An empty text is still read, and still reports true here.
+     */
+    @Deprecated(since = "0.6.0")
     public boolean isNone() {
         return text.isEmpty();
     }

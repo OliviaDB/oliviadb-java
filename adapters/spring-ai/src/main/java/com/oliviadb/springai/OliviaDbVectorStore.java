@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.vectorstore.EmbeddedDocument;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
@@ -46,19 +47,48 @@ public class OliviaDbVectorStore implements VectorStore {
     @Override
     public void add(List<Document> documents) {
         for (Document d : documents) {
-            Map<String, Object> v = new LinkedHashMap<>();
-            v.put("text", d.getText());
-            v.put("metadata", d.getMetadata());
-            Map<String, Object> args = new LinkedHashMap<>();
-            args.put("namespace", ns);
-            args.put("key", d.getId());
-            args.put("value", v);
-            args.put("index", List.of("text"));
-            if (embedding != null) {
-                args.put("vector", embedding.embed(d));
-            }
-            oliviadb.statePut(args);
+            put(d, embedding != null ? embedding.embed(d) : null);
         }
+    }
+
+    /**
+     * Writes documents with the embeddings the caller computed (Spring AI 2.1 {@code upsert}): a
+     * document with an id that exists replaces it, text, metadata and vector. Every vector of the
+     * batch must have one length, and the length of the store's {@link EmbeddingModel} when it
+     * has one; a batch that does not is refused before anything is written. Without a model the
+     * server holds whatever lengths it is given: the first vector written is not checked.
+     */
+    @Override
+    public void upsert(List<EmbeddedDocument> documents) {
+        int width = embedding != null ? embedding.dimensions() : -1;
+        for (EmbeddedDocument e : documents) {
+            int n = e.embedding().length;
+            if (width < 0) {
+                width = n;
+            }
+            if (n != width) {
+                throw new IllegalArgumentException("embedding of length " + n + " for document "
+                        + e.document().getId() + ": expected " + width);
+            }
+        }
+        for (EmbeddedDocument e : documents) {
+            put(e.document(), e.embedding());
+        }
+    }
+
+    private void put(Document d, float[] vector) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("text", d.getText());
+        v.put("metadata", d.getMetadata());
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("namespace", ns);
+        args.put("key", d.getId());
+        args.put("value", v);
+        args.put("index", List.of("text"));
+        if (vector != null) {
+            args.put("vector", vector);
+        }
+        oliviadb.statePut(args);
     }
 
     @Override
@@ -82,13 +112,32 @@ public class OliviaDbVectorStore implements VectorStore {
         }
     }
 
+    /**
+     * Searches by an embedding the caller computed (the request's query text is not used): the
+     * documents nearest by cosine similarity, filtered and cut by the request. With an
+     * {@link EmbeddingModel} the query must have its length ({@link IllegalArgumentException}
+     * otherwise); without one the length is not checked.
+     */
+    @Override
+    public List<Document> similaritySearch(float[] queryEmbedding, SearchRequest request) {
+        if (embedding != null && queryEmbedding.length != embedding.dimensions()) {
+            throw new IllegalArgumentException(
+                    "query embedding of length " + queryEmbedding.length + ": expected " + embedding.dimensions());
+        }
+        return search(queryEmbedding, request);
+    }
+
     @Override
     public List<Document> similaritySearch(SearchRequest request) {
+        return search(embedding != null ? embedding.embed(request.getQuery()) : null, request);
+    }
+
+    private List<Document> search(float[] vector, SearchRequest request) {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("namespace_prefix", ns);
         args.put("limit", Math.min(1000, Math.max(1, request.getTopK())));
-        if (embedding != null) {
-            args.put("vector", embedding.embed(request.getQuery()));
+        if (vector != null) {
+            args.put("vector", vector);
         } else {
             args.put("query", request.getQuery());
         }
@@ -106,7 +155,7 @@ public class OliviaDbVectorStore implements VectorStore {
         }
         for (JsonNode i : hits) {
             double score = i.path("score").asDouble(0);
-            double compared = embedding != null ? score : best > 0 ? score / best : 0;
+            double compared = vector != null ? score : best > 0 ? score / best : 0;
             if (compared < request.getSimilarityThreshold()) {
                 continue;
             }

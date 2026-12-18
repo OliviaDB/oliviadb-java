@@ -6,14 +6,16 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-java-build</artifactId>
-  <version>0.5.5</version>
+  <version>0.6.0</version>
   <packaging>pom</packaging>
   <name>OliviaDB for Java (all modules)</name>
   <modules>
     <module>oliviadb-client</module>
+    <module>oliviadb-embedded</module>
     <module>oliviadb-maven-plugin</module>
     <module>oliviadb-testcontainers</module>
     <module>oliviadb-liquibase</module>
+    <module>oliviadb-flyway</module>
     <module>oliviadb-otel</module>
     <module>examples</module>
     <module>adapters/langchain4j</module>

@@ -125,6 +125,60 @@ class NativeClientTest {
         }
     }
 
+    @Test
+    void findIsRoute0x15WithByAndKey() throws Exception {
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            var requests = new FutureTask<byte[]>(() -> {
+                try (var socket = listener.accept()) {
+                    socket.setSoTimeout(5000);
+                    var in = new DataInputStream(socket.getInputStream());
+                    var out = socket.getOutputStream();
+                    in.readNBytes(in.readInt()); // HELLO
+                    in.readNBytes(in.readInt()); // AUTH
+                    out.write(NativeClient.frame(2, 1, new byte[] {0, 1, 4, 't', 'e', 's', 't', 0, 16, 0, 0, 0}));
+                    out.write(NativeClient.frame(4, 1, new byte[] {1, 't', 1, 'p'}));
+                    byte[] request = in.readNBytes(in.readInt());
+                    assertEquals(0x10, request[0]);
+                    byte[] answer = "{\"index\":\"i\",\"results\":[]}".getBytes(StandardCharsets.UTF_8);
+                    byte[] body = ByteBuffer.allocate(3 + answer.length)
+                            .putShort((short) 200)
+                            .put((byte) answer.length)
+                            .put(answer)
+                            .array();
+                    out.write(NativeClient.frame(
+                            0x13, ByteBuffer.wrap(request, 2, 4).getInt(), body));
+                    return Arrays.copyOfRange(request, 6, request.length);
+                }
+            });
+            var thread = new Thread(requests, "native-find-wire-test");
+            thread.setDaemon(true);
+            thread.start();
+            try (NativeClient n = NativeClient.connectTcp("127.0.0.1", listener.getLocalPort(), "token", "test")) {
+                var a = n.find("Shelf/Book", List.of("isbn"), List.of("a,b"), java.util.Map.of("limit", "5"));
+                assertEquals(200, a.status);
+                assertEquals("i", a.body.path("index").asText());
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> n.find("Shelf", List.of("a", "b"), List.of("1"), java.util.Map.of()));
+            }
+            var sent = requests.get(5, TimeUnit.SECONDS);
+            var out = new java.io.ByteArrayOutputStream();
+            out.write(0x15);
+            for (String t : new String[] {"Shelf/Book"}) {
+                out.write(t.length());
+                out.write(t.getBytes(StandardCharsets.UTF_8));
+            }
+            out.write(3);
+            for (String t : new String[] {"by", "isbn", "key", "a%2Cb", "limit", "5"}) {
+                out.write(t.length());
+                out.write(t.getBytes(StandardCharsets.UTF_8));
+            }
+            out.write(0);
+            assertArrayEquals(out.toByteArray(), sent);
+        }
+    }
+
     private static void assertEnvelope(byte[] actual, int route, String path, String json) {
         byte[] p = path.getBytes(StandardCharsets.UTF_8);
         byte[] b = json.getBytes(StandardCharsets.UTF_8);

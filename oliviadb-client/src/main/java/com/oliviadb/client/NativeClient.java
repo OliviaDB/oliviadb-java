@@ -107,6 +107,7 @@ public final class NativeClient implements NativeTransport {
     private static final int CHANGE = 0x15;
     private static final int END = 0x16;
     private static final int UNDESCRIBE = 0x17;
+    private static final int STARTED = 0x18;
     private static final int CANCEL = 0x20;
 
     private static final JsonNodeFactory F = JsonNodeFactory.instance;
@@ -1525,6 +1526,8 @@ public final class NativeClient implements NativeTransport {
     private final AtomicInteger nextStream = new AtomicInteger(3);
     /** The largest frame the server accepts ({@code max_frame} of READY). */
     private final int maxFrame;
+    /** From READY: the server sends STARTED first on a change stream ({@code change_started=1}). */
+    private final boolean changeStarted;
     /** Free slots among the server's {@code max_streams} requests in flight. */
     private final java.util.concurrent.Semaphore slots;
     /** Why the connection ended, once it has. */
@@ -1566,6 +1569,7 @@ public final class NativeClient implements NativeTransport {
             throw e;
         }
         this.maxFrame = (int) Math.min(limits[0], Integer.MAX_VALUE);
+        this.changeStarted = limits[2] == 1;
         this.slots = new java.util.concurrent.Semaphore((int) Math.min(limits[1], Integer.MAX_VALUE));
         // The threads hold the connection's parts, not this object: a client that becomes
         // unreachable is closed by the cleaner.
@@ -1590,9 +1594,12 @@ public final class NativeClient implements NativeTransport {
         // HELLO and AUTH together (spec section 3), then READY and AUTH_OK.
         java.io.ByteArrayOutputStream hello = new java.io.ByteArrayOutputStream();
         hello.write(new byte[] {0, 1, 0, 1});
-        putVarint(hello, 1);
+        putVarint(hello, 2);
         putLp(hello, "client".getBytes(StandardCharsets.UTF_8));
         putLp(hello, ("oliviadb-java " + version()).getBytes(StandardCharsets.UTF_8));
+        // STARTED, the acknowledgement of a change stream with its start (OliviaDB/oliviadb#379).
+        putLp(hello, "change_started".getBytes(StandardCharsets.UTF_8));
+        putLp(hello, "1".getBytes(StandardCharsets.UTF_8));
         java.io.ByteArrayOutputStream auth = new java.io.ByteArrayOutputStream();
         putLp(auth, scheme.getBytes(StandardCharsets.UTF_8));
         putLp(auth, credential.getBytes(StandardCharsets.UTF_8));
@@ -1601,7 +1608,7 @@ public final class NativeClient implements NativeTransport {
         both.write(frame(AUTH, 1, auth.toByteArray()));
         out.write(both.toByteArray());
         out.flush();
-        long[] limits = {1L << 20, 1024};
+        long[] limits = {1L << 20, 1024, 0};
         for (int want : new int[] {READY, AUTH_OK}) {
             byte[][] f = readFrame(in);
             if (f == null) {
@@ -1625,6 +1632,9 @@ public final class NativeClient implements NativeTransport {
                 for (long i = 0; i < n; i++) {
                     String k = r.str();
                     String v = r.str();
+                    if ("change_started".equals(k)) {
+                        limits[2] = "1".equals(v) ? 1 : 0;
+                    }
                     if ("max_streams".equals(k) && v.matches("[0-9]{1,9}") && Long.parseLong(v) > 0) {
                         limits[1] = Long.parseLong(v);
                     }
@@ -1705,7 +1715,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.5.5" : v;
+        return v == null ? "0.6.0" : v;
     }
 
     /**
@@ -2064,7 +2074,7 @@ public final class NativeClient implements NativeTransport {
     /** Whether a request on this route can change data (and so may have been applied when no answer came). */
     private static boolean mutating(int route, Map<String, String> params) {
         return switch (route) {
-            case 0x01, 0x02, 0x03, 0x06, 0x0a, 0x0b, 0x0d, 0x0e, 0x12 -> false;
+            case 0x01, 0x02, 0x03, 0x06, 0x0a, 0x0b, 0x0d, 0x0e, 0x12, 0x15 -> false;
             case 0x08 -> !"GET".equals(params.get("method"));
             default -> true;
         };
@@ -2157,7 +2167,51 @@ public final class NativeClient implements NativeTransport {
         }
     }
 
+    /** The default time a read waits for a worker: see {@link #busyRetry(java.time.Duration)}. */
+    public static final java.time.Duration BUSY_RETRY = java.time.Duration.ofSeconds(10);
+
+    private volatile long busyMs = BUSY_RETRY.toMillis();
+
+    /**
+     * How long a read is sent again while the server answers 503 {@code busy} (no worker free; the
+     * request was not carried out): {@link #BUSY_RETRY}, 10 s, by default, with a pause of 50 ms
+     * growing to 1 s; {@code null} or zero: not at all, the exception is thrown at once. A
+     * transaction ({@code Db.txn}) rides out busy the same way (OliviaDB/oliviadb#262).
+     */
+    public NativeClient busyRetry(java.time.Duration d) {
+        busyMs = d == null ? 0 : Math.max(0, d.toMillis());
+        return this;
+    }
+
+    private <T> T retryBusy(java.util.function.Supplier<T> call) {
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(busyMs);
+        long pause = 50;
+        while (true) {
+            try {
+                return call.get();
+            } catch (OliviaDbException e) {
+                boolean busy = e.status() == 503
+                        && e.retryable()
+                        && e.type().substring(e.type().lastIndexOf('/') + 1).equals("busy");
+                if (!busy || System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(pause) >= until) {
+                    throw e;
+                }
+            }
+            try {
+                Thread.sleep(pause);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while waiting to retry a busy server", interrupted);
+            }
+            pause = Math.min(pause * 2, 1000);
+        }
+    }
+
     private Rows rows(int route, String path, Map<String, String> params, byte[] body) {
+        return retryBusy(() -> rowsOnce(route, path, params, body));
+    }
+
+    private Rows rowsOnce(int route, String path, Map<String, String> params, byte[] body) {
         BlockingQueue<Received> q = new LinkedBlockingQueue<>();
         int s = send(route, path, params, body, q);
         try {
@@ -2353,6 +2407,14 @@ public final class NativeClient implements NativeTransport {
     }
 
     private Ack json(int route, String path, Map<String, String> params, JsonNode body) {
+        // A read is sent again while the server is busy; a write is the caller's to send again
+        // (Db.txn does, as the request was not carried out).
+        return mutating(route, params)
+                ? jsonOnce(route, path, params, body)
+                : retryBusy(() -> jsonOnce(route, path, params, body));
+    }
+
+    private Ack jsonOnce(int route, String path, Map<String, String> params, JsonNode body) {
         BlockingQueue<Received> q = new LinkedBlockingQueue<>();
         int s = send(route, path, params, bytes(body), q);
         try {
@@ -2469,6 +2531,44 @@ public final class NativeClient implements NativeTransport {
         return decide(id, "withdraw", reason);
     }
 
+    /**
+     * {@code GET /v1/find/{type}}: ask a node type (its path, {@code Customer/Card}) by the value of the fields
+     * {@code by}; the server chooses the index (no synchronous index of the type that starts with those fields: 422
+     * {@code no-index}, never a scan). The status and the JSON of a lookup, whose {@code index} names the index used;
+     * {@code params} are those of {@link #lookup} ({@code limit}, {@code after}, {@code from}, {@code to},
+     * {@code prefix}, {@code count}).
+     */
+    public Ack find(String type, List<String> by, List<String> key, Map<String, String> params) {
+        return json(0x15, type, findParams(by, key, params), null);
+    }
+
+    /** {@link #find} without waiting for the answer (a read: sent again while the server is busy as any read). */
+    public CompletableFuture<Ack> findAsync(
+            String type, List<String> by, List<String> key, Map<String, String> params) {
+        Map<String, String> q;
+        try {
+            q = findParams(by, key, params);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        return exchange(0x15, type, q, new byte[0], false, frames -> ack(frames.get(0)));
+    }
+
+    private static Map<String, String> findParams(List<String> by, List<String> key, Map<String, String> params) {
+        if (by.isEmpty() || by.size() != key.size()) {
+            throw new IllegalArgumentException("find: one value in key for each field in by");
+        }
+        var q = new java.util.TreeMap<>(params);
+        q.put("by", String.join(",", by));
+        q.put(
+                "key",
+                key.stream()
+                        .map(k -> java.net.URLEncoder.encode(k, StandardCharsets.UTF_8)
+                                .replace("+", "%20"))
+                        .collect(java.util.stream.Collectors.joining(",")));
+        return q;
+    }
+
     /** The numbered fields of a registered writer layout (read scope). */
     public Ack layoutGet(String id) {
         return json(0x0a, id, Map.of(), null);
@@ -2534,12 +2634,34 @@ public final class NativeClient implements NativeTransport {
 
     /**
      * The change stream of native aggregates under {@code paths}, from a position ({@code start},
-     * {@code now} or a record's), until the returned {@link Changes} is closed.
+     * {@code now} or a record's), until the returned {@link Changes} is closed. It returns when the
+     * server has fixed the stream's start ({@code STARTED}): {@link Changes#startPosition()} is that
+     * position, and a write made after this returns is on the stream. A server older than 0.6 sends
+     * no acknowledgement: the start is then unconfirmed and was fixed when the server first read the
+     * log, so a write made right after may fall before it.
      */
     public Changes changes(List<String> paths, String from) {
         BlockingQueue<Received> q = new LinkedBlockingQueue<>();
         int s = send(0x06, "", Map.of("path", String.join(" ", paths), "from", from), new byte[0], q);
-        return new Changes(this, s, q);
+        String start = null;
+        if (changeStarted) {
+            // The server fixes the start before it answers: a write made after this returns is on
+            // the stream (spec native-protocol.md 4, "Starting a change stream").
+            Received r = take(q);
+            if (r.closed != null) {
+                endStream(s);
+                throw new UncheckedIOException(new IOException(r.closed));
+            }
+            if (r.op != STARTED) {
+                endStream(s);
+                if (r.op == ERROR) {
+                    throw problem(r.body, 0);
+                }
+                throw new NativeProtocolException(String.format("opcode 0x%02x before STARTED", r.op));
+            }
+            start = new Rd(r.body, 0, r.body.length).str();
+        }
+        return new Changes(this, s, q, start);
     }
 
     /** Default maximum number of queued change frames per Flow subscription. */
@@ -2598,6 +2720,8 @@ public final class NativeClient implements NativeTransport {
                 sendFrame(stream, 0x06, "", params, new byte[0], frame -> {
                     if (frame.op == CHANGE) {
                         watch.offer(frame);
+                    } else if (frame.op == STARTED) {
+                        return; // the acknowledgement of the start: not a record
                     } else if (endStream(stream)) {
                         watch.finish(frame);
                     }
@@ -2799,11 +2923,23 @@ public final class NativeClient implements NativeTransport {
         private final BlockingQueue<Received> q;
         private Change pending;
         private boolean ended;
+        private final String start;
 
-        Changes(NativeClient conn, int stream, BlockingQueue<Received> q) {
+        Changes(NativeClient conn, int stream, BlockingQueue<Received> q, String start) {
             this.conn = conn;
             this.stream = stream;
             this.q = q;
+            this.start = start;
+        }
+
+        /** The position the stream starts after, as the server fixed it; empty when it did not say. */
+        public java.util.Optional<String> startPosition() {
+            return java.util.Optional.ofNullable(start);
+        }
+
+        /** Whether the server acknowledged the start ({@link #startPosition()} is present). */
+        public boolean startConfirmed() {
+            return start != null;
         }
 
         @Override
@@ -2815,6 +2951,9 @@ public final class NativeClient implements NativeTransport {
                 return false;
             }
             Received r = take(q);
+            while (r.closed == null && r.op == STARTED) {
+                r = take(q);
+            }
             if (r.closed != null) {
                 ended = true;
                 throw new UncheckedIOException(new IOException(r.closed));

@@ -38,6 +38,21 @@ class StarterContextTest {
         });
     }
 
+    /** The DL/I dependency is optional (OliviaDB/oliviadb#274): without its classes the DL/I beans are
+     *  skipped, the aggregate client still starts. */
+    @Test
+    void theAggregateClientStartsWithoutTheDliEngineOnTheClasspath() {
+        context.withClassLoader(new org.springframework.boot.test.context.FilteredClassLoader("com.oliviadb.dli"))
+                .withPropertyValues(
+                        "oliviadb.data-dir=/nonexistent",
+                        "oliviadb.client.url=http://localhost:9",
+                        "oliviadb.client.api-key=fixture")
+                .run(app -> assertThat(app)
+                        .hasNotFailed()
+                        .hasSingleBean(OliviaDbClient.class)
+                        .doesNotHaveBean(DliTemplate.class));
+    }
+
     @Test
     void blankNativeAddressDoesNotActivateNativeMode() {
         context.withPropertyValues(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.data.aggregate;
 
+import com.oliviadb.client.OliviaDbException;
 import com.oliviadb.client.dsl.Written;
 import com.oliviadb.spring.client.AggregateTemplate;
 import com.oliviadb.spring.client.AggregateTransactionManager;
@@ -9,6 +10,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
+import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.auditing.DateTimeProvider;
 import org.springframework.data.domain.AuditorAware;
@@ -139,6 +141,34 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         return mapping.find.apply(template, id);
     }
 
+    /** The most paths of one {@code batchGet} (spec {@code native-protocol.md} 4.4). */
+    private static final int BATCH_GET_LIMIT = 100;
+
+    @Override
+    public Optional<M> findById(ID id, Fetch fetch) {
+        Assert.notNull(id, "id must not be null");
+        Assert.notNull(fetch, "fetch must not be null");
+        if (!fetch.isTree()) {
+            return findById(id);
+        }
+        if (mapping.treeGet == null) {
+            throw new UnsupportedOperationException(mapping.modelType.getSimpleName()
+                    + ": a tree fetch needs the mapping's withTree(...) (the profile's tree read);"
+                    + " this mapping was bound without it");
+        }
+        var request = mapping.treeGet.apply(template.db(), id);
+        request = fetch.each() > 0 ? request.each(fetch.each()) : request.tree();
+        try {
+            var read = request.sendVersioned();
+            return Optional.of(mapping.applyVersion(read.model(), read.version()));
+        } catch (OliviaDbException failure) {
+            if (failure.status() == 404) {
+                return Optional.empty();
+            }
+            throw failure;
+        }
+    }
+
     @Override
     public boolean existsById(ID id) {
         return findById(id).isPresent();
@@ -146,8 +176,23 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
 
     @Override
     public List<M> findAllById(Iterable<ID> ids) {
+        var all = copy(ids);
         var found = new ArrayList<M>();
-        copy(ids).forEach(id -> findById(id).ifPresent(found::add));
+        if (mapping.metadata.hasVersion() || mapping.readVersionConfigured) {
+            // a batch item carries no version, and the entity's version component needs it
+            all.forEach(id -> findById(id).ifPresent(found::add));
+            return found;
+        }
+        for (int from = 0; from < all.size(); from += BATCH_GET_LIMIT) {
+            var chunk = all.subList(from, Math.min(all.size(), from + BATCH_GET_LIMIT));
+            for (var item : mapping.findMany.apply(template, chunk).items()) {
+                if (item.ok()) {
+                    found.add(item.node());
+                } else if (item.error().status() != 404) {
+                    throw item.error();
+                }
+            }
+        }
         return found;
     }
 
@@ -193,7 +238,9 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         Assert.notNull(id, "entity id must not be null");
         Long version = mapping.version.apply(entity);
         if (version != null) {
-            template.unchangedSince(mapping.path.apply(id), version);
+            // The whole aggregate, so a child posted since the read refuses a save or a delete of the
+            // root (OliviaDB/oliviadb#250).
+            template.unchangedSinceAggregate(mapping.path.apply(id), version);
         }
         return id;
     }
@@ -235,9 +282,8 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
 
     @Override
     public long count() {
-        try (Stream<M> roots = streamAll()) {
-            return roots.count();
-        }
+        // the server's count of the listing (native-protocol.md 4.6): no node is decoded
+        return mapping.list.apply(template).count();
     }
 
     @Override
@@ -260,19 +306,15 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         if (pageable.isUnpaged()) {
             return new PageImpl<>(findAll());
         }
-        var content = new ArrayList<M>();
-        long offset = pageable.getOffset();
-        long total = 0;
+        // The window is read from the start of the listing and stops when it is full; the total is the
+        // server's count, read separately (the two are not one snapshot, as with any count query).
+        List<M> content;
         try (Stream<M> roots = streamAll()) {
-            Iterator<M> it = roots.iterator();
-            while (it.hasNext()) {
-                M root = it.next();
-                if (total >= offset && content.size() < pageable.getPageSize()) {
-                    content.add(root);
-                }
-                total++;
-            }
+            content = roots.skip(pageable.getOffset())
+                    .limit(pageable.getPageSize())
+                    .toList();
         }
+        long total = count();
         return new PageImpl<>(content, pageable, total);
     }
 
@@ -318,12 +360,12 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
     }
 
     @Override
-    public com.oliviadb.client.dsl.Page<M> findAllAfter(String cursor, int limit) {
+    public com.oliviadb.client.dsl.Page<M> findAllAfter(@Nullable String cursor, int limit) {
         return page(cursor, limit, null);
     }
 
     @Override
-    public com.oliviadb.client.dsl.Page<M> findAllAfter(String cursor, int limit, long version) {
+    public com.oliviadb.client.dsl.Page<M> findAllAfter(@Nullable String cursor, int limit, long version) {
         return page(cursor, limit, version);
     }
 

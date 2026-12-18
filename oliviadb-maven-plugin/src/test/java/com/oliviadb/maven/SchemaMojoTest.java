@@ -54,6 +54,20 @@ class SchemaMojoTest {
     }
 
     @Test
+    void anUncompiledProjectSaysToCompileFirst(@TempDir Path dir) {
+        // OliviaDB/oliviadb#290: `mvn oliviadb:schema` on a project that was not compiled used to
+        // end in a bare ClassNotFoundException.
+        SchemaMojo m = mojo(dir, 1);
+        m.classes = List.of("com.example.NotCompiledYet");
+        org.apache.maven.plugin.MojoExecutionException e =
+                assertThrows(org.apache.maven.plugin.MojoExecutionException.class, m::execute);
+        assertTrue(
+                e.getMessage().contains("com.example.NotCompiledYet")
+                        && e.getMessage().contains("mvn compile oliviadb:schema"),
+                e.getMessage());
+    }
+
+    @Test
     void failsOnABreakingPlan(@TempDir Path dir) throws Exception {
         needCli();
         Path deployed = dir.resolve("deployed.olv");

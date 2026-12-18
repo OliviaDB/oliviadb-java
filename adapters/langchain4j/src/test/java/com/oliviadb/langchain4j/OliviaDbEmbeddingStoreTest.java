@@ -29,6 +29,19 @@ class OliviaDbEmbeddingStoreTest {
     }
 
     @Test
+    void removalArgumentsAsTheEmbeddingStoreContractHasThem() {
+        // OliviaDB/oliviadb#413: EmbeddingStoreWithRemovalIT (langchain4j-core 1.24.1 tests): removeAll with no
+        // ids does nothing; remove of a null, empty or blank id is an IllegalArgumentException.
+        OliviaDbEmbeddingStore store = new OliviaDbEmbeddingStore(
+                oliviadb(), List.of("lc4j-rm", UUID.randomUUID().toString()));
+        store.removeAll(java.util.Collections.emptyList());
+        store.removeAll((java.util.Collection<String>) null);
+        for (String bad : new String[] {null, "", " "}) {
+            assertThrows(IllegalArgumentException.class, () -> store.remove(bad));
+        }
+    }
+
+    @Test
     void moreThanAPageOfEmbeddings() {
         OliviaDbEmbeddingStore store = new OliviaDbEmbeddingStore(
                 oliviadb(), List.of("lc4j-many", UUID.randomUUID().toString()));

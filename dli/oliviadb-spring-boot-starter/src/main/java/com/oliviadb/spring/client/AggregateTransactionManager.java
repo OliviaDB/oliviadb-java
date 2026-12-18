@@ -57,6 +57,33 @@ public class AggregateTransactionManager extends AbstractPlatformTransactionMana
         return h == null ? null : h.txn;
     }
 
+    /** Remember that the thread's transaction for {@code db} writes {@code path} (see {@link #overlapsWrite}). */
+    static void noteWrite(Db db, String path) {
+        Holder h = (Holder) TransactionSynchronizationManager.getResource(db);
+        if (h != null) {
+            h.written.add(path);
+        }
+    }
+
+    /**
+     * The path the thread's transaction has written that a read of {@code path} would have to see
+     * (the same node or collection, one below it, or one above it), or null. The transaction sends its
+     * operations at its commit, so such a read would answer what is stored, not what the transaction
+     * has written (OliviaDB/oliviadb#249).
+     */
+    static String overlapsWrite(Db db, String path) {
+        Holder h = (Holder) TransactionSynchronizationManager.getResource(db);
+        if (h == null) {
+            return null;
+        }
+        for (String w : h.written) {
+            if (w.equals(path) || w.startsWith(path + "/") || path.startsWith(w + "/")) {
+                return w;
+            }
+        }
+        return null;
+    }
+
     /** Whether the thread's transaction for {@code db} is read-only. */
     static boolean readOnly(Db db) {
         Holder h = (Holder) TransactionSynchronizationManager.getResource(db);
@@ -67,6 +94,8 @@ public class AggregateTransactionManager extends AbstractPlatformTransactionMana
         Txn txn;
         boolean readOnly;
         boolean rollbackOnly;
+        /** Paths this transaction has written (texts of nodes, or of the collections it inserted into). */
+        final java.util.List<String> written = new java.util.ArrayList<>();
     }
 
     /** Spring may reuse this handle for REQUIRES_NEW, but not the suspended resource. */

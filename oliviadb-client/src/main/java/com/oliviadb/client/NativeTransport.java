@@ -37,6 +37,14 @@ public interface NativeTransport extends AutoCloseable {
         throw new UnsupportedOperationException("this transport does not read layouts");
     }
 
+    /**
+     * {@code GET /v1/find/{type}}: a node type asked by the value of its fields, the server choosing
+     * the index (OliviaDB/oliviadb#114).
+     */
+    default NativeClient.Ack find(String type, List<String> by, List<String> key, Map<String, String> params) {
+        throw new UnsupportedOperationException("this transport does not find");
+    }
+
     /** A search of an aggregate. */
     NativeClient.Rows search(String aggregate, JsonNode body);
 
@@ -59,6 +67,11 @@ public interface NativeTransport extends AutoCloseable {
 
     default CompletableFuture<NativeClient.Rows> lookupAsync(String index, Map<String, String> params) {
         return blocking(() -> lookup(index, params));
+    }
+
+    default CompletableFuture<NativeClient.Ack> findAsync(
+            String type, List<String> by, List<String> key, Map<String, String> params) {
+        return blocking(() -> find(type, by, key, params));
     }
 
     default CompletableFuture<NativeClient.Rows> searchAsync(String aggregate, JsonNode body) {

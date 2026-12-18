@@ -5,8 +5,8 @@ import com.oliviadb.gen.sdk.sdk.SdkDb;
 import com.oliviadb.gen.sdk.sdk.Shelf;
 import com.oliviadb.gen.sdk.sdk.ShelfColl;
 import com.oliviadb.gen.sdk.sdk.ShelfPath;
-import com.oliviadb.spring.client.AggregateRepository;
 import com.oliviadb.spring.client.AggregateTemplate;
+import com.oliviadb.spring.client.AggregateTemplateRepository;
 import com.oliviadb.spring.client.AsOf;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -48,7 +48,7 @@ public class ClientApp {
     }
 
     @Repository
-    public static class Shelves extends AggregateRepository<Shelf, Shelf.New, String, ShelfPath, ShelfColl> {
+    public static class Shelves extends AggregateTemplateRepository<Shelf, Shelf.New, String, ShelfPath, ShelfColl> {
         public Shelves(AggregateTemplate<?> t) {
             super(t, Shelf::key, Shelf.all());
         }

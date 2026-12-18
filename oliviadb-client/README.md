@@ -12,7 +12,7 @@ requests from several threads, rows decoded only when a field is read). Java 17 
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.5.5</version>
+  <version>0.6.0</version>
 </dependency>
 ```
 
@@ -97,6 +97,13 @@ while (true) {
 ```
 
 > **Ask your agent:** "Replace my `afterNext(page.next())` loops with `db.next(page)` where the profile allows `as_of`."
+
+A page's continuation can also be kept as a value: `page.cursor()` is an `Optional<Cursor>` (empty after the
+last page) and `db.list(c).after(cursor)` reads the page after it. `from(parts)` starts a listing at a key
+(included) and `descending()` lists in reverse key order, so the last postings of an account are
+`db.list(account.postings()).descending().limit(20).send()` (the server must offer `list.desc`; an older server
+refuses the request and the refusal is thrown). `where(w)` refuses a filter that belongs to another type with an
+`IllegalArgumentException` before any request; `db.list(c, w -> ...)` is checked by the compiler.
 
 An open native change stream is also an `Iterable`. To use stream operators instead,
 call `asStream()` on the open watch and close the returned stream to cancel the watch.
@@ -247,6 +254,17 @@ A transaction that writes across the profile's `txn scope` is a `ForbiddenExcept
 to a saga or to a profile with `txn scope cross`, which needs no parsing of `detail()`. Over a bound
 of records the server answers 413 with `scope()` and `limit()`. `problem()` is the whole document.
 
+### Where the refusal came from
+
+(This section, the descending listing, the start of a change stream and `busyRetry` run on a live server in
+`ReadmeExamplesLiveTest`.)
+
+`OliviaDbException.opIndex()` (an `OptionalInt`) is the place of the refused operation in the transaction and
+`reason()` (an `Optional<String>`) the server's stable word for why (`exists`, `unique-index`, `referenced`,
+`changed`, ...). A failed chunk of `insertMany` marks the node the server named as the cause:
+`InsertedMany.Item.cause()` is true for it and `InsertedMany.causes()` lists the positions of those nodes in the
+nodes given; the other nodes of the chunk failed with it.
+
 ## Timeouts, failures and retries
 
 `timeout(Duration)` of the builder (30 s by default) bounds each request. A request that fails
@@ -282,8 +300,24 @@ A request on a connection that had already ended never left, so it is an `Unavai
 too. A route that fails throws `OliviaDbException`; an `Ack` is always a success, `ack.status` is
 2xx. (`NativeFailuresTest`.)
 
+## Change streams: where the stream starts
+
+The typed `Db.ChangeStream` of `NativeDb.watch(..).stream()` has `startPosition()` (an `Optional<String>`, empty
+against a server older than 0.6) and `startConfirmed()`: the server fixed the start before the call returned, so a
+write made after it is on the stream. `NativeClient.changes` returns after `STARTED` with the same two methods,
+and `OliviaDbClient.changeStream` after the event stream's `started` event, waiting `STARTED_WAIT` (3 s) for a
+server that sends none and then going on unconfirmed.
+
+## Busy servers
+
+`NativeClient` reads (`get`, `lookup`, `search`, `count`, `batchGet`) are sent again for up to 10 s while the
+server answers 503 `busy` (not carried out), pausing 50 ms growing to 1 s; `Db.txn`, `txnValue` and
+`txnValueAsync` do the same for a transaction. `NativeClient.busyRetry(Duration)` changes the time (`null` or
+zero: not at all).
+
 ## Links
 
+* Moving to 0.6 (what to change, the typed API): <https://docs.olivia-db.com/upgrade-0.6/#client-libraries>, <https://docs.olivia-db.com/migration-0.6/>
 * Documentation: <https://docs.olivia-db.com/>
 * Repository: <https://github.com/OliviaDB/oliviadb-java>
 * Changelog of this module: <https://github.com/OliviaDB/oliviadb-java/blob/main/CHANGELOG.md>

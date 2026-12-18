@@ -629,7 +629,18 @@ class TypedRequestsTest {
             }
         };
         assertEquals("C1/~02", Ref.to(note).text());
-        assertTrue(new Ref<>("").isNone());
+        assertTrue(new Ref<>("").text().isEmpty());
+    }
+
+    // OliviaDB/oliviadb#344: the decoded key parts, in order across the levels.
+    @Test
+    void aRefGivesItsDecodedKeyParts() {
+        assertEquals(java.util.List.of("S 1"), new Ref<>("S%201").keyParts());
+        assertEquals(java.util.List.of("C1", "N/2"), new Ref<>("C1/N%2F2").keyParts());
+        assertEquals(java.util.List.of("a", "b,c"), new Ref<>("a,b%2Cc").keyParts());
+        assertEquals(java.util.List.of("a+b"), new Ref<>("a%2Bb").keyParts());
+        assertTrue(new Ref<>("").keyParts().isEmpty());
+        assertEquals(java.util.List.of("C1", "N/2"), new com.oliviadb.client.v2.Ref<>("C1/N%2F2").key());
     }
 
     @Test
@@ -664,8 +675,10 @@ class TypedRequestsTest {
                 .build());
         java.util.concurrent.atomic.AtomicInteger runs = new java.util.concurrent.atomic.AtomicInteger();
         Written.Done<String> done = db.txnValueAsync(t -> {
-                    t.unchangedSince(new AccountPath(Path.root("Account").key("A-1")), 10);
-                    return "run " + runs.incrementAndGet();
+                    int run = runs.incrementAndGet();
+                    // A version read afresh by each run (the same request again is not sent, #262).
+                    t.unchangedSince(new AccountPath(Path.root("Account").key("A-1")), 9 + run);
+                    return "run " + run;
                 })
                 .get(5, java.util.concurrent.TimeUnit.SECONDS);
         assertEquals("run 2", done.value(), "the value of the run that was sent");

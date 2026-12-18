@@ -57,6 +57,18 @@ class ProblemTest {
     }
 
     @Test
+    void aRefusalSaysWhichOperationItCameFromAndWhy() {
+        // op_index and reason: spec native-protocol.md 4.11.
+        OliviaDbException e =
+                OliviaDbException.of(409, json("{\"type\":\"conflict\",\"op_index\":2,\"reason\":\"unique-index\"}"));
+        assertEquals(2, e.opIndex().getAsInt());
+        assertEquals("unique-index", e.reason().orElseThrow());
+        OliviaDbException bad = OliviaDbException.of(409, json("{\"type\":\"conflict\",\"op_index\":-1,\"reason\":7}"));
+        assertTrue(bad.opIndex().isEmpty());
+        assertTrue(bad.reason().isEmpty());
+    }
+
+    @Test
     void forbiddenNamesTheGrantAndItsLimit() {
         OliviaDbException e = OliviaDbException.of(403, json("{\"grant\":\"range Account/{n}/Entry\",\"limit\":100}"));
         assertEquals("range Account/{n}/Entry", e.grant().orElseThrow());
