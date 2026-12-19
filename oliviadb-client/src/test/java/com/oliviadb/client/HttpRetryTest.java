@@ -214,6 +214,16 @@ class HttpRetryTest {
         assertEquals(0, other2.get());
     }
 
+    // OliviaDB/oliviadb#659: a remember with a step id that was sent and got no answer may have committed.
+    @Test
+    void aSentRememberWithoutAnswerIsAnUnknownOutcomeNotUnavailable() throws Exception {
+        AtomicInteger slow = new AtomicInteger();
+        OliviaDbClient c = client(List.of(node(slow, 1500, "{}")));
+        assertThrows(
+                OliviaDbException.OutcomeUnknownException.class,
+                () -> c.remember("t", "text", "step-1", List.of(), List.of()));
+    }
+
     @Test
     void oneNodeTransportFailuresAreOliviaDbExceptions() throws Exception {
         AtomicInteger slow = new AtomicInteger();

@@ -411,7 +411,14 @@ Jackson module, exception translation, transaction manager) and the generated ma
 (services, controllers) are left out; `includeFilters` / `excludeFilters` change that, and
 `useDefaultFilters = false` keeps them all. The list of auto-configurations is
 `META-INF/spring/com.oliviadb.data.test.AutoConfigureDataOliviaDb.imports`, also usable alone as
-`@AutoConfigureDataOliviaDb`.
+`@AutoConfigureDataOliviaDb`. The slice starts with Spring Boot Actuator on the class path too (the
+readiness group's addition of the client's health indicator is then simply left as it is).
+
+As with the Spring Boot slices, the application's own `@Configuration` classes are not scanned: a
+hand-written `AggregateMapping` bean, and a `@Repository` class that extends
+`AggregateTemplateRepository`, are part of the slice only when the test names them with `@Import`
+(otherwise a repository fails with "no AggregateMapping bean for ..."). The mappings generated for
+`oliviadb.client.db-class` are always there.
 
 The test does **not** roll back: a transaction of the aggregate transaction manager sends its
 operations when it commits, so a rollback would only mean "never sent" and a repository would read

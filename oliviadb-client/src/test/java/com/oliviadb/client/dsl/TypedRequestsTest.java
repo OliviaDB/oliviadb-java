@@ -643,6 +643,15 @@ class TypedRequestsTest {
         assertEquals(java.util.List.of("C1", "N/2"), new com.oliviadb.client.v2.Ref<>("C1/N%2F2").key());
     }
 
+    // OliviaDB/oliviadb#572: a bad escape is the client's own exception, not URLDecoder's.
+    @Test
+    void aRefWithABadEscapeIsADecodeException() {
+        assertThrows(DecodeException.class, () -> new Ref<>("M%zz").keyParts());
+        assertThrows(DecodeException.class, () -> new Ref<>("C1/N%2").keyParts());
+        assertThrows(DecodeException.class, () -> new com.oliviadb.client.v2.Ref<>("a%").key());
+        assertEquals(java.util.List.of("M 1", "x", "c,1"), new Ref<>("M%201,x/c%2C1").keyParts());
+    }
+
     @Test
     void generatedCodeOfAnotherRuntimeInterfaceFailsWhenItLoads() {
         assertEquals(ModelType.RUNTIME_ABI, ModelType.requireRuntime("0.4.0", ModelType.RUNTIME_ABI));

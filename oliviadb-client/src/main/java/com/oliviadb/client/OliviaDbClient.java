@@ -352,6 +352,17 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                                             + "); the request may have been applied: read before you write again",
                                     e);
                         }
+                        if (!neverSent && n == 1 || !neverSent && !mayRetry) {
+                            // A write that is safe to send again (remember with a step id) was sent and got no
+                            // answer: it may have committed; only a read was surely not applied (#659).
+                            if ("POST".equals(method) && path.startsWith("/v1/memory/remember")) {
+                                throw OliviaDbException.outcomeUnknown(
+                                        method + " " + path + ": no answer (" + describe(e)
+                                                + "); the request may have been applied: send it again under its"
+                                                + " step_id or read before you write again",
+                                        e);
+                            }
+                        }
                         if (n == 1 || !mayRetry) {
                             throw OliviaDbException.unavailable(
                                     method + " " + path + ": "
@@ -539,6 +550,28 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
 
     public RecallResult recall(String query, int budget) {
         return recall(Map.of("query", query, "budget", budget));
+    }
+
+    /**
+     * Recall that favours the episodes of {@code thread} (it only ranks: the key's other threads stay
+     * candidates), or with {@code threadOnly} keeps only the episodes of that thread in the pack (facts
+     * and digests carry no thread and are left out). {@code threadOnly} without a thread is refused
+     * here, as the server refuses it ({@code thread_only} of {@code /v1/memory/recall}).
+     */
+    public RecallResult recall(String query, int budget, String thread, boolean threadOnly) {
+        if (threadOnly && (thread == null || thread.isEmpty())) {
+            throw new IllegalArgumentException("threadOnly needs a thread");
+        }
+        Map<String, Object> a = new java.util.LinkedHashMap<>();
+        a.put("query", query);
+        a.put("budget", budget);
+        if (thread != null) {
+            a.put("thread", thread);
+        }
+        if (threadOnly) {
+            a.put("thread_only", true);
+        }
+        return recall(a);
     }
 
     /** Recall with any of the tool's arguments (thread, valid_at, known_at, min_ts, already). Times

@@ -71,11 +71,14 @@ final class Native {
         String res = "/native/" + platform() + "/" + fileName();
         try (InputStream in = Native.class.getResourceAsStream(res)) {
             if (in != null) {
-                Path dir = Files.createTempDirectory("oliviadb-embedded-");
+                // Not "oliviadb-embedded-<n>": that is the prefix of the stores' directories (OliviaDB/oliviadb#622).
+                Path dir = Files.createTempDirectory("oliviadb-embedded-lib-");
                 Path file = dir.resolve(fileName());
                 Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
-                file.toFile().deleteOnExit();
+                // deleteOnExit runs in reverse order: the directory is registered first, so that the file
+                // is deleted before it and the directory is empty by then
                 dir.toFile().deleteOnExit();
+                file.toFile().deleteOnExit();
                 System.load(file.toAbsolutePath().toString());
                 source = "jar";
                 return;

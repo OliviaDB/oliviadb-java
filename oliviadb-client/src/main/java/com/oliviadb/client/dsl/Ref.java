@@ -26,7 +26,12 @@ public record Ref<T>(String text) {
      * The key parts of the target in order across the levels, decoded (the text holds them
      * percent-encoded, a level's parts joined by {@code ,}): {@code Ref.to(Customer.key("S 1")).keyParts()}
      * is {@code ["S 1"]}, to compare with the target's own key without decoding by hand. An empty
-     * reference has none (OliviaDB/oliviadb#344).
+     * reference has none (OliviaDB/oliviadb#344). The text holds key parts only, no type names (a path
+     * such as {@code Merchant/M1} is not a reference text: {@link #to} makes one from it). A text with
+     * a bad percent escape is a {@link DecodeException}, as the other texts the generated code cannot
+     * read (OliviaDB/oliviadb#572).
+     *
+     * @throws DecodeException when a part is not valid percent-encoding
      */
     public java.util.List<String> keyParts() {
         if (text.isEmpty()) {
@@ -35,8 +40,12 @@ public record Ref<T>(String text) {
         java.util.List<String> parts = new java.util.ArrayList<>();
         for (String level : text.split("/", -1)) {
             for (String part : level.split(",", -1)) {
-                parts.add(
-                        java.net.URLDecoder.decode(part.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8));
+                try {
+                    parts.add(java.net.URLDecoder.decode(
+                            part.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8));
+                } catch (IllegalArgumentException e) {
+                    throw new DecodeException("reference \"" + text + "\": " + e.getMessage());
+                }
             }
         }
         return java.util.List.copyOf(parts);

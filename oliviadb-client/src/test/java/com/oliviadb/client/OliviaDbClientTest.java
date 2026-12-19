@@ -35,6 +35,24 @@ class OliviaDbClientTest {
     }
 
     @Test
+    void recallThreadOnlyKeepsOnlyTheEpisodesOfTheThread() {
+        // docs/agent-memory.md (core), Recall: "thread_only" with a thread keeps only that thread's episodes;
+        // without a thread the call is refused.
+        OliviaDbClient oliviadb = client(System.getenv("OLIVIADB_API_KEY"));
+        String who = "Zed" + Long.toString(System.nanoTime(), 36);
+        String red = "t-red-" + who;
+        String blue = "t-blue-" + who;
+        oliviadb.remember(red, who + " ordered the crimson kettle.", "r-" + who, List.of(who), List.of());
+        oliviadb.remember(blue, who + " ordered the azure kettle.", "b-" + who, List.of(who), List.of());
+        String q = "Which kettle did " + who + " order?";
+        RecallResult only = oliviadb.recall(q, 400, red, true);
+        assertTrue(only.text().contains("crimson"), only.text());
+        assertFalse(only.text().contains("azure"), only.text());
+        assertThrows(IllegalArgumentException.class, () -> oliviadb.recall(q, 400, null, true));
+        assertTrue(oliviadb.recall(q, 400, red, false).text().contains("crimson"));
+    }
+
+    @Test
     void bigTransactionTimes() {
         OliviaDbClient oliviadb = client(System.getenv("OLIVIADB_API_KEY"));
         JsonNode w = oliviadb.remember(

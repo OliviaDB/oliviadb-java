@@ -3,6 +3,7 @@ package com.oliviadb.embedded;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.oliviadb.client.JsonTransport;
 import com.oliviadb.client.OliviaDbException;
 import java.io.IOException;
@@ -11,7 +12,8 @@ import java.io.UncheckedIOException;
 /**
  * A tenant of an {@link Embedded} store as one principal. It answers the network API's native routes
  * as the server does (status, body, version), so {@code new Db(client)} runs the typed code
- * unchanged. A refusal is the {@link OliviaDbException} the HTTP client throws.
+ * unchanged. A refusal is the {@link OliviaDbException} subclass the HTTP client throws for the status
+ * ({@code NotFoundException}, {@code ConflictException}, ...).
  */
 public final class EmbeddedClient implements JsonTransport {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -59,9 +61,32 @@ public final class EmbeddedClient implements JsonTransport {
             throw new UncheckedIOException(e);
         }
         if (a.status() < 200 || a.status() >= 300) {
-            throw new OliviaDbException(a.status(), v);
+            throw OliviaDbException.of(a.status(), a.status() == 404 ? embeddedLimit(method, path, v) : v);
         }
         return v;
+    }
+
+    /**
+     * The embedded engine answers a route it does not have with a bare 404 ("no native route GET
+     * /v1/changes"). That looks like a missing node, so the problem's detail names the limit: the change
+     * stream and agent memory run on a server, not in the process (docs/embedded-aggregates.md of the core
+     * repository). Any other 404 (a node that does not exist) is left as the engine answered it.
+     */
+    private static JsonNode embeddedLimit(String method, String path, JsonNode problem) {
+        String detail = problem.path("detail").asText("");
+        if (!detail.startsWith("no native route") || !(problem instanceof ObjectNode o)) {
+            return problem;
+        }
+        String what = path.startsWith("/v1/changes")
+                ? "the change stream"
+                : path.startsWith("/v1/memory/") ? "agent memory" : method + " " + path;
+        ObjectNode copy = o.deepCopy();
+        copy.put(
+                "detail",
+                what + " is not available in embedded mode (the engine runs the aggregate routes in the process);"
+                        + " use a server, for example an ephemeral oliviadb-server or the container, for it: "
+                        + detail);
+        return copy;
     }
 
     /** Loads NDJSON operations (one JSON object per line, as the testkit fixtures); their number. */

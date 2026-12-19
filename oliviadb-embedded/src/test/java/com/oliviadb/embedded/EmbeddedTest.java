@@ -12,6 +12,7 @@ import com.oliviadb.client.dsl.FieldType;
 import com.oliviadb.client.dsl.ModelType;
 import com.oliviadb.client.dsl.NodePath;
 import com.oliviadb.client.dsl.Path;
+import java.nio.file.Files;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -89,6 +90,115 @@ class EmbeddedTest {
                     OliviaDbException.class,
                     () -> a.request("PATCH", "/v1/aggregates/Shelf/A1", Map.of("fields", Map.of("note", "y"))));
             assertEquals(403, denied.status());
+        }
+    }
+
+    // OliviaDB/oliviadb#621: the refusals are the subclasses the HTTP client throws for the same status
+    // (OliviaDbException.of), so a catch of ConflictException or NotFoundException works in both.
+    @Test
+    void refusalsAreTheSubclassesOfTheHttpClient() {
+        try (Embedded store = Embedded.open(SCHEMA)) {
+            EmbeddedClient a = store.freshTenant("svc");
+            Map<String, Object> fields = Map.of("count", 1, "label", "x", "note", "n");
+            a.request("POST", "/v1/aggregates/Shelf/A1", Map.of("fields", fields));
+            OliviaDbException conflict = assertThrows(
+                    OliviaDbException.ConflictException.class,
+                    () -> a.request("POST", "/v1/aggregates/Shelf/A1", Map.of("fields", fields)));
+            assertEquals(409, conflict.status());
+            assertThrows(
+                    OliviaDbException.NotFoundException.class,
+                    () -> a.request("GET", "/v1/aggregates/Shelf/NOPE", null));
+            assertThrows(
+                    OliviaDbException.ForbiddenException.class,
+                    () -> a.request("PATCH", "/v1/aggregates/Shelf/A1", Map.of("fields", Map.of("note", "y"))));
+        }
+    }
+
+    /** The child JVM of {@link #aStoreLeftOpenIsClosedWhenTheJvmEnds}: opens a store and does not close it. */
+    public static final class LeaveOpen {
+        public static void main(String[] args) {
+            Embedded store = Embedded.open(SCHEMA);
+            store.freshTenant("svc");
+            System.out.println(ProcessHandle.current().pid());
+        }
+    }
+
+    // OliviaDB/oliviadb#622: a store that is not closed does not outlive the JVM.
+    @Test
+    void aStoreLeftOpenIsClosedWhenTheJvmEnds() throws Exception {
+        assumeTrue(Embedded.available());
+        Process p = new ProcessBuilder(
+                        java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java")
+                                .toString(),
+                        "-cp",
+                        System.getProperty("java.class.path"),
+                        LeaveOpen.class.getName())
+                .redirectErrorStream(true)
+                .start();
+        String out = new String(p.getInputStream().readAllBytes()).trim();
+        assertEquals(0, p.waitFor(), out);
+        String pid = out.lines().reduce((a, b) -> b).orElseThrow();
+        try (var left = Files.list(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")))) {
+            assertEquals(
+                    java.util.List.of(),
+                    left.map(f -> f.getFileName().toString())
+                            .filter(n -> n.startsWith("oliviadb-embedded-" + pid + "-"))
+                            .toList());
+        }
+    }
+
+    @Test
+    void openRemovesIdleStoresOfGoneProcessesAndNoOthers() throws Exception {
+        java.nio.file.Path tmp = Files.createTempDirectory("olv-stale-");
+        long dead = new ProcessBuilder("true").start().pid();
+        // wait until that process is gone
+        for (int i = 0; i < 200 && ProcessHandle.of(dead).isPresent(); i++) {
+            Thread.sleep(10);
+        }
+        long me = ProcessHandle.current().pid();
+        java.time.Instant now = java.time.Instant.now();
+        java.nio.file.Path idleDead = store(
+                tmp,
+                "oliviadb-embedded-" + dead + "-1",
+                now.minus(Embedded.STALE).minusSeconds(60));
+        java.nio.file.Path recentDead = store(tmp, "oliviadb-embedded-" + dead + "-2", now.minusSeconds(1));
+        java.nio.file.Path idleLive = store(
+                tmp, "oliviadb-embedded-" + me + "-3", now.minus(Embedded.STALE).minusSeconds(60));
+        java.nio.file.Path other =
+                store(tmp, "oliviadb-embedded-lib-4", now.minus(Embedded.STALE).minusSeconds(60));
+        assertEquals(1, Embedded.removeStaleStores(tmp, now));
+        assertFalse(Files.exists(idleDead), "a gone process's idle store is removed");
+        assertTrue(Files.exists(recentDead), "a recent one may be in use from another PID namespace");
+        assertTrue(Files.exists(idleLive), "a running process's store stays");
+        assertTrue(Files.exists(other), "what is not a store stays");
+    }
+
+    private static java.nio.file.Path store(java.nio.file.Path tmp, String name, java.time.Instant modified)
+            throws java.io.IOException {
+        java.nio.file.Path d = Files.createDirectory(tmp.resolve(name));
+        Files.writeString(d.resolve("f"), "x");
+        Files.setLastModifiedTime(d, java.nio.file.attribute.FileTime.from(modified));
+        return d;
+    }
+
+    @Test
+    void aRouteTheEngineDoesNotHaveNamesTheEmbeddedLimit() {
+        // OliviaDB/oliviadb#623: the change stream and agent memory answered a bare 404 "no native route ...".
+        try (Embedded store = Embedded.open(SCHEMA)) {
+            EmbeddedClient c = store.freshTenant("svc");
+            OliviaDbException changes =
+                    assertThrows(OliviaDbException.class, () -> c.request("GET", "/v1/changes?from=start", null));
+            assertEquals(404, changes.status());
+            assertTrue(changes.detail().contains("change stream"), changes.getMessage());
+            assertTrue(changes.detail().contains("embedded mode")
+                    && changes.detail().contains("server"));
+            OliviaDbException memory = assertThrows(
+                    OliviaDbException.class, () -> c.request("POST", "/v1/memory/recall", Map.of("query", "x")));
+            assertTrue(memory.detail().contains("agent memory"), memory.getMessage());
+            // A node that does not exist keeps the engine's own answer.
+            OliviaDbException node =
+                    assertThrows(OliviaDbException.class, () -> c.request("GET", "/v1/aggregates/Shelf/NOPE", null));
+            assertFalse(node.detail().contains("embedded mode"), node.getMessage());
         }
     }
 

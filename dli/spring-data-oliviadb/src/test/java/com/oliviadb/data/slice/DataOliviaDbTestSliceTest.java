@@ -67,6 +67,14 @@ class DataOliviaDbTestSliceTest {
         assertThat(context.getBeansOfType(Helper.class)).isEmpty();
     }
 
+    // OliviaDB/oliviadb#573: spring-boot-starter-actuator is on this module's test class path, so the
+    // slice's context only starts when the readiness configuration does not need the actuator's
+    // HealthEndpointProperties (a slice does not load the actuator's auto-configurations).
+    @Test
+    void theSliceStartsWithTheActuatorOnTheClassPath() {
+        assertThat(context.containsBean("oliviaDbReadiness")).isTrue();
+    }
+
     @Test
     void theConfigurationClassItselfStays() {
         assertThat(context.getBean("marker")).isEqualTo("kept");

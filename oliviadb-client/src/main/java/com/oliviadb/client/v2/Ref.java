@@ -9,7 +9,8 @@ package com.oliviadb.client.v2;
  */
 public record Ref<T>(String text) {
     /**
-     * The key parts of the target in order across the levels, decoded (OliviaDB/oliviadb#344).
+     * The key parts of the target in order across the levels, decoded (OliviaDB/oliviadb#344); a bad
+     * percent escape is a {@link com.oliviadb.client.dsl.DecodeException}.
      */
     public java.util.List<String> key() {
         return new com.oliviadb.client.dsl.Ref<T>(text).keyParts();

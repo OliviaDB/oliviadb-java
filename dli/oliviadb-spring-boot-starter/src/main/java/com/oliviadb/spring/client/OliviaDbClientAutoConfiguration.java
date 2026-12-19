@@ -405,10 +405,14 @@ public class OliviaDbClientAutoConfiguration {
     @ConditionalOnEnabledHealthIndicator("oliviadb-client")
     static class Readiness {
         @Bean
-        HealthEndpointGroupsPostProcessor oliviaDbReadiness(HealthEndpointProperties properties) {
+        HealthEndpointGroupsPostProcessor oliviaDbReadiness(ObjectProvider<HealthEndpointProperties> properties) {
+            // A test slice (@DataOliviaDbTest) loads this configuration without the actuator's own
+            // (OliviaDB/oliviadb#573): no properties bean then, no settings of the readiness group.
+            HealthEndpointProperties health = properties.getIfAvailable();
             return groups -> {
                 HealthEndpointGroup readiness = groups.get("readiness");
-                HealthEndpointProperties.Group settings = properties.getGroup().get("readiness");
+                HealthEndpointProperties.Group settings =
+                        health == null ? null : health.getGroup().get("readiness");
                 if (readiness == null
                         || (settings != null && (settings.getInclude() != null || settings.getExclude() != null))) {
                     return groups;

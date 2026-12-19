@@ -27,6 +27,8 @@
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter-api</artifactId><optional>true</optional></dependency>
     <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-spring-boot-starter-test</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+    <!-- Applications that have the actuator use the slice (OliviaDB/oliviadb#573). -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build>
     <plugins>
