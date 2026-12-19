@@ -9,6 +9,10 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+### Added
+
+- `adapters-latest` workflow: a nightly run of the LangChain4j and Spring AI adapters' tests on the newest released framework versions (reports only); the LangChain4j embeddings test dependency version is a property.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

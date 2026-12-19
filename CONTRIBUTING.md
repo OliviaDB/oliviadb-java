@@ -28,6 +28,17 @@ mvn -N spotless:check checkstyle:check    # what check.sh and CI run
 
 CI adds typos, the workflow linters and the sign-off check.
 
+## Framework pins
+
+The adapters build against exact framework versions held in properties of their poms
+(`langchain4j.version`, `langchain4j.embeddings.version`, `spring-ai.version`); no range is used.
+The `adapters-latest` workflow (nightly, and on demand) reads the newest stable release of each
+framework from Maven Central, overrides those properties on the command line
+(`-Dspring-ai.version=...`, nothing is committed) and runs the two adapter modules' tests. It
+only reports: it is not a required check. When it fails, fix the adapter or hold the pin; when it
+is green, move the properties in the poms (and the version in the adapter's description) to the
+tested release.
+
 ## What a change needs
 
 * A test that fails before it and passes after it; tests wait for observable state, never

@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+# Nightly: the LangChain4j and Spring AI adapters' tests on the NEWEST stable releases of their
+# frameworks (read from Maven Central, overriding the version properties of the poms on the
+# command line; nothing is committed). ci.yml builds the exact versions the poms pin; this one
+# reports when a new framework release breaks an adapter, before the pins are moved
+# (CONTRIBUTING.md, "Framework pins"). It reports only: nothing here gates a pull request or a
+# release.
+name: adapters-latest
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OLIVIADB_IMAGE: ${{ vars.OLIVIADB_IMAGE || 'ghcr.io/oliviadb/oliviadb:main' }}
+jobs:
+  latest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Newest framework releases
+        run: |
+          latest() {  # newest stable (digits and dots only) version of group path $1 / artifact $2
+            curl -fsS --retry 3 "https://repo.maven.apache.org/maven2/$1/$2/maven-metadata.xml" |
+              sed -n 's|.*<version>\([0-9][0-9.]*\)</version>.*|\1|p' | sort -V | tail -n 1
+          }
+          lc=$(latest dev/langchain4j langchain4j-core)
+          sa=$(latest org/springframework/ai spring-ai-model)
+          [ -n "$lc" ] && [ -n "$sa" ] || { echo "::error::no release found"; exit 1; }
+          {
+            echo "MVN_PROPS=-Dlangchain4j.version=$lc -Dspring-ai.version=$sa"
+            echo "LC_EMB=$(curl -fsS --retry 3 https://repo.maven.apache.org/maven2/dev/langchain4j/langchain4j-embeddings-all-minilm-l6-v2-q/maven-metadata.xml | sed -n 's|.*<version>\(.*\)</version>.*|\1|p' | grep -E "^$lc-beta[0-9]+$" | sort -V | tail -n 1)"
+          } >> "$GITHUB_ENV"
+          echo "LangChain4j $lc, Spring AI $sa"
+      - name: Tests on the latest releases
+        run: |
+          . tools/test-server.sh
+          # shellcheck disable=SC2086
+          mvn -B -ntp -Dlangchain4j.embeddings.version="${LC_EMB:-1.24.1-beta34}" $MVN_PROPS \
+            -pl adapters/langchain4j,adapters/spring-ai -am test \
+            '-Dtest=com.oliviadb.langchain4j.*Test,com.oliviadb.springai.*Test' -Dsurefire.failIfNoSpecifiedTests=false
