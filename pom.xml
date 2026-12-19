@@ -17,6 +17,7 @@
     <module>oliviadb-liquibase</module>
     <module>oliviadb-flyway</module>
     <module>oliviadb-otel</module>
+    <module>oliviadb-kafka-connect</module>
     <module>examples</module>
     <module>adapters/langchain4j</module>
     <module>adapters/spring-ai</module>

@@ -13,6 +13,10 @@ server releases and native library ABI versions).
 
 - `adapters-latest` workflow: a nightly run of the LangChain4j and Spring AI adapters' tests on the newest released framework versions (reports only); the LangChain4j embeddings test dependency version is a property.
 
+### Fixed
+
+- `oliviadb-kafka-connect` is published on Maven Central (`com.olivia-db:oliviadb-kafka-connect`): the module was outside the root pom's `<modules>`, so no CI run built it and no release deployed it, though the README and CHANGELOG named it. It is now a module of the build and of the release, `tools/check_deployed_modules.py` fails on a pom with a `release` profile that the build does not reach, and `release.yml` has a dispatch that deploys one module of a release that is out (how 0.6.0 of the connector gets to Maven Central).
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

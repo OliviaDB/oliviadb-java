@@ -10,10 +10,22 @@ name: release
 on:
   push:
     tags: ["v*.*.*"]
+  # One module of a release that is already out, onto Maven Central (a module the tag's release
+  # left out: oliviadb-kafka-connect of 0.6.0). The GitHub Release and the other modules are
+  # not touched.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag, vX.Y.Z"
+        required: true
+      module:
+        description: "The module directory whose pom has a release profile, e.g. oliviadb-kafka-connect"
+        required: true
 permissions:
   contents: read
 jobs:
   release:
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -115,6 +127,42 @@ jobs:
           mvn -B -f oliviadb-flyway/pom.xml -P release -DskipTests deploy
           # The OpenTelemetry module depends on oliviadb-client only (OliviaDB/oliviadb#237).
           mvn -B -f oliviadb-otel/pom.xml -P release -DskipTests deploy
+          # The Kafka Connect connectors depend on oliviadb-client only (Kafka is provided by the
+          # Connect worker).
+          mvn -B -f oliviadb-kafka-connect/pom.xml -P release -DskipTests deploy
           # The embedded engine depends on oliviadb-client only and carries the core's
           # liboliviadb_embedded_jni from tools/natives.sh (OliviaDB/oliviadb#212).
           mvn -B -f oliviadb-embedded/pom.xml -P release -DskipTests deploy
+
+  central-module:
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.OLIVIADB_MAVEN_PUBLISH == 'true' }}
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Deploy the module to Maven Central
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          TAG: ${{ inputs.tag }}
+          MODULE: ${{ inputs.module }}
+        run: |
+          case "$MODULE" in */*|.*|"") echo "::error::module must be a top-level directory"; exit 1 ;; esac
+          grep -q '<id>release</id>' "$MODULE/pom.xml" || { echo "::error::$MODULE has no release profile"; exit 1; }
+          python3 tools/check_release_version.py "$MODULE/pom.xml" "${TAG#v}"
+          mvn -B -f "$MODULE/pom.xml" -P release -DskipTests deploy
