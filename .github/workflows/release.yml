@@ -52,6 +52,8 @@ jobs:
           mkdir -p dist
           find . -path '*/target/*.jar' -not -name '*-tests.jar' -not -path './dli/oliviadb-sql-jdbc-test/*' \
             -exec cp {} dist/ \;
+          # The Kafka Connect plugin archive (plugin.path: the connector, oliviadb-client and its dependencies).
+          cp "oliviadb-kafka-connect/target/oliviadb-kafka-connect-$v-plugin.zip" dist/
           ls dist
           n=$(unzip -l "dist/oliviadb-dli-$v.jar" | grep -c 'native/.*/liboliviadb_dli_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-dli-$v.jar carries $n JNI libraries, not 4"; exit 1; }

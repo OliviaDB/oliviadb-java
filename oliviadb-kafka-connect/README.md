@@ -8,8 +8,28 @@ Java 17 or later; built against the Connect API of Kafka 3.9.0.
 
 ## Install
 
-Build the jar (`mvn package`) and put it, with `oliviadb-client` and Jackson, in a directory of the
-worker's `plugin.path`. The connector class is `com.oliviadb.kafka.connect.OliviaDbSinkConnector`.
+Maven coordinates (the connector jar only; Connect needs its dependencies next to it, so use the archive below for a worker):
+
+```xml
+<dependency>
+  <groupId>com.olivia-db</groupId>
+  <artifactId>oliviadb-kafka-connect</artifactId>
+  <version>0.6.0</version>
+</dependency>
+```
+
+The plugin archive `oliviadb-kafka-connect-<version>-plugin.zip` is on the GitHub Release of each version
+(<https://github.com/OliviaDB/oliviadb-java/releases>). It holds one directory with the connector jar,
+`oliviadb-client` and its runtime dependencies (Jackson); the Connect API and the Kafka client are the
+worker's own and are not in it. Unzip it into a directory of the worker's `plugin.path` and restart the worker:
+
+```sh
+unzip oliviadb-kafka-connect-0.6.0-plugin.zip -d /opt/kafka/plugins
+```
+
+`mvn package` builds the same archive as `target/oliviadb-kafka-connect-<version>-plugin.zip` (the same
+sources give the same bytes). The connector classes are `com.oliviadb.kafka.connect.OliviaDbSinkConnector`
+and `com.oliviadb.kafka.connect.OliviaDbSourceConnector`.
 
 ## Configuration
 

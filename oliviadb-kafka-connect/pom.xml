@@ -24,6 +24,8 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <kafka.version>3.9.0</kafka.version>
+    <!-- Fixed time stamp of the jar and the plugin archive: the same sources give the same bytes. -->
+    <project.build.outputTimestamp>2026-12-18T00:00:00Z</project.build.outputTimestamp>
   </properties>
   <dependencyManagement>
     <dependencies>
@@ -49,7 +51,33 @@
         <version>3.5.1</version>
         <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.kafka.connect</Automatic-Module-Name></manifestEntries></archive></configuration>
       </plugin>
-      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version><configuration><includes><include>**/*Test.java</include></includes></configuration></plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.6.1</version>
+        <configuration><includes><include>**/*Test.java</include></includes><excludes><exclude>**/PluginArchiveTest.java</exclude></excludes></configuration>
+        <executions>
+          <!-- After the archive is built (package): its contents. -->
+          <execution>
+            <id>plugin-archive</id>
+            <phase>verify</phase>
+            <goals><goal>test</goal></goals>
+            <configuration>
+              <includes><include>**/PluginArchiveTest.java</include></includes>
+              <excludes><exclude>none</exclude></excludes>
+              <systemPropertyVariables><plugin.version>${project.version}</plugin.version><plugin.archive>${project.build.directory}/${project.artifactId}-${project.version}-plugin.zip</plugin.archive></systemPropertyVariables>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <!-- The plugin archive for plugin.path (README.md), attached to the GitHub Release by release.yml. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-assembly-plugin</artifactId>
+        <version>3.8.0</version>
+        <configuration><descriptors><descriptor>src/assembly/plugin.xml</descriptor></descriptors><appendAssemblyId>true</appendAssemblyId></configuration>
+        <executions><execution><id>plugin-archive</id><phase>package</phase><goals><goal>single</goal></goals></execution></executions>
+      </plugin>
     </plugins>
   </build>
   <profiles>
