@@ -84,6 +84,14 @@ public class AggregateTemplate<D extends Db> {
         }
     }
 
+    /** As {@link #translated} for a call that answers nothing. */
+    private static void translatedRun(Runnable call) {
+        translated(() -> {
+            call.run();
+            return null;
+        });
+    }
+
     /** A node; a {@link org.springframework.dao.DataRetrievalFailureException} (404) when there is none. */
     public <M, P extends CanGet & NodePath<M>> M get(P p) {
         return getVersioned(p).model();
@@ -107,9 +115,11 @@ public class AggregateTemplate<D extends Db> {
      */
     public <M, P extends CanGet & NodePath<M>> com.oliviadb.client.dsl.Batch<M> getAll(
             java.util.Collection<? extends P> paths) {
-        Db.BatchGet<M> g = db.getAll(paths);
-        Long v = AsOfInterceptor.version();
-        return (v == null ? g : g.asOf(v)).send();
+        return translated(() -> {
+            Db.BatchGet<M> g = db.getAll(paths);
+            Long v = AsOfInterceptor.version();
+            return (v == null ? g : g.asOf(v)).send();
+        });
     }
 
     /** A node, or empty when there is none (404). */
@@ -156,7 +166,7 @@ public class AggregateTemplate<D extends Db> {
     public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> void put(P p, C c, N n) {
         Txn t = txn();
         if (t != null) {
-            t.put(p, c, n);
+            translatedRun(() -> t.put(p, c, n));
             AggregateTransactionManager.noteWrite(db, p.path().text());
         } else {
             translated(() -> {
@@ -171,7 +181,7 @@ public class AggregateTemplate<D extends Db> {
     public <M, P extends CanDelete & NodePath<M>> void deleteIfExists(P p) {
         Txn t = txn();
         if (t != null) {
-            t.deleteIfExists(p);
+            translatedRun(() -> t.deleteIfExists(p));
             AggregateTransactionManager.noteWrite(db, p.path().text());
         } else {
             translated(() -> db.deleteIfExists(p));
@@ -182,7 +192,7 @@ public class AggregateTemplate<D extends Db> {
     public <M, N, C extends CanInsert & CollPath<M, N>> void insert(C c, N n) {
         Txn t = txn();
         if (t != null) {
-            t.insert(c, n);
+            translatedRun(() -> t.insert(c, n));
             AggregateTransactionManager.noteWrite(db, c.path().text());
         } else {
             translated(() -> db.insert(c, n));
@@ -193,7 +203,7 @@ public class AggregateTemplate<D extends Db> {
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> void update(P p, UnaryOperator<X> f) {
         Txn t = txn();
         if (t != null) {
-            t.update(p, f);
+            translatedRun(() -> t.update(p, f));
             AggregateTransactionManager.noteWrite(db, p.path().text());
         } else {
             translated(() -> db.update(p, f));
@@ -204,7 +214,7 @@ public class AggregateTemplate<D extends Db> {
     public <M, P extends CanDelete & NodePath<M>> void delete(P p) {
         Txn t = txn();
         if (t != null) {
-            t.delete(p);
+            translatedRun(() -> t.delete(p));
             AggregateTransactionManager.noteWrite(db, p.path().text());
         } else {
             translated(() -> db.delete(p));
@@ -223,7 +233,7 @@ public class AggregateTemplate<D extends Db> {
             throw new IllegalStateException(
                     "check outside a transaction: use @Transactional(\"aggregateTransactionManager\")");
         }
-        t.check(p, f);
+        translatedRun(() -> t.check(p, f));
     }
 
     /**
@@ -237,12 +247,14 @@ public class AggregateTemplate<D extends Db> {
             P p, UnaryOperator<X> f, AddedField<M, T> field) {
         Txn t = txn();
         if (t != null) {
-            return t.updateAs(p, f, field);
+            return translated(() -> t.updateAs(p, f, field));
         }
-        Txn own = db.begin();
-        Bound<T> bound = own.updateAs(p, f, field);
-        db.commit(own);
-        return bound;
+        return translated(() -> {
+            Txn own = db.begin();
+            Bound<T> bound = own.updateAs(p, f, field);
+            db.commit(own);
+            return bound;
+        });
     }
 
     /**
@@ -255,7 +267,7 @@ public class AggregateTemplate<D extends Db> {
         if (t == null) {
             throw new IllegalStateException("unchangedSince outside a transaction");
         }
-        t.unchangedSince(p, v);
+        translatedRun(() -> t.unchangedSince(p, v));
     }
 
     /**
@@ -268,6 +280,6 @@ public class AggregateTemplate<D extends Db> {
         if (t == null) {
             throw new IllegalStateException("unchangedSinceAggregate outside a transaction");
         }
-        t.unchangedSinceAggregate(p, v);
+        translatedRun(() -> t.unchangedSinceAggregate(p, v));
     }
 }

@@ -110,7 +110,22 @@ repository, and in a `@Repository` bean (the starter registers an
 `AggregateExceptionTranslator`, a `PersistenceExceptionTranslator`); the server's
 `OliviaDbException` is its cause. The template's reads and writes outside a transaction
 raise the same Spring exceptions (`find` answers empty for a 404, and so does a repository's
-`findById`).
+`findById`); so does its client-side check of a value (a string longer than its field) inside a
+transaction. Before 0.6.0 the template threw the client's `OliviaDbException` subtypes outside a
+transaction, so code written for 0.5 must change a `catch`:
+
+| Status | 0.5.x outside a transaction | now |
+| --- | --- | --- |
+| 403 | `OliviaDbException.ForbiddenException` | `PermissionDeniedDataAccessException` |
+| 404 | `OliviaDbException.NotFoundException` | `DataRetrievalFailureException` (`find`: empty) |
+| 409 | `OliviaDbException.ConflictException` | `DuplicateKeyException` (a unique index: `DuplicateIndexKeyException`) |
+| 412 | `OliviaDbException.PreconditionFailedException` | `OptimisticLockingFailureException` (a failed `check`: `ConditionFailedException`; 410 too) |
+| 400, 422 (413, 410: the base `OliviaDbException`) | `OliviaDbException.InvalidRequestException` | `InvalidDataAccessApiUsageException` |
+| 503 (429: the base `OliviaDbException`) | `OliviaDbException.UnavailableException` | `TransientDataAccessResourceException` |
+| 504, connection lost after sending | `OliviaDbException.OutcomeUnknownException` | `OutcomeUnknownDataAccessException` |
+
+`catch (OliviaDbException e)` still works for the cause: catch the Spring exception and read
+`getCause()`, or use Spring's exception types as you do for any other data access code.
 
 **No read of your own writes.** A transaction sends its operations at its commit, so a read inside
 it cannot see what the transaction wrote. The template refuses such a read: `get`, `find`, `tree`
@@ -320,6 +335,16 @@ by the auto-configuration of `spring-data-oliviadb`: no `@Import` and no compone
 the generated package are needed, and a context that already holds the class (scanned or
 imported) gets it once. `oliviadb.client.aggregate-mappings=off` turns it off. Only classes of
 the `db-class` package itself are looked at, not of the packages below it.
+
+The generated configuration declares one bean per mapping, named `<type>Mapping`
+(`customerMapping`). A class of your own is a bean of its class name with a lower-case first
+letter, so a `@Configuration class CustomerMapping` is `customerMapping` too. When the context
+already holds a bean of the name of any of the generated configuration's bean methods, the
+generated configuration is not registered at all (it would fail the start with a
+`BeanDefinitionOverrideException`) and a warning names the beans; the mappings you declared
+stand, and the generated ones are not there. Excluding the generated package from component
+scanning does not keep it out any more: use `oliviadb.client.aggregate-mappings=off` for that
+(and write the mappings you need, or `@Import` the generated class yourself).
 
 ### Reading a root with its tree: `Fetch`
 

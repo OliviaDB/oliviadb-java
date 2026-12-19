@@ -149,4 +149,40 @@ class AggregateTemplateTxnTest {
                 ConditionFailedException.class,
                 () -> tx.executeWithoutResult(s -> template.check(account, w -> w.balance(Where.Order.GE, 100))));
     }
+
+    // OliviaDB/oliviadb#558: the client's own refusal of a value (422, before any request) is the same
+    // Spring exception inside a transaction as outside one.
+    static final ModelType<Account> LABELLED = ModelType.<Account>of("Account", "old")
+            .field(1, "label", FieldType.string(4))
+            .build(row -> new Account());
+
+    static class Label extends Patch {
+        Label label(String v) {
+            putSet("label", v);
+            return this;
+        }
+    }
+
+    record LabelPath(Path path) implements NodePath<Account>, CanUpdate<Label> {
+        public ModelType<Account> type() {
+            return LABELLED;
+        }
+
+        public Label patch() {
+            return new Label();
+        }
+    }
+
+    @Test
+    void aClientSideLimitIsTheSameExceptionInAndOutsideATransaction() {
+        var path = new LabelPath(Path.root("Account").key("A1"));
+        var outside = assertThrows(
+                org.springframework.dao.InvalidDataAccessApiUsageException.class,
+                () -> template.update(path, p -> p.label("too long for four")));
+        var tx = new TransactionTemplate(manager);
+        var inside = assertThrows(
+                org.springframework.dao.InvalidDataAccessApiUsageException.class,
+                () -> tx.executeWithoutResult(s -> template.update(path, p -> p.label("too long for four"))));
+        assertEquals(outside.getMessage(), inside.getMessage());
+    }
 }

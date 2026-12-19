@@ -9,6 +9,10 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking since 0.6.0, now stated:** `AggregateTemplate` throws Spring's `DataAccessException`s outside a transaction as it does at a commit (0.5.x threw the client's `OliviaDbException` subtypes there), so a `catch (OliviaDbException e)` around a template call no longer runs: use the Spring exception (409 `DuplicateKeyException`, 404 `DataRetrievalFailureException` or `find`, 412 `OptimisticLockingFailureException`, 400/413/422 `InvalidDataAccessApiUsageException`, 429/503 `TransientDataAccessResourceException`, 504 `OutcomeUnknownDataAccessException`); the `OliviaDbException` is the cause (`getCause()`). The table is in `docs/spring-aggregates.md` ("Exceptions"). Refs OliviaDB/oliviadb#558
+
 ### Added
 
 - `adapters-latest` workflow: a nightly run of the LangChain4j and Spring AI adapters' tests on the newest released framework versions (reports only); the LangChain4j embeddings test dependency version is a property.
@@ -16,6 +20,9 @@ server releases and native library ABI versions).
 - `oliviadb-kafka-connect` builds a Kafka Connect plugin archive (`oliviadb-kafka-connect-<version>-plugin.zip`: the connector jar, `oliviadb-client` and its dependencies, none of Kafka's own jars; the same bytes on every build), `PluginArchiveTest` checks its contents, and the release attaches it to the GitHub Release. Refs OliviaDB/oliviadb#534
 
 ### Fixed
+
+- Spring starter, `AggregateTemplate`: the client's own refusal of a value (422 from a field's limit, raised before any request) is the same `InvalidDataAccessApiUsageException` inside a `@Transactional` method as outside one (inside it was the raw `OliviaDbException`); `getAll` and `updateAs` translate their refusals too. Refs OliviaDB/oliviadb#558
+- Spring Data: the generated `<Schema>Repositories` is no longer registered when the context already holds a bean of the name of one of its `@Bean` methods (an application class `CustomerMapping` is the bean `customerMapping`): 0.6.0 failed to start with a `BeanDefinitionOverrideException`; now a warning names the beans and the application's own stand. Refs OliviaDB/oliviadb#559
 
 - `oliviadb-kafka-connect` is published on Maven Central (`com.olivia-db:oliviadb-kafka-connect`): the module was outside the root pom's `<modules>`, so no CI run built it and no release deployed it, though the README and CHANGELOG named it. It is now a module of the build and of the release, `tools/check_deployed_modules.py` fails on a pom with a `release` profile that the build does not reach, and `release.yml` has a dispatch that deploys one module of a release that is out (how 0.6.0 of the connector gets to Maven Central).
 

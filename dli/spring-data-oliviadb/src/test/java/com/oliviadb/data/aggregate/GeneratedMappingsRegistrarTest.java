@@ -46,6 +46,24 @@ class GeneratedMappingsRegistrarTest {
         context.run(app -> assertThat(app).doesNotHaveBean(ShopRepositories.class));
     }
 
+    // OliviaDB/oliviadb#559: an application class named ShelfMapping is the bean shelfMapping, the name of the
+    // generated bean method; the context must start with the application's bean, not fail on the clash.
+    @Test
+    void anApplicationBeanOfAGeneratedBeansNameKeepsTheContextStarting() {
+        context.withAllowBeanDefinitionOverriding(false)
+                .withPropertyValues("oliviadb.client.db-class=" + GenDb.class.getName())
+                .withUserConfiguration(ShelfMapping.class)
+                .run(app -> {
+                    assertThat(app).hasNotFailed();
+                    assertThat(app).doesNotHaveBean(ShopRepositories.class);
+                    assertThat(app.getBean("shelfMapping")).isInstanceOf(ShelfMapping.class);
+                });
+    }
+
+    // A top-level class ShelfMapping is named so by default; a nested class needs the name.
+    @org.springframework.context.annotation.Configuration("shelfMapping")
+    static class ShelfMapping {}
+
     @Import(ShopRepositories.class)
     static class Imported {}
 }
