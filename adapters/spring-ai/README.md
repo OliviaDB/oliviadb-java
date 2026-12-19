@@ -56,7 +56,13 @@ an id is claimed first, so a retried `appendEvent` is a no-op. `findByMetadata` 
 metadata entry whose value is a string, number or boolean (compared as text); `deleteExpiredSessions`
 reads the sessions' expiry. Event ids are unique per session. The version advances when the events'
 sequence range is reserved, before the event documents are written, so a reader may briefly see the
-new version without the events. It runs Spring AI's own contract suite
+new version without the events. When a write fails after that (an event over the 1 MiB document limit, a
+dropped connection), the append deletes what it wrote and gives the range back: the version is as before and
+the same call can be made again (`appendEvents` is all or nothing; a retried `appendEvent` stores the event or
+fails again, and a claim of an id whose event was never stored is taken over by the retry). The undoing is
+best effort: if another append reserved a range after this one meanwhile the range stays a gap and the
+version stays moved, and if the connection stays down while it runs, what it could not delete is left.
+It runs Spring AI's own contract suite
 (`AbstractSessionRepositoryContractTests`, 56 tests) in
 [OliviaDbSessionRepositoryContractTest](src/test/java/com/oliviadb/springai/OliviaDbSessionRepositoryContractTest.java).
 It needs a server that shows a value with its own version (the fix of OliviaDB/oliviadb#411 in

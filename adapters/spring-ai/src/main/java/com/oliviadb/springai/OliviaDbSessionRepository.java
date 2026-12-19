@@ -46,7 +46,13 @@ import org.springframework.ai.session.support.SessionEventCodec.EncodedEvent;
  * <p>Event ids are unique per session here (a store keyed per session, which the contract allows).
  * The version is advanced when the sequence range is reserved, before the event documents are
  * written: a reader between the two sees the new version with the events still missing, as it
- * would see an append not yet made.
+ * would see an append not yet made. When a write fails after that (an event over the 1 MiB
+ * document limit, a dropped connection), the append undoes what it wrote and gives the range back,
+ * so the version is as before and the same call can be made again; if another append reserved after
+ * this one meanwhile, the range stays a gap and the version stays moved, and the caller that holds
+ * the old version is refused as for any other change. The undoing is best effort: if the
+ * connection stays down while it runs, what it could not delete is left, and a retried {@code
+ * appendEvent} of an id whose record does not say where the event is writes the event.
  */
 public class OliviaDbSessionRepository implements SessionRepository {
     private static final int RETRIES = 50;
@@ -66,7 +72,7 @@ public class OliviaDbSessionRepository implements SessionRepository {
 
     // ---- keys ------------------------------------------------------------------------
 
-    private static String h(String s) {
+    static String h(String s) {
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
             StringBuilder b = new StringBuilder();
@@ -330,16 +336,85 @@ public class OliviaDbSessionRepository implements SessionRepository {
                 .build();
     }
 
+    /**
+     * Writes the event documents for the reserved range and then their ids. When a write fails, what
+     * this call wrote is deleted again and the reserved range is given back ({@link #release}), so a
+     * failed append leaves neither events, claimed ids nor a moved version (OliviaDB/oliviadb#541). The
+     * rollback is best effort: it is itself a series of requests, and a connection that stays down
+     * leaves what it could not delete.
+     */
     private void writeEvents(String sessionId, long firstSeq, List<SessionEvent> events) {
-        long seq = firstSeq;
-        for (SessionEvent e : events) {
-            db.statePut(ns("events", h(sessionId)), seqKey(seq++), eventDoc(e), null, null);
-            db.statePut(ns("event-ids", h(sessionId)), h(e.getId()), Map.of("seq", seq - 1), null, null);
+        int written = 0;
+        int ids = 0;
+        try {
+            long seq = firstSeq;
+            for (SessionEvent e : events) {
+                db.statePut(ns("events", h(sessionId)), seqKey(seq++), eventDoc(e), null, null);
+                written++;
+            }
+            seq = firstSeq;
+            for (SessionEvent e : events) {
+                db.statePut(ns("event-ids", h(sessionId)), h(e.getId()), Map.of("seq", seq++), null, null);
+                ids++;
+            }
+        } catch (RuntimeException failure) {
+            rollback(sessionId, firstSeq, events, written, ids, failure);
+            throw failure;
+        }
+    }
+
+    private void rollback(
+            String sessionId,
+            long firstSeq,
+            List<SessionEvent> events,
+            int written,
+            int ids,
+            RuntimeException failure) {
+        try {
+            for (int i = 0; i < written; i++) {
+                db.stateDelete(ns("events", h(sessionId)), seqKey(firstSeq + i), false);
+            }
+            for (int i = 0; i < ids; i++) {
+                db.stateDelete(ns("event-ids", h(sessionId)), h(events.get(i).getId()), false);
+            }
+            release(sessionId, firstSeq, events.size());
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+    }
+
+    /**
+     * Gives a reserved range back: when the session document is still as {@link #reserve} left it
+     * (nothing was reserved after it), its sequence number and event version go back to what they
+     * were. When another append has reserved after it, the range stays a gap in the log and the
+     * version stays moved, which a caller that holds the old version sees as the refusal it is.
+     */
+    private void release(String sessionId, long firstSeq, int n) {
+        JsonNode cur = db.stateGet(ns("session"), h(sessionId));
+        if (cur == null) {
+            return;
+        }
+        JsonNode v = cur.path("value");
+        if (v.path("seq").asLong() != firstSeq + n) {
+            return;
+        }
+        Map<String, Object> back = new LinkedHashMap<>();
+        v.fields().forEachRemaining(f -> back.put(f.getKey(), f.getValue()));
+        back.put("seq", firstSeq);
+        back.put("eventVersion", v.path("eventVersion").asLong() - 1);
+        try {
+            db.statePut(
+                    ns("session"), h(sessionId), back, null, cur.path("version").asLong());
+        } catch (OliviaDbException e) {
+            if (!isConflict(e)) {
+                throw e;
+            }
         }
     }
 
     private boolean idKnown(String sessionId, String eventId) {
-        return db.stateGet(ns("event-ids", h(sessionId)), h(eventId)) != null;
+        JsonNode d = db.stateGet(ns("event-ids", h(sessionId)), h(eventId));
+        return d != null && d.path("value").path("seq").asLong(-1) >= 0;
     }
 
     /**
@@ -386,23 +461,85 @@ public class OliviaDbSessionRepository implements SessionRepository {
         if (db.stateGet(ns("session"), h(sid)) == null) {
             throw new IllegalArgumentException("session " + sid + " does not exist");
         }
-        // The id is claimed first (put if absent): of two appends of one id, one writes.
-        try {
-            db.statePut(ns("event-ids", h(sid)), h(event.getId()), Map.of("seq", -1), null, 0L);
-        } catch (OliviaDbException e) {
-            if (isConflict(e)) {
-                return; // a retried append: a no-op, the version is not advanced
+        // The id is claimed first (put if absent): of two appends of one id, one writes. A claim whose
+        // seq is still -1 names an append that did not finish (its rollback failed, or the process
+        // ended): that event is not stored, so the claim is taken over (compare-and-set on its
+        // revision, so that of two retries one writes) and the event written.
+        long claim = -1;
+        for (int i = 0; i < RETRIES && claim < 0; i++) {
+            try {
+                claim = db.statePut(ns("event-ids", h(sid)), h(event.getId()), Map.of("seq", -1), null, 0L);
+            } catch (OliviaDbException e) {
+                if (!isConflict(e)) {
+                    throw e;
+                }
+                JsonNode held = db.stateGet(ns("event-ids", h(sid)), h(event.getId()));
+                if (held == null) {
+                    continue; // released meanwhile: claim again
+                }
+                if (held.path("value").path("seq").asLong(-1) >= 0) {
+                    return; // a retried append of a stored event: a no-op, the version is not advanced
+                }
+                try {
+                    claim = db.statePut(
+                            ns("event-ids", h(sid)),
+                            h(event.getId()),
+                            Map.of("seq", -1),
+                            null,
+                            held.path("version").asLong());
+                } catch (OliviaDbException x) {
+                    if (isConflict(x)) {
+                        return; // another append of this id took the claim over first
+                    }
+                    throw x;
+                }
             }
-            throw e;
+        }
+        if (claim < 0) {
+            throw new IllegalStateException(
+                    "event " + event.getId() + " is claimed and released faster than it can be appended");
         }
         long first;
         try {
             first = reserve(sid, 1, -1);
         } catch (RuntimeException e) {
-            db.stateDelete(ns("event-ids", h(sid)), h(event.getId()), false);
+            releaseClaim(sid, event, claim);
             throw e;
         }
-        writeEvents(sid, first, List.of(event));
+        try {
+            db.statePut(ns("events", h(sid)), seqKey(first), eventDoc(event), null, null);
+            // Records where the event is: only if the claim is still this call's (a takeover moved it).
+            db.statePut(ns("event-ids", h(sid)), h(event.getId()), Map.of("seq", first), null, claim);
+        } catch (OliviaDbException e) {
+            if (isConflict(e)) {
+                // The claim was taken over by a retry that writes the event: this call's copy goes.
+                db.stateDelete(ns("events", h(sid)), seqKey(first), false);
+                return;
+            }
+            failSingle(sid, event, first, claim, e);
+            throw e;
+        } catch (RuntimeException e) {
+            failSingle(sid, event, first, claim, e);
+            throw e;
+        }
+    }
+
+    private void failSingle(String sid, SessionEvent event, long first, long claim, RuntimeException failure) {
+        try {
+            db.stateDelete(ns("events", h(sid)), seqKey(first), false);
+            releaseClaim(sid, event, claim);
+            release(sid, first, 1);
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+    }
+
+    /** Deletes the claim of an id when it is still the one this call made. */
+    private void releaseClaim(String sid, SessionEvent event, long claim) {
+        JsonNode held = db.stateGet(ns("event-ids", h(sid)), h(event.getId()));
+        if (held != null && held.path("version").asLong() == claim) {
+            db.stateDelete(ns("event-ids", h(sid)), h(event.getId()), false);
+        }
     }
 
     @Override
