@@ -9,7 +9,11 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-20
+
 ### Changed
+
+- The repository is REUSE 3.3 compliant (`REUSE.toml`, `LICENSES/`, a `reuse lint` step in `check.sh` and CI) and has a REUSE badge.
 
 - **Breaking since 0.6.0, now stated:** `AggregateTemplate` throws Spring's `DataAccessException`s outside a transaction as it does at a commit (0.5.x threw the client's `OliviaDbException` subtypes there), so a `catch (OliviaDbException e)` around a template call no longer runs: use the Spring exception (409 `DuplicateKeyException`, 404 `DataRetrievalFailureException` or `find`, 412 `OptimisticLockingFailureException`, 400/413/422 `InvalidDataAccessApiUsageException`, 429/503 `TransientDataAccessResourceException`, 504 `OutcomeUnknownDataAccessException`); the `OliviaDbException` is the cause (`getCause()`). The table is in `docs/spring-aggregates.md` ("Exceptions"). Refs OliviaDB/oliviadb#558
 

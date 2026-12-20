@@ -1740,7 +1740,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.6.0" : v;
+        return v == null ? "0.6.1" : v;
     }
 
     /**

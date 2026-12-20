@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-testcontainers</artifactId>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
   <name>OliviaDB Testcontainers module</name>
   <description>OliviaDbContainer: a Testcontainers module that starts an OliviaDB server with a schema and keys, and connects clients to it</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>

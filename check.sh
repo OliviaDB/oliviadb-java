@@ -16,6 +16,10 @@
 # JDBC test builds its database with the ul1 suite's LOAD step through the DL/I API.
 set -eu
 cd "$(dirname "$0")"
+echo "== REUSE compliance"
+if command -v reuse >/dev/null 2>&1; then reuse lint
+elif command -v uvx >/dev/null 2>&1; then uvx --from 'reuse[charset-normalizer]' reuse lint
+else echo "reuse not installed: skipped here (CI runs it)"; fi
 . tools/jdk21.sh
 echo "== style (Spotless, Checkstyle)"
 mvn -B -q -N validate spotless:check checkstyle:check

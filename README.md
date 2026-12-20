@@ -7,6 +7,7 @@
   <a href="https://github.com/OliviaDB/oliviadb-java/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/OliviaDB/oliviadb-java/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/OliviaDB/oliviadb-java/releases"><img alt="Release" src="https://img.shields.io/github/v/release/OliviaDB/oliviadb-java?include_prereleases&sort=semver"></a>
   <a href="LICENSE"><img alt="Licence: Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-blue"></a>
+  <a href="https://api.reuse.software/info/github.com/OliviaDB/oliviadb-java"><img alt="REUSE status" src="https://api.reuse.software/badge/github.com/OliviaDB/oliviadb-java"></a>
   <a href="https://docs.olivia-db.com/"><img alt="Docs" src="https://img.shields.io/badge/docs-docs.olivia--db.com-informational"></a>
   <img alt="Java 17+" src="https://img.shields.io/badge/java-17%2B-orange">
 </p>
@@ -26,11 +27,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.6.0` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.6.1` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.6.0
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.6.1
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -56,7 +57,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.6.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.6.1.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -161,7 +162,7 @@ model read back, so `@RequestBody Customer` works. The module is found by `findA
 Typed listings support lazy snapshot iteration (`all()` and `stream()`). An open native
 watch supports for-each and a stream view. See [listing and watching](oliviadb-client/README.md#listing-and-watching).
 
-A change stream waits for the server's acknowledgement: `NativeClient.changes` and `OliviaDbClient.changeStream` return after it, and the typed `NativeDb.watch(..).stream()` has `startPosition()` and `startConfirmed()`. Against a server older than 0.6.0 the start is unconfirmed (no position, `start_confirmed` false) and the stream behaves as before; the [typed clients page](https://docs.olivia-db.com/latest/typed-clients/) has the same for the four clients.
+A change stream waits for the server's acknowledgement: `NativeClient.changes` and `OliviaDbClient.changeStream` return after it, and the typed `NativeDb.watch(..).stream()` has `startPosition()` and `startConfirmed()`. Against a server older than 0.6.1 the start is unconfirmed (no position, `start_confirmed` false) and the stream behaves as before; the [typed clients page](https://docs.olivia-db.com/latest/typed-clients/) has the same for the four clients.
 
 A listing takes `ListReq.descending()` (reverse key order), `ListReq.from(parts)` (inclusive start key) and `ListReq.after(Cursor)` with `Page.cursor()`. A server certificate the client does not trust is an `UnavailableException`: the request did not reach the server, not retryable.
 
@@ -193,13 +194,13 @@ NDJSON fixtures and a Spring Boot `@ServiceConnection`. Three ways to a server i
 
 ```java
 // 1. A container: data survives restartWith(...), for tests of a schema's evolution.
-@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.0")
+@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.1")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of());
 
 // 2. An ephemeral container (server 0.5.0 or newer): the same, with the store in a temporary directory,
 //    no syncs, thrown away when the server ends. restartWith is refused.
-@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.0")
+@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.1")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of())
         .ephemeral();
