@@ -144,7 +144,7 @@ abstract class ClientTests {
 
     @Test
     void healthAndMetrics() {
-        assertEquals(Status.UP, health.health(true).getStatus());
+        assertEquals(Status.UP, health.health().getStatus());
         shelves.findById("none-" + N.incrementAndGet());
         Timer t =
                 meters.find("oliviadb.client.requests").tag("operation", "read").timer();

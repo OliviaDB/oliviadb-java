@@ -30,7 +30,8 @@ configured credentials on `GET /v1/data/catalog` (see the server OpenAPI
 operations “ready” and “data_catalog”). The catalog request must succeed;
 an invalid key (401) or denied access (403) reports DOWN. This checks access,
 not schema compatibility: generated models validate layout on reads.
-Use Spring Boot 4.2; the starter does not support Boot 3.x.
+Use Spring Boot 4.2 (`oliviadb-spring-boot-starter`) or Spring Boot 3.5 (`oliviadb-spring-boot3-starter`): see
+[Spring Boot versions](spring-boot-versions.md).
 
 ## Aggregate transactions
 
@@ -148,7 +149,7 @@ not refused: they read the past.)
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.6.1` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.6.4` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
 template-based base class, which is now `com.oliviadb.spring.client.AggregateTemplateRepository`
@@ -345,6 +346,18 @@ generated configuration is not registered at all (it would fail the start with a
 stand, and the generated ones are not there. Excluding the generated package from component
 scanning does not keep it out any more: use `oliviadb.client.aggregate-mappings=off` for that
 (and write the mappings you need, or `@Import` the generated class yourself).
+
+### Aggregates from DBD, PSB and copybooks
+
+An IMS estate's DBD and PSB sources and the COBOL copybooks of its segments become aggregates with
+`oliviadb codegen java --dbd DIR --psb DIR --copybooks DIR --package P --out src/main/java`: a `@Segment` record per
+segment (the root's with `@Child` lists of its dependents), an `OliviaDbRepository<Root, KeyType>` per root, and a class per
+PSB (`OPERATIONS`: the operations its PROCOPT allows per segment). The Maven goal is
+`oliviadb-codegen:generate-dbd`. `--target spring-boot-4` (the default) and `--target spring-boot-3` write the same
+source; the target says which Spring Boot line the project is on ([Spring Boot versions](spring-boot-versions.md)). The command, the copybook map and the
+mapping description are in the OliviaDB documentation, "Java records from DBD, PSB and copybooks"
+(`docs/dli-codegen-java.md` of the core repository). The records are those of the DL/I mapping (`@Field` at an offset,
+`PACKED`, `ZONED`, `BINARY`, `@When` for REDEFINES variants).
 
 ### Reading a root with its tree: `Fetch`
 

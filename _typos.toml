@@ -16,3 +16,7 @@ SCHEM = "SCHEM"
 NIN = "NIN"
 # Jackson's package name (com.fasterxml.jackson.databind.ser)
 ser = "ser"
+# COBOL copybook file extension (AUTSUM.cpy)
+cpy = "cpy"
+# substring that matches "certificate" and "certification" in TLS messages (OliviaDbException)
+certificat = "certificat"

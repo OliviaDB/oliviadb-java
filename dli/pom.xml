@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-java-parent</artifactId>
-  <version>0.6.1</version>
+  <version>0.6.4</version>
   <packaging>pom</packaging>
   <name>OliviaDB Java (enterprise): DL/I API, mapping, Spring Boot starter</name>
   <description>OliviaDB for Java: the DL/I mapping, the Spring Boot starter (DL/I and the typed client), Spring Data and the code generator</description>
@@ -24,6 +24,9 @@
     <module>oliviadb-spring-boot-starter</module>
     <module>oliviadb-spring-boot-starter-test</module>
     <module>spring-data-oliviadb</module>
+    <module>oliviadb-spring-boot3-starter</module>
+    <module>oliviadb-spring-boot3-starter-test</module>
+    <module>spring-data-oliviadb-boot3</module>
     <module>oliviadb-sql-jdbc-test</module>
   </modules>
   <properties>
@@ -32,6 +35,11 @@
     <!-- The JNI library (cargo build -p oliviadb-dli-jni in the repository that builds oliviadb-dli-ffi);
          check.sh passes it as -Doliviadb.jni.lib (environment OLIVIADB_JNI_LIB). -->
     <oliviadb.jni.lib>${env.OLIVIADB_JNI_LIB}</oliviadb.jni.lib>
+    <!-- The two Spring Boot lines of the starter, Spring Data and the test support: Boot 4 is the code
+         in oliviadb-spring-boot-starter, -starter-test and spring-data-oliviadb; the -boot3 modules
+         build the same sources against Boot 3.5 (docs/spring-boot-versions.md). -->
+    <spring-boot.version>4.2.0</spring-boot.version>
+    <spring-boot3.version>3.5.16</spring-boot3.version>
   </properties>
   <dependencyManagement>
     <dependencies>
@@ -45,6 +53,71 @@
   <build>
     <pluginManagement>
       <plugins>
+        <!-- The Boot 3 modules compile the sources of their Boot 4 twin, with the packages that Spring
+             Boot 4 moved (health, metrics, observation, Jackson auto-configuration, Spring Data's
+             TypeInformation) written as Spring Boot 3 has them: one code base, two builds. The files in
+             boot3.main.excludes / boot3.test.excludes have a Boot 3 version of their own in the module. -->
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.2.0</version>
+          <executions>
+            <execution>
+              <id>boot3-sources</id>
+              <phase>generate-sources</phase>
+              <goals><goal>run</goal></goals>
+              <configuration>
+                <target>
+                  <!-- Spring Data 4 added fragmentsContributor to the @Enable...Repositories annotations (and its type): the lines are left out for Spring Data 3. -->
+                  <filterchain id="boot3.packages">
+                    <linecontains negate="true"><contains value="RepositoryFragmentsContributor"/></linecontains>
+                    <tokenfilter>
+                      <replacestring from="org.springframework.boot.health.autoconfigure.actuate.endpoint.AvailabilityProbesAutoConfiguration" to="org.springframework.boot.actuate.autoconfigure.availability.AvailabilityProbesAutoConfiguration"/>
+                      <replacestring from="org.springframework.boot.health.autoconfigure.actuate.endpoint." to="org.springframework.boot.actuate.autoconfigure.health."/>
+                      <replacestring from="org.springframework.boot.health.autoconfigure.contributor." to="org.springframework.boot.actuate.autoconfigure.health."/>
+                      <replacestring from="org.springframework.boot.health.actuate.endpoint." to="org.springframework.boot.actuate.health."/>
+                      <replacestring from="org.springframework.boot.health.contributor." to="org.springframework.boot.actuate.health."/>
+                      <replacestring from="org.springframework.boot.micrometer.metrics.autoconfigure." to="org.springframework.boot.actuate.autoconfigure.metrics."/>
+                      <replacestring from="org.springframework.boot.micrometer.observation.autoconfigure." to="org.springframework.boot.actuate.autoconfigure.observation."/>
+                      <replacestring from="org.springframework.boot.jackson.autoconfigure." to="org.springframework.boot.autoconfigure.jackson."/>
+                      <replacestring from="org.springframework.boot.test.context.filter.annotation." to="org.springframework.boot.test.autoconfigure.filter."/>
+                      <replacestring from="org.springframework.data.core.TypeInformation" to="org.springframework.data.util.TypeInformation"/>
+                    </tokenfilter>
+                  </filterchain>
+                  <delete dir="${project.build.directory}/generated-sources/boot3"/>
+                  <delete dir="${project.build.directory}/generated-test-sources/boot3"/>
+                  <copy todir="${project.build.directory}/generated-sources/boot3" overwrite="true" failonerror="false">
+                    <fileset dir="${boot4.module}/src/main/java" excludes="${boot3.main.excludes}"/>
+                    <filterchain refid="boot3.packages"/>
+                  </copy>
+                  <copy todir="${project.build.directory}/generated-test-sources/boot3" overwrite="true" failonerror="false">
+                    <fileset dir="${boot4.module}/src/test/java" excludes="${boot3.test.excludes}"/>
+                    <filterchain refid="boot3.packages"/>
+                  </copy>
+                </target>
+              </configuration>
+            </execution>
+          </executions>
+        </plugin>
+        <plugin>
+          <groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version>
+          <executions>
+            <execution>
+              <id>boot3-add-source</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals>
+              <configuration><sources><source>${project.build.directory}/generated-sources/boot3</source></sources></configuration>
+            </execution>
+            <execution>
+              <id>boot3-add-test-source</id><phase>generate-test-sources</phase><goals><goal>add-test-source</goal></goals>
+              <configuration><sources><source>${project.build.directory}/generated-test-sources/boot3</source></sources></configuration>
+            </execution>
+            <execution>
+              <id>boot3-add-resource</id><phase>generate-resources</phase><goals><goal>add-resource</goal></goals>
+              <configuration><resources><resource><directory>${boot4.module}/src/main/resources</directory></resource></resources></configuration>
+            </execution>
+            <execution>
+              <id>boot3-add-test-resource</id><phase>generate-test-resources</phase><goals><goal>add-test-resource</goal></goals>
+              <configuration><resources><resource><directory>${boot4.module}/src/test/resources</directory></resource></resources></configuration>
+            </execution>
+          </executions>
+        </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
           <configuration>
@@ -56,6 +129,13 @@
     </pluginManagement>
   </build>
   <profiles>
+    <!-- CBLTDLI for opensource COBOL 4J (docs/cobol4j.md): needs its libcobj.jar, which is LGPL-3.0 and not on
+         Maven Central: mvn -f dli/pom.xml -Dlibcobj.jar=/path/to/libcobj.jar ... -->
+    <profile>
+      <id>cobol4j</id>
+      <activation><property><name>libcobj.jar</name></property></activation>
+      <modules><module>oliviadb-cobol4j</module></modules>
+    </profile>
     <!-- Maven Central (the release job's central job, RELEASING.md). -->
     <profile>
       <id>release</id>

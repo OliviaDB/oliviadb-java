@@ -113,12 +113,12 @@ jobs:
           mvn -B -f oliviadb-client/pom.xml -P release -DskipTests deploy
           mvn -B -f dli/oliviadb-dli/pom.xml -P release -DskipTests deploy
           # The modules that depend on the two above (installed by their deploy): the mapping, the
-          # code generator plugin, the Spring Boot starter and its test support, Spring Data;
+          # code generator plugin, the Spring Boot starters (Boot 4 and Boot 3.5) and their test support, Spring Data (both);
           # their POMs are flattened (no parent). Then the framework adapters.
           # The Spring Boot starter depends on the testcontainers module: deploy it first.
           mvn -B -f oliviadb-testcontainers/pom.xml -P release -DskipTests deploy
           mvn -B -f dli/pom.xml -P release -DskipTests deploy \
-            -pl oliviadb-dli-mapping,oliviadb-codegen-maven-plugin,oliviadb-spring-boot-starter,oliviadb-spring-boot-starter-test,spring-data-oliviadb
+            -pl oliviadb-dli-mapping,oliviadb-codegen-maven-plugin,oliviadb-spring-boot-starter,oliviadb-spring-boot-starter-test,spring-data-oliviadb,oliviadb-spring-boot3-starter,oliviadb-spring-boot3-starter-test,spring-data-oliviadb-boot3
           mvn -B -f adapters/spring-ai/pom.xml -P release -DskipTests deploy
           mvn -B -f adapters/langchain4j/pom.xml -P release -DskipTests deploy
           # The test container, the code-first Maven plugin and the Liquibase extension depend on

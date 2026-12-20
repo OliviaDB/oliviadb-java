@@ -57,7 +57,19 @@ public final class RecordMapper {
             throw new DataException("no path template for topic " + r.topic() + " (set oliviadb.path or oliviadb.topic."
                     + r.topic() + ".path)");
         }
-        String path = "/v1/aggregates/" + resolve(template, r);
+        String path;
+        try {
+            path = "/v1/aggregates/" + resolve(template, r);
+        } catch (DataException e) {
+            if (r.value() == null && deleteOnNull) {
+                throw new DataException(
+                        "tombstone at " + where(r) + " cannot be applied: " + e.getMessage()
+                                + "; a tombstone has no value, so its node can only be found by a path template"
+                                + " that uses {key}, {key.a.b} and {topic} (OliviaDB/oliviadb#686)",
+                        e);
+            }
+            throw e;
+        }
         if (r.value() == null) {
             if (deleteOnNull) {
                 return new Write(path, null);

@@ -1740,7 +1740,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.6.1" : v;
+        return v == null ? "0.6.4" : v;
     }
 
     /**
@@ -2470,7 +2470,11 @@ public final class NativeClient implements NativeTransport {
         throw new NativeProtocolException(String.format("opcode 0x%02x for a JSON response", r.op));
     }
 
-    /** {@code POST /v1/txn}: the HTTP route's status and answer. */
+    /**
+     * {@code POST /v1/txn}: the status and answer of a transaction that was applied. A refusal (409
+     * {@code idempotency-conflict}, 412 {@code condition-failed}, 403, 422 and the like) is thrown as an
+     * {@link OliviaDbException} carrying the status and the problem document, not returned.
+     */
     public Ack txn(JsonNode body) {
         return json(0x04, "", Map.of(), body);
     }

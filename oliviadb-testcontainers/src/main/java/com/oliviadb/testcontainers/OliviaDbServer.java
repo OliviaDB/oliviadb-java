@@ -68,13 +68,44 @@ public final class OliviaDbServer implements AutoCloseable {
         private String name = "oliviadb-test";
         private int from = 20000;
         private int to = 29999;
-        private String profiles = "\"read\",\"memory\"";
+        private java.util.List<String> scopes = java.util.List.of("read", "write");
+        private java.time.Duration readyTimeout = java.time.Duration.ofSeconds(20);
         private String principal = PRINCIPAL;
 
         /** The principal of the key: for a typed schema, the service its profile is written for (default {@link #PRINCIPAL}). */
         public Builder principal(String principal) {
             this.principal = java.util.Objects.requireNonNull(principal, "principal");
             return this;
+        }
+
+        /** The scopes of the key: {@code read}, {@code write}, {@code admin} (default {@code read}, {@code write}). */
+        public Builder scopes(String... scopes) {
+            this.scopes = java.util.List.of(scopes);
+            return this;
+        }
+
+        /** How long {@link #start()} waits for both ports (default 20 seconds). */
+        public Builder readyTimeout(java.time.Duration timeout) {
+            this.readyTimeout = java.util.Objects.requireNonNull(timeout, "timeout");
+            return this;
+        }
+
+        /** The configuration file: the ephemeral store, one key (as a digest) of the tenant {@code test}. */
+        String config(int http, int nat, String key) {
+            StringBuilder c = new StringBuilder("{\"listen\":\"127.0.0.1:" + http + "\",\"dir\":\":memory:\","
+                    + "\"ephemeral\":true,\"native_listen\":\"127.0.0.1:" + nat + "\","
+                    + "\"tls\":{\"cert\":\"server.pem\",\"key\":\"server.key\"},");
+            if (schema != null) {
+                c.append("\"schema\":\"schema.olv\",");
+            }
+            c.append("\"api_keys\":[{\"sha256\":\"")
+                    .append(sha256(key))
+                    .append("\",\"tenant\":\"test\",")
+                    .append("\"principal\":\"" + principal + "\",\"scopes\":[")
+                    .append(String.join(
+                            ",", scopes.stream().map(x -> "\"" + x + "\"").toList()))
+                    .append("],\"attrs\":{}}]}");
+            return c.toString();
         }
 
         /** The {@code oliviadb-server} file (default: {@code OLIVIADB_SERVER_BIN}). */
@@ -138,26 +169,17 @@ public final class OliviaDbServer implements AutoCloseable {
                         "server.key",
                         "-out",
                         "server.pem");
-                StringBuilder c = new StringBuilder("{\"listen\":\"127.0.0.1:" + http + "\",\"dir\":\":memory:\","
-                        + "\"ephemeral\":true,\"native_listen\":\"127.0.0.1:" + nat + "\","
-                        + "\"tls\":{\"cert\":\"server.pem\",\"key\":\"server.key\"},");
                 if (schema != null) {
                     Files.copy(schema, dir.resolve("schema.olv"));
-                    c.append("\"schema\":\"schema.olv\",");
                 }
-                c.append("\"api_keys\":[{\"sha256\":\"")
-                        .append(sha256(key))
-                        .append("\",\"tenant\":\"test\",")
-                        .append("\"principal\":\"" + principal + "\",\"profiles\":[")
-                        .append(profiles)
-                        .append("],\"attrs\":{}}]}");
+                String c = config(http, nat, key);
                 Files.writeString(dir.resolve("config.json"), c);
                 p = new ProcessBuilder(bin.toString(), "--config", "config.json")
                         .directory(dir.toFile())
                         .redirectErrorStream(true)
                         .redirectOutput(dir.resolve("server.log").toFile())
                         .start();
-                waitFor(p, dir, http, nat);
+                waitFor(p, dir, http, nat, readyTimeout);
                 return new OliviaDbServer(p, dir, http, nat, key);
             } catch (IOException e) {
                 stop(p, dir);
@@ -195,8 +217,8 @@ public final class OliviaDbServer implements AutoCloseable {
         }
     }
 
-    private static void waitFor(Process p, Path dir, int http, int nat) throws IOException {
-        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    private static void waitFor(Process p, Path dir, int http, int nat, java.time.Duration timeout) throws IOException {
+        long end = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < end) {
             if (!p.isAlive()) {
                 throw new IllegalStateException(
@@ -205,7 +227,7 @@ public final class OliviaDbServer implements AutoCloseable {
             if (open(http) && open(nat)) {
                 if (!log(dir).contains("EPHEMERAL mode")) {
                     throw new IllegalStateException(
-                            "OliviaDbServer: the server did not start in its ephemeral mode (it needs OliviaDB 0.5.0 or newer):\n"
+                            "OliviaDbServer: the server did not start in its ephemeral mode (it needs OliviaDB 0.6.0 or newer):\n"
                                     + log(dir));
                 }
                 return;
@@ -217,7 +239,8 @@ public final class OliviaDbServer implements AutoCloseable {
                 throw new IOException("interrupted while the server started", e);
             }
         }
-        throw new IllegalStateException("OliviaDbServer: not listening after 20 s:\n" + log(dir));
+        throw new IllegalStateException(
+                "OliviaDbServer: not listening after " + timeout.toMillis() / 1000.0 + " s:\n" + log(dir));
     }
 
     private static boolean open(int port) {

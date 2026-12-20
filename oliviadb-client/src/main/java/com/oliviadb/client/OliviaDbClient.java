@@ -282,7 +282,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
             boolean safe = retrySafe(method, path, body);
             String encoded = body == null ? null : JSON.writeValueAsString(body);
             String tp = traceparent == null ? null : traceparentOf(traceparent);
-            sendAttempt(result, method, path, encoded, safe, 0, System.nanoTime() + retryFor.toNanos(), tp);
+            sendAttempt(result, method, path, encoded, safe, 0, System.nanoTime() + retryFor.toNanos(), tp, false);
         } catch (IOException e) {
             result.completeExceptionally(new UncheckedIOException(e));
         } catch (RuntimeException e) {
@@ -302,7 +302,8 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
             boolean safe,
             int attempt,
             long deadline,
-            String tp) {
+            String tp,
+            boolean sentBefore) {
         if (result.isDone()) {
             return;
         }
@@ -339,6 +340,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                     boolean mayRetry = attempt < budget || System.nanoTime() - deadline < 0;
                     int following = attempt + 1;
                     long delay;
+                    boolean sentAny = sentBefore;
                     OliviaDbException lastRefusal = null;
                     if (failure != null) {
                         if (!(Async.cause(failure) instanceof IOException e)) {
@@ -346,13 +348,17 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                             return;
                         }
                         boolean neverSent = notSent(e);
+                        // An earlier attempt of this call was sent and got no answer (another node, or the
+                        // same one before it went away): the call may have been applied whatever the last
+                        // attempt did (#659).
+                        sentAny = sentBefore || !neverSent;
                         if (!neverSent && !safe) {
                             throw OliviaDbException.outcomeUnknown(
                                     method + " " + path + ": no answer (" + describe(e)
                                             + "); the request may have been applied: read before you write again",
                                     e);
                         }
-                        if (!neverSent && n == 1 || !neverSent && !mayRetry) {
+                        if (sentAny && (n == 1 || !mayRetry)) {
                             // A write that is safe to send again (remember with a step id) was sent and got no
                             // answer: it may have committed; only a read was surely not applied (#659).
                             if ("POST".equals(method) && path.startsWith("/v1/memory/remember")) {
@@ -410,6 +416,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                                                         * Math.max(1, following / n))
                                         : 0;
                     }
+                    final boolean sentNext = sentAny;
                     RetryEvent event = new RetryEvent(
                             method,
                             path,
@@ -425,7 +432,8 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                     }
                     java.util.concurrent.CompletableFuture.delayedExecutor(
                                     delay, java.util.concurrent.TimeUnit.MILLISECONDS)
-                            .execute(() -> sendAttempt(result, method, path, encoded, safe, following, deadline, tp));
+                            .execute(() -> sendAttempt(
+                                    result, method, path, encoded, safe, following, deadline, tp, sentNext));
                 } catch (RuntimeException e) {
                     result.completeExceptionally(e);
                 }
@@ -811,6 +819,34 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                         args("namespace", namespace, "key", key, "prefix", prefix ? Boolean.TRUE : null))
                 .path("deleted")
                 .asLong();
+    }
+
+    /**
+     * Deletes every document of this namespace and of no other ({@code stateDelete(ns, null, true)}
+     * also deletes the namespaces below it). One request and all or nothing on a 0.6.4 server
+     * ({@code state_delete} with {@code all}); returns how many were deleted. A server that refuses
+     * the argument (422, "unknown argument") gets one request per document instead, which is not
+     * atomic (OliviaDB/oliviadb#538).
+     */
+    public long stateClear(List<String> namespace) {
+        try {
+            return send("POST", "/v1/state/delete", args("namespace", namespace, "all", Boolean.TRUE))
+                    .path("deleted")
+                    .asLong();
+        } catch (OliviaDbException e) {
+            if (!(e.status() == 422 && e.detail() != null && e.detail().contains("unknown argument"))) {
+                throw e;
+            }
+        }
+        List<String> keys = new java.util.ArrayList<>();
+        for (JsonNode i : stateListAll(namespace, false)) {
+            keys.add(i.path("key").asText());
+        }
+        long n = 0;
+        for (String k : keys) {
+            n += stateDelete(namespace, k, false);
+        }
+        return n;
     }
 
     public JsonNode stateList(List<String> namespace, String after, int limit, boolean reverse) {

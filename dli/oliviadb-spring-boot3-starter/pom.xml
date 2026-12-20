@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.4</version></parent>
+  <artifactId>oliviadb-spring-boot3-starter</artifactId>
+  <name>OliviaDB Spring Boot 3 starter</name>
+  <description>The OliviaDB Spring Boot starter for Spring Boot 3.5 (Spring Framework 6.2): the same sources and packages as oliviadb-spring-boot-starter, which is for Spring Boot 4</description>
+  <properties>
+    <!-- The sources of the Boot 4 module, compiled against Boot 3 (the parent's antrun/build-helper). -->
+    <boot4.module>${project.basedir}/../oliviadb-spring-boot-starter</boot4.module>
+    <!-- Boot 3 has its own: Jackson 3 is not Boot 3's, the module and the auto-configuration are written for Jackson 2. -->
+    <boot3.main.excludes>com/oliviadb/spring/BootVersionCheck.java,com/oliviadb/spring/client/OliviaDbJackson3Module.java,com/oliviadb/spring/client/OliviaDbJacksonAutoConfiguration.java</boot3.main.excludes>
+    <boot3.test.excludes>com/oliviadb/spring/BootVersionCheckTest.java,com/oliviadb/spring/client/JacksonRegistrationTest.java</boot3.test.excludes>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <!-- Before the Spring Boot BOM, so that Jackson 2 is the version of dli/pom.xml here too. -->
+      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId><version>${spring-boot3.version}</version><type>pom</type><scope>import</scope></dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-dli-mapping</artifactId><version>${project.version}</version><optional>true</optional></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-autoconfigure</artifactId></dependency>
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>
+    <!-- Boot 3: health, endpoints and metrics auto-configuration are in the actuator modules. -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-actuator-autoconfigure</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>${project.version}</version><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><optional>true</optional></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId><scope>test</scope></dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId></plugin>
+      <plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId></plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.5.1</version>
+        <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.spring</Automatic-Module-Name></manifestEntries></archive></configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

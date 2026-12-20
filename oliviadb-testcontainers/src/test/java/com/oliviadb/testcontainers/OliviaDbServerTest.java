@@ -54,4 +54,39 @@ class OliviaDbServerTest {
             assertTrue(c != null);
         }
     }
+
+    // Names of core docs/identity-access.md: key scopes read, write, admin; "profiles" and "memory" are deprecated.
+    @Test
+    void keysAreWrittenWithTheScopesOfThe06Configuration() {
+        String key = OliviaDbServer.builder().config(1, 2, "k");
+        assertTrue(key.contains("\"scopes\":[\"read\",\"write\"]"), key);
+        assertFalse(key.contains("profiles"), key);
+        assertTrue(OliviaDbServer.builder().scopes("read").config(1, 2, "k").contains("\"scopes\":[\"read\"]"));
+        OliviaDbContainer db = new OliviaDbContainer("img").withKey("a", java.util.Map.of());
+        db.withKey("test", "b", java.util.Map.of(), java.util.List.of("read", "write", "admin"));
+        String cfg = db.config();
+        assertTrue(cfg.contains("\"scopes\":[\"read\",\"write\"]"), cfg);
+        assertTrue(cfg.contains("\"scopes\":[\"read\",\"write\",\"admin\"]"), cfg);
+        assertFalse(cfg.contains("profiles"), cfg);
+    }
+
+    @Test
+    void theReadinessWaitIsAnOptionAndTheMessageNamesIt() throws Exception {
+        Path stub = Files.createTempFile("olv-stub", ".sh");
+        try {
+            Files.writeString(stub, "#!/bin/sh\nsleep 5\n");
+            stub.toFile().setExecutable(true);
+            var e = assertThrows(
+                    IllegalStateException.class,
+                    () -> OliviaDbServer.builder()
+                            .binary(stub)
+                            .name("olv-ready")
+                            .ports(40100, 40200)
+                            .readyTimeout(java.time.Duration.ofMillis(300))
+                            .start());
+            assertTrue(e.getMessage().contains("not listening after 0.3 s"), e.getMessage());
+        } finally {
+            Files.deleteIfExists(stub);
+        }
+    }
 }

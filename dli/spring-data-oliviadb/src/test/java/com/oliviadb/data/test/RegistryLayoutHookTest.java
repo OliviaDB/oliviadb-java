@@ -105,7 +105,11 @@ class RegistryLayoutHookTest {
             o.caFile(System.getenv("OLIVIADB_CA_FILE"));
         }
         try (OliviaDbSystem sys = OliviaDbSystem.connect(addr, o)) {
-            write(sys, new RegistryLayoutHook(), "H00002");
+            // The same test also runs in spring-data-oliviadb-boot3 (its sources are this module's) against
+            // the same server, whose store keeps the root: a fixed key would answer II (segment exists,
+            // IMS Application Programming APIs, ISRT status codes) the second time. A key of its own.
+            String key = String.format("H%05d", Long.remainderUnsigned(System.nanoTime(), 100000));
+            write(sys, new RegistryLayoutHook(), key);
         }
         HttpRequest r = HttpRequest.newBuilder(
                         URI.create(System.getenv("OLIVIADB_SERVER_URL") + "/v1/admin/layouts/" + layout.id()))

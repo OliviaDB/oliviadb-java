@@ -225,4 +225,16 @@ public final class Jni {
     public static Object[] exportRecords(Sys sys, String dbd) {
         return Native.exportRecords(raw(sys), dbd);
     }
+
+    public static long exportDatabase(Sys sys, String dbd, String path) {
+        return Native.exportDatabase(raw(sys), dbd, path);
+    }
+
+    public static long importDatabase(Sys sys, String dbd, String path, int runtime) {
+        return Native.importDatabase(raw(sys), dbd, path, runtime);
+    }
+
+    public static long loadHdUnload(Sys sys, String dbd, byte[] data, int runtime) {
+        return Native.loadHdUnload(raw(sys), dbd, data, runtime);
+    }
 }

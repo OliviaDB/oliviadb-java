@@ -11,7 +11,8 @@ import java.util.Map;
  *
  * @param <C> what a change's node is
  * @param key the idempotency key: the same for the same change on every copy
- * @param position where to resume after this record
+ * @param position where to resume after this record: pass it as {@code from} and the stream starts after this
+ *     change, which is not delivered again (exclusive)
  * @param path the node's path
  * @param type the node's type
  * @param op {@code insert}, {@code replace} or {@code delete}

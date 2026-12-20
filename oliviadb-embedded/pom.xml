@@ -10,7 +10,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-embedded</artifactId>
-  <version>0.6.1</version>
+  <version>0.6.4</version>
   <name>OliviaDB embedded</name>
   <description>The OliviaDB aggregate engine in the JVM, for tests and tools: typed Db code runs unchanged over it; contains the native library liboliviadb_embedded_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
@@ -36,7 +36,7 @@
     <dependency>
       <groupId>com.olivia-db</groupId>
       <artifactId>oliviadb-client</artifactId>
-      <version>0.6.1</version>
+      <version>0.6.4</version>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -74,6 +74,8 @@
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>
             <version>3.4.0</version>
+            <!-- The sources jar carries the sources, not the native libraries (12.9 MB: OliviaDB/oliviadb#544). -->
+            <configuration><excludes><exclude>**/*.so</exclude><exclude>**/*.dylib</exclude><exclude>**/*.dll</exclude></excludes></configuration>
             <executions><execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
           </plugin>
           <plugin>

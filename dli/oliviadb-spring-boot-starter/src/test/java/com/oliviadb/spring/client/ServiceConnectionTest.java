@@ -132,7 +132,7 @@ class ServiceConnectionTest {
             assertThat(db).isNotNull();
             assertThat(template).isNotNull();
             assertThat(transactionManager).isNotNull();
-            assertThat(health.health(true).getStatus()).isEqualTo(Status.UP);
+            assertThat(health.health().getStatus()).isEqualTo(Status.UP);
             assertThat(httpClient.catalog().path("aggregates").isArray()).isTrue();
         }
     }
@@ -159,7 +159,7 @@ class ServiceConnectionTest {
         @Test
         void beanServiceConnectionWiresClientAutomatically() {
             assertThat(connectionDetails.getNativeAddress()).isEqualTo(System.getenv("OLIVIADB_NATIVE_ADDR"));
-            assertThat(health.health(true).getStatus()).isEqualTo(Status.UP);
+            assertThat(health.health().getStatus()).isEqualTo(Status.UP);
         }
     }
 

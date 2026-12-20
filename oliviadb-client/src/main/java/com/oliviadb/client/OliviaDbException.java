@@ -283,8 +283,7 @@ public class OliviaDbException extends RuntimeException {
         // A certificate the client does not trust: the handshake failed, no request reached the
         // server, and sending it again cannot help (OliviaDB/oliviadb#400).
         for (Throwable c = cause; c != null; c = c.getCause()) {
-            if (c instanceof javax.net.ssl.SSLHandshakeException
-                    || c instanceof java.security.cert.CertificateException) {
+            if (isCertificateFailure(c)) {
                 return new UnavailableException(
                         503,
                         synthetic(
@@ -299,6 +298,34 @@ public class OliviaDbException extends RuntimeException {
             }
         }
         return new UnavailableException(503, synthetic("unavailable", detail, true), cause);
+    }
+
+    /**
+     * A failure of certificate validation: a certificate or path exception, or a handshake
+     * exception whose text names the validation. A reset or end of stream during the handshake is
+     * a connection failure and is retryable (OliviaDB/oliviadb#685, #659).
+     */
+    private static boolean isCertificateFailure(Throwable c) {
+        if (c instanceof java.security.cert.CertificateException
+                || c instanceof java.security.cert.CertPathValidatorException
+                || c instanceof java.security.cert.CertPathBuilderException) {
+            return true;
+        }
+        if (c instanceof javax.net.ssl.SSLHandshakeException) {
+            String m = c.getMessage();
+            if (m == null) {
+                return false;
+            }
+            String l = m.toLowerCase(java.util.Locale.ROOT);
+            return l.contains("pkix")
+                    || l.contains("certification path")
+                    || l.contains("certificat")
+                    || l.contains("trust")
+                    || l.contains("unable to find valid")
+                    || l.contains("no subject alternative")
+                    || l.contains("no name matching");
+        }
+        return false;
     }
 
     private static JsonNode synthetic(String type, String detail, boolean retryable) {

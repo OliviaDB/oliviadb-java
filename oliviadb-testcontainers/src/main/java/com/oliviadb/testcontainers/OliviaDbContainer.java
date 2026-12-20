@@ -35,7 +35,7 @@ import org.testcontainers.utility.DockerImageName;
  * clients this class returns), the HTTP port and the native protocol's port.
  *
  * <pre>{@code
- * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.1")
+ * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.4")
  *         .withSchema(Path.of("src/main/resources/ledger.olv"))
  *         .withKey("teller", Map.of())
  *         .withKey("support", Map.of("branch", "B1"));
@@ -65,7 +65,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
             + "exec oliviadb-server --config /data/config.json";
 
     private record Key(
-            String tenant, String principal, Map<String, String> attrs, List<String> profiles, String secret) {}
+            String tenant, String principal, Map<String, String> attrs, List<String> scopes, String secret) {}
 
     private final List<Key> keys = new ArrayList<>();
     private final Set<String> jwtAttrClaims = new LinkedHashSet<>();
@@ -83,7 +83,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     private String containerName;
     private Path caFile;
 
-    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.6.1}. */
+    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.6.4}. */
     public OliviaDbContainer(String image) {
         this(DockerImageName.parse(image));
     }
@@ -219,14 +219,13 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         return this;
     }
 
-    /** A key (random, kept by this container) for a principal, with profiles {@code read} and {@code memory}. */
+    /** A key (random, kept by this container) for a principal, with scopes {@code read} and {@code write}. */
     public OliviaDbContainer withKey(String principal, Map<String, String> attrs) {
-        return withKey(tenant, principal, attrs, List.of("read", "memory"));
+        return withKey(tenant, principal, attrs, List.of("read", "write"));
     }
 
-    /** A key for a principal of a tenant, with the access profiles the server's configuration knows (read, memory, admin). */
-    public OliviaDbContainer withKey(
-            String tenant, String principal, Map<String, String> attrs, List<String> profiles) {
+    /** A key for a principal of a tenant, with key scopes (read, write, admin; the configuration member {@code scopes} of 0.6). */
+    public OliviaDbContainer withKey(String tenant, String principal, Map<String, String> attrs, List<String> scopes) {
         for (Key k : keys) {
             if (k.tenant.equals(tenant) && k.principal.equals(principal)) {
                 throw new IllegalArgumentException("key for " + tenant + "/" + principal + " given twice");
@@ -238,7 +237,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
                 tenant,
                 principal,
                 Map.copyOf(attrs),
-                List.copyOf(profiles),
+                List.copyOf(scopes),
                 "olv-test-" + HexFormat.of().formatHex(b)));
         jwtAttrClaims.addAll(attrs.keySet());
         return this;
@@ -246,7 +245,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
 
     /**
      * Runs the server in its ephemeral mode for faster tests: the store is a temporary directory inside the
-     * container that is not synced to disk and is thrown away when the server ends. The server must be 0.5.0 or
+     * container that is not synced to disk and is thrown away when the server ends. The server must be 0.6.0 or
      * newer (older ones ignore the setting and the start fails with a message). Data does not survive a restart, so
      * {@link #restartWith(Path)} is refused; use a normal container for tests of a schema's evolution.
      * Call it before the container starts.
@@ -289,7 +288,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         copyFileToContainer(Transferable.of(config().getBytes(StandardCharsets.UTF_8), 0644), "/data/config.json");
     }
 
-    private String config() {
+    String config() {
         StringBuilder sb = new StringBuilder("{\"listen\":\"0.0.0.0:" + HTTP_PORT + "\","
                 + (ephemeral ? "\"dir\":\":memory:\",\"ephemeral\":true," : "\"dir\":\"store\","));
         sb.append("\"native_listen\":\"0.0.0.0:").append(NATIVE_PORT).append("\",");
@@ -318,10 +317,9 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
                     .append(sha256(k.secret))
                     .append("\",\"tenant\":")
                     .append(json(k.tenant));
-            sb.append(",\"principal\":").append(json(k.principal)).append(",\"profiles\":[");
+            sb.append(",\"principal\":").append(json(k.principal)).append(",\"scopes\":[");
             sb.append(String.join(
-                            ",",
-                            k.profiles.stream().map(OliviaDbContainer::json).toList()))
+                            ",", k.scopes.stream().map(OliviaDbContainer::json).toList()))
                     .append("],\"attrs\":{");
             sb.append(String.join(
                     ",",
@@ -339,7 +337,7 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         if (ephemeral && !getLogs().contains("EPHEMERAL mode")) {
             throw new IllegalStateException(
                     "OliviaDbContainer.ephemeral(): the server did not start in its ephemeral mode"
-                            + " (it needs OliviaDB 0.5.0 or newer):\n" + getLogs());
+                            + " (it needs OliviaDB 0.6.0 or newer):\n" + getLogs());
         }
         fetchCertificate();
     }

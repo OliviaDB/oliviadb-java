@@ -9,6 +9,34 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-21
+
+0.6.4 is the release of 0.6.2, 0.6.3 and 0.6.4 together: their changes are listed below.
+
+### Added
+
+- Spring Boot 3.5 support (the last Spring Boot 3 line; Spring Boot 4.2 stays as it is): new artifacts `oliviadb-spring-boot3-starter`, `oliviadb-spring-boot3-starter-test` and `spring-data-oliviadb-boot3`, built from the sources of the Boot 4 modules (the antrun execution `boot3-sources` of `dli/pom.xml` rewrites the packages Spring Boot 4 moved: health, metrics, observation, Jackson auto-configuration, the test filters, Spring Data's `TypeInformation`) and compiled and tested against Spring Boot 3.5.16 / Spring Data Commons 3.5; same packages and class names, so moving between the lines changes the artifact ids only. Boot 3 has its own Jackson registration (Jackson 2 only), `BootVersionCheck` (refuses Boot 4 and Boot before 3.5, naming the artifact to use) and its test. The Boot 4 starter's version check now names the Boot 3 artifact. Docs: `docs/spring-boot-versions.md` (supported lines and why 3.5, what differs, upgrade note). Tests: the whole test suites of the three Boot 4 modules run on Boot 3.5 too (`./check.sh` builds both lines; the three Boot 3 modules alone: `mvn -f dli/pom.xml -pl oliviadb-spring-boot3-starter,oliviadb-spring-boot3-starter-test,spring-data-oliviadb-boot3 -am verify`), `BootVersionCheckTest` of the Boot 3 starter, `DbdCodegenTest` compiles the code of `oliviadb codegen java` against Boot 3.5. The release job deploys the three artifacts. Refs OliviaDB/oliviadb#681
+- `oliviadb-dli`: `OliviaDbSystem.exportDatabase(dbd, file)`, `importDatabase(dbd, file, runtime)` and `loadHdUnload(dbd, data, runtime)` wrap `oliviadb_export`, `oliviadb_import` and `oliviadb_load_hd_unload` (JNI `Native.exportDatabase`, `importDatabase`, `loadHdUnload`; needs the JNI library of the core build that has them). `loadHdUnload` needs the Enterprise extension: without it it throws an `IllegalStateException` that names the call. Not in client mode. An import into a database emptied by deletes is refused with an error that names the deleted keys (the core fix of #670). Tests: `ReplaceRecordsTest`. Refs OliviaDB/oliviadb#670
+- New module `dli/oliviadb-cobol4j` (profile `cobol4j`, built only with `-Dlibcobj.jar=...`; never published, the 4J jar is LGPL-3.0 and not on Maven Central): the class `com.oliviadb.cobol4j.CBLTDLI` (a `CobolRunnable`, found through `COB_PACKAGE_PATH`) runs the `CALL 'CBLTDLI'` statements of programs compiled with opensource COBOL 4J (v2.1.0-hotfix1) on an OliviaDB store, and `Runner` schedules the PSB and starts the program with the PCBs. Test: `Cobol4jTest` compiles a COBOL program with `cobj` and checks the statuses of GU, GN, ISRT and REPL and the stored segments (skipped without `COBJ`). Refs OliviaDB/oliviadb#673
+- `oliviadb-codegen-maven-plugin`: goal `generate-dbd` runs `oliviadb codegen java` (the OliviaDB command line) on DBD and PSB sources and the copybooks of their segments, and adds the generated records (`@Segment`, `@Field`, `@Key`, `@When`, `@Child`), `OliviaDbRepository` interfaces and PSB operation classes to the compile source roots; `mappingFile` writes the mapping description. Tests: `DbdMojoTest`; `DbdCodegenTest` in `oliviadb-dli-mapping` and `spring-data-oliviadb` compile the generated text and round-trip segment bytes. Refs OliviaDB/oliviadb#678
+### Fixed
+
+- `oliviadb-client`: a connection reset or end of stream during the TLS handshake is a connection failure (`retryable=true`, no `caFile` hint); only a certificate validation failure (a `CertificateException`, `CertPathValidatorException` or `CertPathBuilderException` in the cause chain, or a handshake message naming PKIX, the certification path or the certificate) keeps the trust hint and `retryable=false`. Test: `TlsFailureTest`. Refs OliviaDB/oliviadb#685
+- `oliviadb-kafka-connect` sink: a tombstone cannot be applied with a path template that reads `{value...}` (it has no value); the connector now logs a warning at start when `oliviadb.delete.on.null` is true and a template reads `{value...}`, and the record's error names the tombstone and says to build the path from `{key}`. README: tombstones need a `{key}` path, the example no longer drops tombstones silently. Test: `RecordMapperTest`. Refs OliviaDB/oliviadb#686
+### Fixed
+
+- `OliviaDbClient` with several base URLs: a `remember` under a step id that an earlier attempt sent (the first node got it and lost the answer) is `OutcomeUnknownException` when the last attempts could not be sent, not `UnavailableException`; a handshake the server ended (a reset) no longer says "its certificate is not trusted; pass caFile" (only a certificate failure does) and stays retryable. Tests: `HttpRetryTest`. Refs OliviaDB/oliviadb#659
+
+### Security
+
+- `oliviadb-kafka-connect` builds and tests against Kafka 3.9.2 (was 3.9.0; GHSA advisories for `kafka-clients` fixed in 3.9.1 and 3.9.2). The plugin archive does not ship Kafka's jars: the Connect worker's Kafka version is the one that runs, so upgrade the worker too.
+
+### Changed
+
+- `oliviadb-embedded-<version>-sources.jar` no longer carries the native libraries (12.9 MB; the `native/` resources are excluded from the sources jar, the main jar is unchanged). Checked by building the jar over a directory with `.so` and `.dylib` files. Refs OliviaDB/oliviadb#544
+- Java `watch(..).from(position)` (`HttpDb` and `NativeDb`) and `Change.position`: the Javadoc says a position is exclusive, the stream starts after the change at that position (core spec native-protocol.md 4); a test against a live next-062 server fixes it (`LiveServerTest.fromAPositionStartsAfterTheChangeAtThatPosition`). Refs OliviaDB/oliviadb#577
+- `NativeClient.txn` Javadoc: the answer of an applied transaction; a refusal is thrown as `OliviaDbException`, not returned (it said it returned the route's status and answer). Refs OliviaDB/oliviadb#577
+- `oliviadb-testcontainers`: the keys of `OliviaDbServer` and `OliviaDbContainer.withKey` are written with the 0.6 member `scopes` and default to `read`, `write` (they were `profiles: ["read", "memory"]`, the deprecated names); `OliviaDbServer.builder().scopes(..)` is new. `readyTimeout(Duration)` (default 20 s, was fixed) sets how long `start()` waits for the ports. The ephemeral server and container now say they need OliviaDB 0.6.0. Refs OliviaDB/oliviadb#571
 ## [0.6.1] - 2026-12-20
 
 ### Changed
@@ -19,6 +47,7 @@ server releases and native library ABI versions).
 
 ### Added
 
+- `OliviaDbClient.stateClear(namespace)` (OliviaDB/oliviadb#538): deletes exactly one namespace (not the ones below it) in one request and all or nothing on a 0.6.2 server (`state_delete` with `all`), as `state_clear` of the Python client; a server that answers 422 `unknown argument` gets the per-document delete. Test: `StateClearTest`.
 - `OliviaDbClient.recall(query, budget, thread, threadOnly)`: the typed form of the `thread` and `thread_only` arguments of `/v1/memory/recall` (with `threadOnly` only the episodes of the thread are in the pack; facts and digests carry no thread and are left out). `threadOnly` without a thread throws `IllegalArgumentException` before any request, as the server refuses it. `recall(Map)` took it before. Refs OliviaDB/oliviadb#544
 
 - `adapters-latest` workflow: a nightly run of the LangChain4j and Spring AI adapters' tests on the newest released framework versions (reports only); the LangChain4j embeddings test dependency version is a property.

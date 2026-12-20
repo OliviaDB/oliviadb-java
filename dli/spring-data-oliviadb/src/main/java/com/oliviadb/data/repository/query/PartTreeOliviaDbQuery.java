@@ -214,7 +214,7 @@ public class PartTreeOliviaDbQuery implements RepositoryQuery {
         try {
             t.prepare(shape());
         } catch (RuntimeException e) {
-            throw QueryCreationException.create(method, e.getMessage(), e);
+            throw QueryCreationException.create(method, e);
         }
     }
 

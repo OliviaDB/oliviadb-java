@@ -480,4 +480,50 @@ public class LiveServerTest {
             assertNull(last);
         }
     }
+
+    /**
+     * OliviaDB/oliviadb#577 on a live server: {@code from(position)} starts the stream AFTER the change at that
+     * position (spec native-protocol.md 4, "Starting a change stream": STARTED carries "the position the stream
+     * starts after"), so a consumer that stores the position of the last change it handled and resumes from it
+     * sees every change once, over the native protocol and over HTTP.
+     */
+    @Test
+    void fromAPositionStartsAfterTheChangeAtThatPosition() throws Exception {
+        try (Spawned s = new Spawned(null)) {
+            Db db = new Db(s.http(Duration.ofSeconds(5)));
+            String t = tag();
+            Shelves coll = new Shelves(Path.root("Shelf"));
+            db.insertMany(
+                    coll,
+                    List.of(
+                            new NewShelf(t + "a", "A", 1),
+                            new NewShelf(t + "b", "B", 2),
+                            new NewShelf(t + "c", "C", 3)),
+                    1,
+                    1);
+            try (NativeClient c = s.nativeClient()) {
+                List<String> positions = new ArrayList<>();
+                List<String> keys = new ArrayList<>();
+                try (var all = c.changes(List.of("Shelf/*"), "start")) {
+                    while (keys.size() < 3 && all.hasNext()) {
+                        var j = all.next().toJson();
+                        if (j.path("path").asText().contains(t)) {
+                            positions.add(j.path("position").asText());
+                            keys.add(j.path("path").asText());
+                        }
+                    }
+                }
+                assertEquals(3, keys.size(), keys.toString());
+                try (var rest = c.changes(List.of("Shelf/*"), positions.get(1))) {
+                    assertTrue(rest.hasNext());
+                    var first = rest.next().toJson();
+                    assertEquals(
+                            keys.get(2),
+                            first.path("path").asText(),
+                            "the change at the position is not delivered again");
+                    assertNotEquals(positions.get(1), first.path("position").asText());
+                }
+            }
+        }
+    }
 }

@@ -26,6 +26,8 @@ var records = List.of(new SegmentRecord("CUST", image1), new SegmentRecord("ACCT
 sys.checkRecords("BANKDB", records, Runtime.ASCII_BE);    // validates, writes nothing; the count
 sys.replaceRecords("BANKDB", records, Runtime.ASCII_BE);  // the same checks, then one atomic swap
 List<SegmentRecord> rows = sys.exportRecords("BANKDB");  // the committed segments, in order
+sys.exportDatabase("BANKDB", Path.of("bankdb.unload"));         // an unload file (oliviadb_export)
+other.importDatabase("BANKDB", Path.of("bankdb.unload"), Runtime.ASCII_BE); // into an empty store (oliviadb_import)
 ```
 
 The records are validated first (segment names, parent types, duplicate keys, secondary index

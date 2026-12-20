@@ -224,6 +224,30 @@ class HttpRetryTest {
                 () -> c.remember("t", "text", "step-1", List.of(), List.of()));
     }
 
+    // The owner's re-check of 659: with several nodes the first got the remember and lost the answer, the next
+    // one is down. The call may have been applied: the last attempt's "never sent" does not undo that.
+    @Test
+    void aRememberSentToAFirstNodeThenRefusedBySecondIsAnUnknownOutcome() throws Exception {
+        AtomicInteger slow = new AtomicInteger();
+        OliviaDbClient c = client(List.of(node(slow, 1500, "{}"), refused()));
+        assertThrows(
+                OliviaDbException.OutcomeUnknownException.class,
+                () -> c.remember("t", "text", "step-2", List.of(), List.of()));
+        // A read in the same position was surely not applied.
+        assertThrows(OliviaDbException.UnavailableException.class, () -> c.request("GET", "/v1/x", null));
+    }
+
+    @Test
+    void aHandshakeTheServerEndedIsNotACertificateProblem() {
+        var reset = new javax.net.ssl.SSLHandshakeException("Remote host terminated the handshake");
+        OliviaDbException e = OliviaDbException.unavailable("POST /v1/x: SSLHandshakeException", reset);
+        assertTrue(e.retryable());
+        assertFalse(e.getMessage().contains("certificate is not trusted"), e.getMessage());
+        var trust = new javax.net.ssl.SSLHandshakeException(
+                "PKIX path building failed: unable to find valid certification path");
+        assertTrue(OliviaDbException.unavailable("x", trust).getMessage().contains("certificate is not trusted"));
+    }
+
     @Test
     void oneNodeTransportFailuresAreOliviaDbExceptions() throws Exception {
         AtomicInteger slow = new AtomicInteger();

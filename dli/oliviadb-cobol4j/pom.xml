@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- not-published -->
+<!-- A CBLTDLI class for programs compiled with opensource COBOL 4J (OliviaDB/oliviadb#673). It compiles
+     against libcobj.jar of opensource COBOL 4J (LGPL-3.0; not on Maven Central and never bundled here):
+     the module is built only with -Dlibcobj.jar=/path/to/libcobj.jar (profile `cobol4j` of dli/pom.xml). -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.4</version></parent>
+  <artifactId>oliviadb-cobol4j</artifactId>
+  <name>OliviaDB DL/I for opensource COBOL 4J</name>
+  <description>CALL 'CBLTDLI' of programs compiled with opensource COBOL 4J, on OliviaDB</description>
+  <properties>
+    <!-- Never published: it compiles against a jar that Maven Central does not have. -->
+    <maven.deploy.skip>true</maven.deploy.skip>
+    <oliviadb.jni.lib>${env.OLIVIADB_JNI_LIB}</oliviadb.jni.lib>
+  </properties>
+  <dependencies>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-dli</artifactId><version>${project.version}</version></dependency>
+    <dependency>
+      <groupId>jp.osscons.opensourcecobol</groupId><artifactId>libcobj</artifactId><version>2.1.0-hotfix1</version>
+      <scope>system</scope><systemPath>${libcobj.jar}</systemPath>
+    </dependency>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
+        <configuration>
+          <systemPropertyVariables>
+            <oliviadb.jni.lib>${oliviadb.jni.lib}</oliviadb.jni.lib>
+            <libcobj.jar>${libcobj.jar}</libcobj.jar>
+          </systemPropertyVariables>
+          <environmentVariables><COBOL4J_HOME>${env.COBOL4J_HOME}</COBOL4J_HOME></environmentVariables>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

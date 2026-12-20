@@ -106,6 +106,20 @@ class RecordMapperTest {
                 .contains("t-0@4"));
     }
 
+    /** OliviaDB/oliviadb#686: a tombstone with a path from the value says why it cannot be applied. */
+    @Test
+    void aTombstoneWithAValuePathNamesTheCauseAndTheKeyTemplate() {
+        var m = mapper("oliviadb.path", "Order/{value.no}");
+        String msg = assertThrows(DataException.class, () -> m.map(rec("t", 7, "k", null)))
+                .getMessage();
+        assertTrue(msg.contains("tombstone") && msg.contains("t-0@7") && msg.contains("{key}"), msg);
+        var c = new OliviaDbSinkConfig(props("oliviadb.path", "Order/{value.no}", "oliviadb.topic.x.path", "O/{key}"));
+        assertEquals(List.of("Order/{value.no}"), c.templatesNeedingValue());
+        assertTrue(new OliviaDbSinkConfig(props("oliviadb.path", "Order/{key}"))
+                .templatesNeedingValue()
+                .isEmpty());
+    }
+
     @Test
     void aMissingOrNonScalarPlaceholderIsAnErrorNamingTheRecord() {
         var m = mapper("oliviadb.path", "C/{value.id}");

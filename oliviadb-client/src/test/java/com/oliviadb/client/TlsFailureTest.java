@@ -22,4 +22,23 @@ class TlsFailureTest {
         var e = OliviaDbException.unavailable("x", new java.net.ConnectException("refused"));
         assertTrue(e.retryable());
     }
+
+    /** OliviaDB/oliviadb#685: a reset during the handshake is a connection failure, not a trust failure. */
+    @Test
+    void aResetDuringTheHandshakeIsRetryableWithoutTheCaHint() {
+        var cause = new SSLHandshakeException("Remote host terminated the handshake");
+        cause.initCause(new java.io.EOFException("SSL peer shut down incorrectly"));
+        var e = OliviaDbException.unavailable("POST /v1/memory/recall: " + cause.getMessage(), cause);
+        assertTrue(e.retryable());
+        assertFalse(e.getMessage().contains("caFile"), e.getMessage());
+    }
+
+    @Test
+    void aCertificateExceptionInTheCauseChainIsNotRetryable() {
+        var cause = new SSLHandshakeException("handshake_failure");
+        cause.initCause(new java.security.cert.CertificateException("no trust anchor"));
+        var e = OliviaDbException.unavailable("x", cause);
+        assertFalse(e.retryable());
+        assertTrue(e.getMessage().contains("caFile"), e.getMessage());
+    }
 }

@@ -74,7 +74,7 @@ class TransactionsTest {
 
     @Test
     void healthAndMetrics() {
-        assertEquals(Status.UP, health.health(true).getStatus());
+        assertEquals(Status.UP, health.health().getStatus());
         parts.findById("NONE00");
         var t = meters.find("oliviadb.dli.calls")
                 .tag("psb", "PARTPSB")

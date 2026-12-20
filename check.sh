@@ -69,7 +69,8 @@ unzip -l "$d/oliviadb-dli-$(sed -n 's|.*<version>\(.*\)</version>.*|\1|p' dli/ol
 # The other jars are automatic modules with a name of their own (an explicit one: the file name is not one).
 for j in dli/oliviadb-dli:com.oliviadb.dli dli/oliviadb-dli-mapping:com.oliviadb.dli.mapping \
   dli/oliviadb-spring-boot-starter:com.oliviadb.spring dli/oliviadb-spring-boot-starter-test:com.oliviadb.spring.test \
-  dli/spring-data-oliviadb:com.oliviadb.data adapters/langchain4j:com.oliviadb.langchain4j adapters/spring-ai:com.oliviadb.springai; do
+  dli/spring-data-oliviadb:com.oliviadb.data dli/oliviadb-spring-boot3-starter:com.oliviadb.spring \
+  dli/oliviadb-spring-boot3-starter-test:com.oliviadb.spring.test dli/spring-data-oliviadb-boot3:com.oliviadb.data adapters/langchain4j:com.oliviadb.langchain4j adapters/spring-ai:com.oliviadb.springai; do
   dir=${j%%:*} want=${j##*:}
   jar=$(ls "$dir"/target/*.jar | grep -v -e sources -e javadoc -e tests -e slim -e -linux- -e -macos- | head -1)
   unzip -p "$jar" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx "Automatic-Module-Name: $want" ||

@@ -115,4 +115,13 @@ final class Native {
 
     /** C ABI 20: the committed segments in hierarchic sequence as name ({@code String}), image ({@code byte[]}), ...; null on failure. */
     static native Object[] exportRecords(long sys, String dbd);
+
+    /** {@code oliviadb_export}: database {@code dbd} to the unload file {@code path}; the segment count, or -1. */
+    static native long exportDatabase(long sys, String dbd, String path);
+
+    /** {@code oliviadb_import}: the unload file {@code path} into database {@code dbd}; the segment count, or -1. */
+    static native long importDatabase(long sys, String dbd, String path, int runtime);
+
+    /** {@code oliviadb_load_hd_unload}: an HD Reorganization Unload data set (records with RDWs) into {@code dbd}; the segment count, or -1. */
+    static native long loadHdUnload(long sys, String dbd, byte[] data, int runtime);
 }

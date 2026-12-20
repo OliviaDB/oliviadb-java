@@ -86,6 +86,58 @@ class ReplaceRecordsTest {
     }
 
     @Test
+    void exportToAFileAndImportBack(@TempDir Path dir) {
+        try (OliviaDbSystem sys = OliviaDbSystem.open(dir.resolve("store"))) {
+            sys.define(BasicScenarioTest.DBD);
+            List<SegmentRecord> rows = records("C00001", "C00002");
+            sys.replaceRecords("BANKDB", rows, Runtime.ASCII_BE);
+            Path file = dir.resolve("bankdb.unload");
+            assertEquals(2, sys.exportDatabase("BANKDB", file));
+            assertTrue(java.nio.file.Files.size(file) > 0);
+            // Into a second, empty store with the same DBD.
+            try (OliviaDbSystem other = OliviaDbSystem.open(dir.resolve("other"))) {
+                other.define(BasicScenarioTest.DBD);
+                assertEquals(2, other.importDatabase("BANKDB", file, Runtime.ASCII_BE));
+                sameRecords(rows, other.exportRecords("BANKDB"));
+            }
+            // Into a database emptied by a replacement: refused, and it says why (it used to answer
+            // the count and show nothing).
+            sys.replaceRecords("BANKDB", List.of(), Runtime.ASCII_BE);
+            IllegalStateException e = assertThrows(
+                    IllegalStateException.class, () -> sys.importDatabase("BANKDB", file, Runtime.ASCII_BE));
+            assertTrue(e.getMessage().contains("tombstones"), e.getMessage());
+            assertEquals(0, sys.exportRecords("BANKDB").size());
+            assertThrows(IllegalStateException.class, () -> sys.exportDatabase("NOSUCHDB", file));
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> sys.importDatabase("BANKDB", dir.resolve("absent"), Runtime.ASCII_BE));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    @Test
+    void hdUnloadNeedsTheExtension(@TempDir Path dir) {
+        try (OliviaDbSystem sys = OliviaDbSystem.open(dir)) {
+            sys.define(BasicScenarioTest.DBD);
+            IllegalStateException e = assertThrows(
+                    IllegalStateException.class,
+                    () -> sys.loadHdUnload("BANKDB", new byte[] {0, 4, 0, 0}, Runtime.ASCII_BE));
+            assertTrue(e.getMessage().contains("oliviadb_load_hd_unload"), e.getMessage());
+            assertThrows(NullPointerException.class, () -> sys.loadHdUnload("BANKDB", null, Runtime.ASCII_BE));
+        }
+    }
+
+    @Test
+    void importAndExportAreNotInClientMode() {
+        try (OliviaDbSystem sys = CallGroupTest.connect()) {
+            IllegalStateException e =
+                    assertThrows(IllegalStateException.class, () -> sys.exportDatabase("BANKDB", Path.of("x.unload")));
+            assertTrue(e.getMessage().contains("client mode"), e.getMessage());
+        }
+    }
+
+    @Test
     void notInClientMode() {
         try (OliviaDbSystem sys = CallGroupTest.connect()) {
             IllegalStateException e = assertThrows(

@@ -110,6 +110,22 @@ public final class OliviaDbSinkConfig extends AbstractConfig {
         fieldMap();
     }
 
+    /**
+     * The templates (default and per topic) that read {@code {value...}}: a tombstone has no value,
+     * so with {@link #DELETE_ON_NULL} on these cannot be applied to it (OliviaDB/oliviadb#686).
+     */
+    public List<String> templatesNeedingValue() {
+        List<String> all = new ArrayList<>();
+        String d = (String) originals().get(PATH);
+        if (d != null) {
+            all.add(d);
+        }
+        all.addAll(topicPaths().values());
+        all.removeIf(
+                t -> !java.util.regex.Pattern.compile("\\{value[.}]").matcher(t).find());
+        return all;
+    }
+
     public String url() {
         return getString(URL);
     }

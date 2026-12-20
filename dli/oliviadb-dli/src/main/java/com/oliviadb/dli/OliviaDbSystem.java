@@ -273,6 +273,43 @@ public final class OliviaDbSystem implements AutoCloseable {
         return java.util.List.copyOf(out);
     }
 
+    /**
+     * Write database {@code dbd} to the unload file {@code file} (C ABI, {@code oliviadb_export}); the
+     * file is what {@link #importDatabase} loads. Returns the number of segments. Not in client mode.
+     */
+    public long exportDatabase(String dbd, java.nio.file.Path file) {
+        long n = Jni.exportDatabase(handle, dbd, file.toString());
+        if (n < 0) {
+            throw new IllegalStateException("export of " + dbd + ": " + Jni.lastError());
+        }
+        return n;
+    }
+
+    /**
+     * Load the unload file {@code file} into database {@code dbd} ({@code oliviadb_import}); {@code rt}
+     * is the character set of the images. Returns the number of segments. Not in client mode.
+     */
+    public long importDatabase(String dbd, java.nio.file.Path file, Runtime rt) {
+        long n = Jni.importDatabase(handle, dbd, file.toString(), rt.code);
+        if (n < 0) {
+            throw new IllegalStateException("import into " + dbd + ": " + Jni.lastError());
+        }
+        return n;
+    }
+
+    /**
+     * Load database {@code dbd} from an HD Reorganization Unload data set, records with their RDWs
+     * ({@code oliviadb_load_hd_unload}). Needs the Enterprise extension: a library without it fails with
+     * an {@link IllegalStateException} that names the call. Returns the number of segments. Not in client mode.
+     */
+    public long loadHdUnload(String dbd, byte[] data, Runtime rt) {
+        long n = Jni.loadHdUnload(handle, dbd, java.util.Objects.requireNonNull(data, "data"), rt.code);
+        if (n < 0) {
+            throw new IllegalStateException("load of HD unload into " + dbd + ": " + Jni.lastError());
+        }
+        return n;
+    }
+
     /** Whether this node registers layouts (false on a standby or a promoted standby). */
     public OliviaDbSystem layoutRegistration(boolean allowed) {
         check(Jni.setLayoutRegistration(handle, allowed ? 1 : 0), "layout registration");

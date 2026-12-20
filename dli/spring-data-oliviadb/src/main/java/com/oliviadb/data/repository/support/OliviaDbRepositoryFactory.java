@@ -34,7 +34,7 @@ public class OliviaDbRepositoryFactory extends RepositoryFactorySupport {
         return new PersistentEntityInformation<>(e);
     }
 
-    @Override
+    // Spring Data 4 calls it; Spring Data 3 has no such method (the Boot 3 build of these sources), so no @Override.
     public EntityInformation<?, ?> getEntityInformation(RepositoryMetadata metadata) {
         return getEntityInformation(metadata.getDomainType());
     }

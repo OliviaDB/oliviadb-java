@@ -1678,7 +1678,12 @@ public class Db {
             super(conn, paths);
         }
 
-        /** From {@code start}, {@code now} (the default) or a record's position. */
+        /**
+         * From {@code start}, {@code now} (the default) or a position. A position is exclusive: the
+         * stream starts after the change at that position, which is not delivered again, so a consumer
+         * that resumes from the position of the last change it handled sees each change once
+         * (spec native-protocol.md 4, "Starting a change stream").
+         */
         public WatchReq<C> from(String position) {
             this.from = position;
             return this;
@@ -1749,7 +1754,12 @@ public class Db {
             super(conn, paths);
         }
 
-        /** From {@code start}, {@code now} (the default) or a record's position. */
+        /**
+         * From {@code start}, {@code now} (the default) or a position. A position is exclusive: the
+         * stream starts after the change at that position, which is not delivered again, so a consumer
+         * that resumes from the position of the last change it handled sees each change once
+         * (spec native-protocol.md 4, "Starting a change stream").
+         */
         public StreamReq<C> from(String position) {
             this.from = position;
             return this;

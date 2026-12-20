@@ -14,7 +14,7 @@ Maven coordinates (the connector jar only; Connect needs its dependencies next t
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-kafka-connect</artifactId>
-  <version>0.6.1</version>
+  <version>0.6.4</version>
 </dependency>
 ```
 
@@ -24,7 +24,7 @@ The plugin archive `oliviadb-kafka-connect-<version>-plugin.zip` is on the GitHu
 worker's own and are not in it. Unzip it into a directory of the worker's `plugin.path` and restart the worker:
 
 ```sh
-unzip oliviadb-kafka-connect-0.6.1-plugin.zip -d /opt/kafka/plugins
+unzip oliviadb-kafka-connect-0.6.4-plugin.zip -d /opt/kafka/plugins
 ```
 
 `mvn package` builds the same archive as `target/oliviadb-kafka-connect-<version>-plugin.zip` (the same
@@ -45,7 +45,7 @@ and `com.oliviadb.kafka.connect.OliviaDbSourceConnector`.
     "oliviadb.url": "https://oliviadb:8443",
     "oliviadb.ca.file": "/etc/oliviadb/server.pem",
     "oliviadb.api.key": "${file:/etc/oliviadb/secrets.properties:api-key}",
-    "oliviadb.path": "Customer/{value.customer}/Order/{value.no}",
+    "oliviadb.path": "Customer/{key.customer}/Order/{key.no}",
     "oliviadb.fields": "total=value.amount,placed=value.created_at",
     "errors.tolerance": "all",
     "errors.deadletterqueue.topic.name": "orders-dlq"
@@ -65,6 +65,13 @@ and `com.oliviadb.kafka.connect.OliviaDbSourceConnector`.
 | `oliviadb.delete.on.null` | a record with a null value deletes the node and everything below it | `true` |
 | `oliviadb.delete.field`, `oliviadb.delete.value` | a value field (`a.b`) whose text equals the value marks a delete record, e.g. `op` and `d` (Debezium), `__deleted` and `true` | none |
 | `oliviadb.max.retries`, `oliviadb.retry.backoff.ms` | retries of a write that failed with a retryable error (503, 429, a connection error); then the task throws `RetriableException` and the worker delivers the batch again | 5, 500 |
+
+A tombstone (a record with a null value) has no value, so its node can only be found when the path
+template uses `{key}`, `{key.a.b}` and `{topic}`, never `{value...}`. With `oliviadb.delete.on.null` true
+and a template that reads `{value...}` the connector logs a warning at start, and a tombstone fails
+(or goes to the dead-letter queue and deletes nothing) with an error that names it. For a path built from
+the value, delete with a marker in the value (`oliviadb.delete.field` and `oliviadb.delete.value`, e.g. Debezium's
+`op` and `d`), or key the records by the node's key and use `{key}`.
 
 Values become what the schema's field types take: a Connect `Decimal` the plain decimal text, a
 `Timestamp` an RFC 3339 instant in UTC, a `Date` `yyyy-mm-dd`, a `Time` `hh:mm:ss.SSS`, bytes Base64,
