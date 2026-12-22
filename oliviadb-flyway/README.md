@@ -30,7 +30,7 @@ classes, no Flyway database plugin.
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-flyway</artifactId>
-  <version>0.6.5</version>
+  <version>0.6.6</version>
 </dependency>
 <dependency>
   <groupId>org.flywaydb</groupId>
