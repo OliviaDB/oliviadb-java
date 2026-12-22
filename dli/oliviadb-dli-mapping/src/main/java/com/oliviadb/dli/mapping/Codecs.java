@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.dli.mapping;
 
+import com.oliviadb.dli.Runtime;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.Charset;
@@ -90,24 +91,50 @@ public final class Codecs {
         }
     }
 
+    /** Zoned decimal in EBCDIC. */
     public static BigDecimal decodeZoned(byte[] b, int off, int len, int scale) {
+        return decodeZoned(b, off, len, scale, Runtime.EBCDIC);
+    }
+
+    /**
+     * Zoned decimal as the runtime stores it: in EBCDIC the digits have zone F and the last byte
+     * holds the sign; in ASCII (as GnuCOBOL stores it) the digits have zone 3 and a negative
+     * number has zone 7 in the last byte. In ASCII the EBCDIC form is read too: releases up to
+     * 0.6.5 of this library wrote it.
+     */
+    public static BigDecimal decodeZoned(byte[] b, int off, int len, int scale, Runtime rt) {
+        boolean ascii = rt != Runtime.EBCDIC;
         String what = "zoned X'" + hex(b, off, len) + "'";
         BigInteger v = BigInteger.ZERO;
         for (int i = 0; i < len; i++) {
             int x = b[off + i] & 0xFF;
-            // Zones other than the last byte's: the digit's zone (F in EBCDIC).
-            if (i < len - 1 && x >> 4 != 0xF) {
-                throw new CodecException(what + ": invalid zone in byte " + (i + 1));
+            // Zones other than the last byte's: the digit's zone.
+            if (i < len - 1 && x >> 4 != 0xF && !(ascii && x >> 4 == 0x3)) {
+                boolean sign = x >> 4 == 0xC || x >> 4 == 0xD || (ascii && x >> 4 == 0x7);
+                throw new CodecException(what + ": invalid zone in byte " + (i + 1)
+                        + (i == 0 && sign ? ": a sign in the first byte, SIGN IS LEADING is not supported" : ""));
             }
             v = v.multiply(BigInteger.TEN).add(BigInteger.valueOf(digit(x & 0xF, what)));
         }
-        if (sign(b[off + len - 1] >> 4 & 0xF, what) < 0) {
+        int last = b[off + len - 1] >> 4 & 0xF;
+        boolean negative = ascii && last == 0x7;
+        if (!negative && !(ascii && last == 0x3)) {
+            negative = sign(last, what) < 0;
+        }
+        if (negative) {
             v = v.negate();
         }
         return new BigDecimal(v, scale);
     }
 
+    /** Zoned decimal in EBCDIC. */
     public static void encodeZoned(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed) {
+        encodeZoned(v, b, off, len, scale, signed, Runtime.EBCDIC);
+    }
+
+    /** Zoned decimal as the runtime stores it ({@link #decodeZoned}). */
+    public static void encodeZoned(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed, Runtime rt) {
+        boolean ascii = rt != Runtime.EBCDIC;
         String what = "zoned(" + len + ")";
         BigInteger u = unscaled(v, scale, what);
         if (!signed && u.signum() < 0) {
@@ -119,19 +146,37 @@ public final class Codecs {
         }
         digits = "0".repeat(len - digits.length()) + digits;
         for (int i = 0; i < len; i++) {
-            b[off + i] = (byte) (0xF0 | (digits.charAt(i) - '0'));
+            b[off + i] = (byte) ((ascii ? 0x30 : 0xF0) | (digits.charAt(i) - '0'));
         }
         int zone = !signed ? 0xF : u.signum() < 0 ? 0xD : 0xC;
+        if (ascii) {
+            zone = u.signum() < 0 ? 0x7 : 0x3;
+        }
         b[off + len - 1] = (byte) (zone << 4 | (b[off + len - 1] & 0xF));
     }
 
+    /** A big-endian binary number. */
     public static BigDecimal decodeBinary(byte[] b, int off, int len, int scale, boolean signed) {
+        return decodeBinary(b, off, len, scale, signed, Runtime.EBCDIC);
+    }
+
+    /** A binary number in the runtime's byte order (little-endian in {@link Runtime#ASCII_LE}). */
+    public static BigDecimal decodeBinary(byte[] b, int off, int len, int scale, boolean signed, Runtime rt) {
         byte[] x = Arrays.copyOfRange(b, off, off + len);
+        if (!rt.bigEndian) {
+            reverse(x, 0, len);
+        }
         BigInteger v = signed ? new BigInteger(x) : new BigInteger(1, x);
         return new BigDecimal(v, scale);
     }
 
+    /** A big-endian binary number. */
     public static void encodeBinary(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed) {
+        encodeBinary(v, b, off, len, scale, signed, Runtime.EBCDIC);
+    }
+
+    /** A binary number in the runtime's byte order. */
+    public static void encodeBinary(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed, Runtime rt) {
         String what = "binary(" + len + ")";
         BigInteger u = unscaled(v, scale, what);
         if (!signed && u.signum() < 0) {
@@ -146,6 +191,17 @@ public final class Codecs {
         for (int i = 0; i < len; i++) {
             int j = x.length - len + i;
             b[off + i] = j >= 0 ? x[j] : fill;
+        }
+        if (!rt.bigEndian) {
+            reverse(b, off, len);
+        }
+    }
+
+    private static void reverse(byte[] b, int off, int len) {
+        for (int i = off, j = off + len - 1; i < j; i++, j--) {
+            byte t = b[i];
+            b[i] = b[j];
+            b[j] = t;
         }
     }
 

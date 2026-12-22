@@ -27,6 +27,7 @@ public final class EntityLayout implements SegmentLayout {
     private final String sourceName;
     private final String sourceText;
     private final Charset charset;
+    private final Runtime rt;
 
     private EntityLayout(
             String database,
@@ -36,7 +37,7 @@ public final class EntityLayout implements SegmentLayout {
             List<LayoutVariant> variants,
             String sourceName,
             String sourceText,
-            Charset charset) {
+            Runtime rt) {
         this.database = database;
         this.nodeType = nodeType;
         this.length = length;
@@ -44,7 +45,8 @@ public final class EntityLayout implements SegmentLayout {
         this.variants = List.copyOf(variants);
         this.sourceName = sourceName;
         this.sourceText = sourceText;
-        this.charset = charset;
+        this.charset = rt.charset;
+        this.rt = rt;
     }
 
     /** The CCSID of a runtime's character set (37 for EBCDIC code page 037, 819 for ISO-8859-1). */
@@ -135,7 +137,7 @@ public final class EntityLayout implements SegmentLayout {
             throw new MappingException(type + ": fields end at " + end + ", the segment has " + len + " bytes");
         }
         return new EntityLayout(
-                e.database(), e.segmentName(), len, common, vs, type, mappingText(e, type, len, lines), rt.charset);
+                e.database(), e.segmentName(), len, common, vs, type, mappingText(e, type, len, lines), rt);
     }
 
     /**
@@ -252,9 +254,9 @@ public final class EntityLayout implements SegmentLayout {
                 case PACKED ->
                     Codecs.decodePacked(b, d.offset(), d.length(), d.scale()).toPlainString();
                 case ZONED ->
-                    Codecs.decodeZoned(b, d.offset(), d.length(), d.scale()).toPlainString();
+                    Codecs.decodeZoned(b, d.offset(), d.length(), d.scale(), rt).toPlainString();
                 case BINARY ->
-                    Codecs.decodeBinary(b, d.offset(), d.length(), d.scale(), d.signed())
+                    Codecs.decodeBinary(b, d.offset(), d.length(), d.scale(), d.signed(), rt)
                             .toPlainString();
                 case HEX -> java.util.HexFormat.of().formatHex(b, d.offset(), d.offset() + d.length());
             };

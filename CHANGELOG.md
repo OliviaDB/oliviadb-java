@@ -9,6 +9,24 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-22
+
+### Upgrade note: binary numbers written in `Runtime.ASCII_LE`
+
+**Who is affected:** you use the Java mapping (`oliviadb-dli-mapping` or `spring-data-oliviadb`) with
+`Runtime.ASCII_LE`, and your segments have `COMP`, `COMP-4` or `BINARY` fields. Releases up to 0.6.6 wrote
+those big-endian. From 0.6.7 they are read little-endian, so a value the old library wrote reads as another
+number, and the bytes do not tell which order they are in. Before you upgrade your writers, rewrite the
+records that Java wrote (not the ones COBOL wrote): read each field in the old order and write it in the
+new one, once. The tested example is `RewriteBinaryAsciiLeTest`; the server documentation's upgrade page
+shows it. Refs OliviaDB/oliviadb#891
+
+### Fixed
+
+- DL/I mapping (`oliviadb-dli-mapping`, `spring-data-oliviadb`) in the ASCII runtimes: zoned decimal fields are read and written as GnuCOBOL stores them (digits `X'3n'`, a negative sign `X'7n'` in the last byte). Before, every `PIC 9(n)` field was refused with "invalid zone", and numbers were written with EBCDIC zones; such data still reads. `Codecs.decodeZoned` and `encodeZoned` take the runtime. Refs OliviaDB/oliviadb#891
+- DL/I mapping in `Runtime.ASCII_LE`: binary fields (`COMP`, `BINARY`, `COMP-4`) were read and written big-endian, so numbers were wrong without an error (see the upgrade note above). `Codecs.decodeBinary` and `encodeBinary` take the runtime. Refs OliviaDB/oliviadb#891
+- A zoned field with its sign in the first byte is refused with a message that names `SIGN IS LEADING`. Refs OliviaDB/oliviadb#893
+
 ## [0.6.6] - 2026-12-22
 
 No functional change. Released with the 0.6.6 server, whose `oliviadb codegen` and documentation name client version

@@ -3,6 +3,7 @@ package com.oliviadb.dli.mapping;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.oliviadb.dli.Runtime;
 import java.math.BigDecimal;
 import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,26 @@ class CodecsTest {
                 CodecException.class, () -> Codecs.encodePacked(new BigDecimal("123456"), new byte[3], 0, 3, 0, true));
         assertThrows(
                 CodecException.class, () -> Codecs.encodePacked(new BigDecimal("1.234"), new byte[3], 0, 3, 2, true));
+    }
+
+    /** The ASCII runtimes: the bytes GnuCOBOL 3.2 stores for PIC S9(3) (a negative sign is X'7n'). */
+    @Test
+    void zonedInAscii() {
+        for (var rt : new Runtime[] {Runtime.ASCII_BE, Runtime.ASCII_LE}) {
+            for (String[] c : new String[][] {{"-120", "313270"}, {"120", "313230"}, {"-129", "313279"}}) {
+                assertEquals(new BigDecimal(c[0]), Codecs.decodeZoned(h(c[1]), 0, 3, 0, rt));
+                byte[] b = new byte[3];
+                Codecs.encodeZoned(new BigDecimal(c[0]), b, 0, 3, 0, true, rt);
+                assertArrayEquals(h(c[1]), b);
+            }
+            assertThrows(CodecException.class, () -> Codecs.decodeZoned(h("317030"), 0, 3, 0, rt));
+            // Releases up to 0.6.5 wrote these fields with EBCDIC zones in the ASCII runtimes too:
+            // such data still reads, as the server's mapping reads it.
+            assertEquals(new BigDecimal("123"), Codecs.decodeZoned(h("F1F2F3"), 0, 3, 0, rt));
+            assertEquals(new BigDecimal("123"), Codecs.decodeZoned(h("F1F2C3"), 0, 3, 0, rt));
+            assertEquals(new BigDecimal("-123"), Codecs.decodeZoned(h("F1F2D3"), 0, 3, 0, rt));
+            assertThrows(CodecException.class, () -> Codecs.decodeZoned(h("31F240"), 0, 3, 0, rt));
+        }
     }
 
     @Test

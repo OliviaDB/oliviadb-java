@@ -197,8 +197,8 @@ public final class SegmentMapper<T extends Record> {
             case CHAR -> Codecs.decodeChar(b, off, c.length, cs);
             case HEX -> Arrays.copyOfRange(b, off, off + c.length);
             case PACKED -> number(c, Codecs.decodePacked(b, off, c.length, c.scale));
-            case ZONED -> number(c, Codecs.decodeZoned(b, off, c.length, c.scale));
-            case BINARY -> number(c, Codecs.decodeBinary(b, off, c.length, c.scale, c.signed));
+            case ZONED -> number(c, Codecs.decodeZoned(b, off, c.length, c.scale, rt));
+            case BINARY -> number(c, Codecs.decodeBinary(b, off, c.length, c.scale, c.signed, rt));
         };
     }
 
@@ -322,8 +322,8 @@ public final class SegmentMapper<T extends Record> {
                 case CHAR -> Codecs.encodeChar((String) v, b, c.offset, c.length, cs);
                 case HEX -> throw new CodecException(c.field + ": HEX needs byte[]");
                 case PACKED -> Codecs.encodePacked(decimal(v), b, c.offset, c.length, c.scale, c.signed);
-                case ZONED -> Codecs.encodeZoned(decimal(v), b, c.offset, c.length, c.scale, c.signed);
-                case BINARY -> Codecs.encodeBinary(decimal(v), b, c.offset, c.length, c.scale, c.signed);
+                case ZONED -> Codecs.encodeZoned(decimal(v), b, c.offset, c.length, c.scale, c.signed, rt);
+                case BINARY -> Codecs.encodeBinary(decimal(v), b, c.offset, c.length, c.scale, c.signed, rt);
                 default -> throw new CodecException(c.field + ": field type " + c.type + " not handled");
             }
         } catch (CodecException e) {

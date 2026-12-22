@@ -81,8 +81,8 @@ final class SegmentCodec {
                 case CHAR -> Codecs.decodeChar(b, off, f.length(), cs);
                 case HEX -> Arrays.copyOfRange(b, off, off + f.length());
                 case PACKED -> number(p, Codecs.decodePacked(b, off, f.length(), f.scale()));
-                case ZONED -> number(p, Codecs.decodeZoned(b, off, f.length(), f.scale()));
-                case BINARY -> number(p, Codecs.decodeBinary(b, off, f.length(), f.scale(), f.signed()));
+                case ZONED -> number(p, Codecs.decodeZoned(b, off, f.length(), f.scale(), rt));
+                case BINARY -> number(p, Codecs.decodeBinary(b, off, f.length(), f.scale(), f.signed(), rt));
             };
         } catch (CodecException e) {
             throw new CodecException(
@@ -130,8 +130,8 @@ final class SegmentCodec {
                 case CHAR -> Codecs.encodeChar((String) v, b, off, f.length(), cs);
                 case HEX -> throw new CodecException("HEX needs byte[]");
                 case PACKED -> Codecs.encodePacked(decimal(v), b, off, f.length(), f.scale(), f.signed());
-                case ZONED -> Codecs.encodeZoned(decimal(v), b, off, f.length(), f.scale(), f.signed());
-                case BINARY -> Codecs.encodeBinary(decimal(v), b, off, f.length(), f.scale(), f.signed());
+                case ZONED -> Codecs.encodeZoned(decimal(v), b, off, f.length(), f.scale(), f.signed(), rt);
+                case BINARY -> Codecs.encodeBinary(decimal(v), b, off, f.length(), f.scale(), f.signed(), rt);
                 default -> throw new CodecException("field type " + f.type() + " not handled");
             }
         } catch (CodecException | ClassCastException e) {

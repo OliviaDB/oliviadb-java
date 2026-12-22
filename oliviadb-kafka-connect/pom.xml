@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-kafka-connect</artifactId>
-  <version>0.6.6</version>
+  <version>0.6.7</version>
   <name>OliviaDB Kafka Connect sink</name>
   <description>Kafka Connect sink connector that writes Kafka records into OliviaDB aggregates: a record-to-path and field mapping from configuration, idempotent whole-node writes, deletes on tombstones (built against Kafka 3.9.0, Apache-2.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -34,7 +34,7 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.6</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.7</version></dependency>
     <!-- The Connect worker brings the Connect API and the Kafka client. -->
     <dependency><groupId>org.apache.kafka</groupId><artifactId>connect-api</artifactId><version>${kafka.version}</version><scope>provided</scope></dependency>
     <dependency><groupId>org.apache.kafka</groupId><artifactId>connect-json</artifactId><version>${kafka.version}</version><scope>test</scope></dependency>
