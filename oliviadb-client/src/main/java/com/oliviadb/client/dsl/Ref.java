@@ -31,7 +31,7 @@ public record Ref<T>(String text) {
      * a bad percent escape is a {@link DecodeException}, as the other texts the generated code cannot
      * read (OliviaDB/oliviadb#572).
      *
-     * @throws DecodeException when a part is not valid percent-encoding
+     * @throws DecodeException when a part is not valid percent-encoded UTF-8
      */
     public java.util.List<String> keyParts() {
         if (text.isEmpty()) {
@@ -41,10 +41,21 @@ public record Ref<T>(String text) {
         for (String level : text.split("/", -1)) {
             for (String part : level.split(",", -1)) {
                 try {
-                    parts.add(java.net.URLDecoder.decode(
-                            part.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8));
+                    // ISO-8859-1 maps each escaped byte to one char, so the bytes come back as they were
+                    // and can be checked: URLDecoder alone would replace what is not UTF-8 (#572).
+                    byte[] raw = part.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] bytes = java.net.URLDecoder.decode(
+                                    new String(raw, java.nio.charset.StandardCharsets.ISO_8859_1).replace("+", "%2B"),
+                                    java.nio.charset.StandardCharsets.ISO_8859_1)
+                            .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+                    parts.add(java.nio.charset.StandardCharsets.UTF_8
+                            .newDecoder()
+                            .decode(java.nio.ByteBuffer.wrap(bytes))
+                            .toString());
                 } catch (IllegalArgumentException e) {
                     throw new DecodeException("reference \"" + text + "\": " + e.getMessage());
+                } catch (java.nio.charset.CharacterCodingException e) {
+                    throw new DecodeException("reference \"" + text + "\": its escaped bytes are not UTF-8");
                 }
             }
         }

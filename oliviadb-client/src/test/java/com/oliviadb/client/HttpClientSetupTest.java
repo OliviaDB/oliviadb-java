@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -126,7 +127,7 @@ class HttpClientSetupTest {
     }
 
     @Test
-    void closeReleasesTheSelectorThreadAndRefusesLaterRequests() throws Exception {
+    void closeShutsTheHttpClientDownAndRefusesLaterRequests() throws Exception {
         try (java.net.ServerSocket ss = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress())) {
             Thread t = new Thread(() -> {
                 try (java.net.Socket x = ss.accept()) {
@@ -140,28 +141,23 @@ class HttpClientSetupTest {
             });
             t.setDaemon(true);
             t.start();
-            long before = selectors();
             OliviaDbClient c = OliviaDbClient.builder(URI.create("http://127.0.0.1:" + ss.getLocalPort()))
                     .apiKey("k")
                     .build();
             assertNotNull(c.request("GET", "/v1/x", null));
-            assertTrue(selectors() > before, "the HttpClient started no selector thread");
             c.close();
             c.close(); // twice is harmless
             assertThrows(IllegalStateException.class, () -> c.request("GET", "/v1/x", null));
+            // The HttpClient says itself when its threads are done (JDK 21, HttpClient.awaitTermination);
+            // their names and kinds differ between JDKs. JDK 17 to 20 have no way to shut one down.
             if (Runtime.version().feature() >= 21) {
-                long deadline = System.nanoTime() + 10_000_000_000L;
-                while (selectors() > before && System.nanoTime() < deadline) {
-                    Thread.sleep(50);
-                }
-                assertEquals(before, selectors(), "the selector thread is still alive after close()");
+                var field = OliviaDbClient.class.getDeclaredField("http");
+                field.setAccessible(true);
+                Object done = HttpClient.class
+                        .getMethod("awaitTermination", java.time.Duration.class)
+                        .invoke(field.get(c), java.time.Duration.ofSeconds(10));
+                assertEquals(true, done, "the HttpClient is still running after close()");
             }
         }
-    }
-
-    private static long selectors() {
-        return Thread.getAllStackTraces().keySet().stream()
-                .filter(t -> t.getName().contains("SelectorManager") && t.isAlive())
-                .count();
     }
 }

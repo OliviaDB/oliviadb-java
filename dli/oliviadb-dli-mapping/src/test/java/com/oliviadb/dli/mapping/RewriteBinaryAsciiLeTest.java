@@ -63,15 +63,18 @@ class RewriteBinaryAsciiLeTest {
             // docs:begin
             Set<String> writtenByJava = Set.of("00001"); // from your own records: the bytes cannot tell
             List<SegmentRecord> records = new ArrayList<>();
+            int changed = 0;
             for (SegmentRecord r : system.exportRecords("ITEMDB")) {
                 byte[] image = r.image().clone();
                 if (writtenByJava.contains(new String(image, 0, 5))) {
                     // QTY, S9(9) COMP at offset 5: read in the old order, written in the new one.
                     BigDecimal qty = Codecs.decodeBinary(image, 5, 4, 0, true);
                     Codecs.encodeBinary(qty, image, 5, 4, 0, true, Runtime.ASCII_LE);
+                    changed++;
                 }
                 records.add(new SegmentRecord(r.segment(), image));
             }
+            System.out.println(changed + " of " + records.size() + " segments rewritten");
             system.replaceRecords("ITEMDB", records, Runtime.ASCII_LE); // all or nothing; run it once
             // docs:end
 

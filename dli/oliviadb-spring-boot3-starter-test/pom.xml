@@ -3,7 +3,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.7</version></parent>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.8</version></parent>
   <artifactId>oliviadb-spring-boot3-starter-test</artifactId>
   <name>OliviaDB Spring Boot 3 test support: @OliviaDbTest</name>
   <description>Test support for the OliviaDB Spring Boot 3 starter (Spring Boot 3.5): the sources of oliviadb-spring-boot-starter-test built against Boot 3</description>

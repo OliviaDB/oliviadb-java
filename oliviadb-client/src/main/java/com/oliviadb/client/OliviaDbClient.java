@@ -54,7 +54,13 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
     private final java.util.List<URI> bases;
     private volatile int cur;
     private final String auth;
-    private final HttpClient http;
+    /** Replaced when a node does not serve: {@link #leave}. */
+    private volatile HttpClient http;
+
+    private final HttpClient.Builder httpBuilder;
+    /** Every client made, for {@link #close}; a replaced one goes when its last request has. */
+    private final java.util.Set<HttpClient> made = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
     private final int retries;
     private final Duration retryFor;
     private final java.util.function.Supplier<String> traceparent;
@@ -74,7 +80,9 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
         if (b.ssl != null) {
             hb.sslContext(b.ssl);
         }
+        this.httpBuilder = hb;
         this.http = hb.build();
+        made.add(http);
         this.retries = b.retries;
         this.retryFor = b.retryFor;
         this.traceparent = b.traceparent;
@@ -93,11 +101,39 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
      */
     @Override
     public void close() {
-        closed = true;
-        try {
-            HttpClient.class.getMethod("shutdownNow").invoke(http);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            // JDK 17 to 20: no HttpClient.shutdownNow; nothing to release by hand
+        List<HttpClient> all;
+        synchronized (made) {
+            closed = true;
+            all = new ArrayList<>(made);
+        }
+        for (HttpClient c : all) {
+            try {
+                HttpClient.class.getMethod("shutdownNow").invoke(c);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // JDK 17 to 20: no HttpClient.shutdownNow; nothing to release by hand
+            }
+        }
+    }
+
+    /**
+     * Drops the connections of {@code used} when its node does not serve at all (a standby, or one
+     * shutting down): behind one address for several nodes a kept connection stays with the node that
+     * refused. {@link HttpClient} has no call to close one connection, so the next request gets a new
+     * client.
+     */
+    private void leave(HttpClient used, OliviaDbException refused) {
+        String kind = refused.problem().path("type").asText("");
+        kind = kind.substring(kind.lastIndexOf('/') + 1);
+        if (refused.status() != 503
+                || !refused.retryable()
+                || !("unavailable".equals(kind) || "shutting-down".equals(kind))) {
+            return;
+        }
+        synchronized (made) {
+            if (!closed && http == used) {
+                http = httpBuilder.build();
+                made.add(http);
+            }
         }
     }
 
@@ -327,7 +363,8 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                 r.header("content-type", "application/json")
                         .method(method, HttpRequest.BodyPublishers.ofString(encoded));
             }
-            var exchange = http.sendAsync(r.build(), HttpResponse.BodyHandlers.ofString());
+            HttpClient used = http;
+            var exchange = used.sendAsync(r.build(), HttpResponse.BodyHandlers.ofString());
             Async.track(result, exchange);
             exchange.whenCompleteAsync((resp, failure) -> {
                 if (result.isDone()) {
@@ -385,6 +422,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                             return;
                         }
                         OliviaDbException ex = OliviaDbException.of(resp.statusCode(), v);
+                        leave(used, ex);
                         if (!ex.retryable() || !mayRetry) {
                             throw ex;
                         }
@@ -478,17 +516,23 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                     || body instanceof ObjectNode o && o.hasNonNull("step_id");
         }
         return p.startsWith("/v1/search/")
+                || p.startsWith("/v1/vector-search/")
                 || switch (p) {
                     case "/v1/data/recall",
+                            "/v1/memory/episodes/list",
                             "/v1/memory/expand",
+                            "/v1/memory/export",
+                            "/v1/memory/facts/list",
                             "/v1/memory/query",
                             "/v1/memory/read",
                             "/v1/memory/recall",
                             "/v1/memory/search",
                             "/v1/state/get",
+                            "/v1/state/get_many",
                             "/v1/state/list",
                             "/v1/state/namespaces",
                             "/v1/state/search",
+                            "/v1/aggregates:batch-get",
                             "/v1/aggregates:batchGet",
                             "/v1/admin/subjects/export" -> true;
                     default -> false;
@@ -1042,8 +1086,9 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                 .setHeader("accept", "text/event-stream")
                 .GET();
         HttpResponse<Stream<String>> resp;
+        HttpClient used = http;
         try {
-            resp = http.send(r.build(), HttpResponse.BodyHandlers.ofLines());
+            resp = used.send(r.build(), HttpResponse.BodyHandlers.ofLines());
         } catch (IOException e) {
             throw OliviaDbException.unavailable("GET /v1/changes: " + describe(e), e);
         } catch (InterruptedException e) {
@@ -1052,7 +1097,10 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
         }
         if (resp.statusCode() >= 400) {
             try (Stream<String> lines = resp.body()) {
-                throw OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
+                OliviaDbException ex =
+                        OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
+                leave(used, ex);
+                throw ex;
             }
         }
         return new ChangeEvents(resp.body(), wait, OliviaDbClient::parse);
@@ -1065,7 +1113,8 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
 
     /**
      * Server-sent events of a watch, delivered to {@code onEvent} on the calling thread until
-     * it returns false or the stream ends.
+     * it returns false or the stream ends. An {@code error} event of the server is thrown as an
+     * {@link OliviaDbException}, not delivered.
      */
     public void events(String id, String lastEventId, java.util.function.Predicate<WatchEvent> onEvent) {
         HttpRequest.Builder r = req(
@@ -1077,8 +1126,9 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
             r.header("last-event-id", lastEventId);
         }
         HttpResponse<Stream<String>> resp;
+        HttpClient used = http;
         try {
-            resp = http.send(r.build(), HttpResponse.BodyHandlers.ofLines());
+            resp = used.send(r.build(), HttpResponse.BodyHandlers.ofLines());
         } catch (IOException e) {
             throw OliviaDbException.unavailable("GET " + r.build().uri().getPath() + ": " + describe(e), e);
         } catch (InterruptedException e) {
@@ -1087,20 +1137,31 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
         }
         try (Stream<String> lines = resp.body()) {
             if (resp.statusCode() >= 400) {
-                throw OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
+                OliviaDbException ex =
+                        OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
+                leave(used, ex);
+                throw ex;
             }
             String eid = null;
+            String event = "message";
             List<String> data = new ArrayList<>();
             Iterator<String> it = lines.iterator();
             while (it.hasNext()) {
                 String line = it.next();
                 if (line.isEmpty()) {
+                    if ("error".equals(event)) {
+                        JsonNode problem = parse(String.join("\n", data));
+                        throw OliviaDbException.of(problem.path("status").asInt(503), problem);
+                    }
                     if (!data.isEmpty()
                             && !onEvent.test(new WatchEvent(eid == null ? "" : eid, parse(String.join("\n", data))))) {
                         return;
                     }
                     eid = null;
+                    event = "message";
                     data.clear();
+                } else if (line.startsWith("event:")) {
+                    event = line.substring(6).trim();
                 } else if (line.startsWith("id:")) {
                     eid = line.substring(3).trim();
                 } else if (line.startsWith("data:")) {

@@ -7,12 +7,14 @@
 module com.oliviadb.client {
     // The API types name Jackson's JsonNode and ObjectNode, so a user of the client reads them.
     requires transitive com.fasterxml.jackson.databind;
-    // The typed API's @Nullable and @NullMarked (annotations only).
-    requires static org.jspecify;
+    // The typed API's @Nullable and @NullMarked (annotations only). Transitive: generated code in a
+    // module names them, with `requires com.oliviadb.client;` alone (OliviaDB/oliviadb#940).
+    requires static transitive org.jspecify;
     requires java.net.http;
 
     exports com.oliviadb.client;
     exports com.oliviadb.client.dsl;
+    exports com.oliviadb.client.schema;
     exports com.oliviadb.client.v2;
 
     // ObjectMapper.findAndRegisterModules() finds the module that reads and writes generated models.

@@ -103,6 +103,14 @@ public final class SsaList {
         return segs.get(segs.size() - 1);
     }
 
+    private static byte[] value(String segment, String field, String value, Runtime rt) {
+        try {
+            return Text.encode(value, rt.charset);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(segment + "." + field + ": " + e.getMessage(), e);
+        }
+    }
+
     /** The SSAs as the program passes them. */
     public byte[][] bytes(Runtime rt) {
         byte[][] out = new byte[segs.size()][];
@@ -119,7 +127,7 @@ public final class SsaList {
                         b.writeBytes(t.connector().getBytes(rt.charset));
                     }
                     b.writeBytes((String.format("%-8s", t.field()) + t.op().text).getBytes(rt.charset));
-                    b.writeBytes(t.value() instanceof byte[] v ? v : ((String) t.value()).getBytes(rt.charset));
+                    b.writeBytes(t.value() instanceof byte[] v ? v : value(s.name, t.field(), (String) t.value(), rt));
                 }
                 b.writeBytes(")".getBytes(rt.charset));
             } else if (!s.commands.isEmpty()) {

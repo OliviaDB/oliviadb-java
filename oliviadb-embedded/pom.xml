@@ -10,7 +10,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-embedded</artifactId>
-  <version>0.6.7</version>
+  <version>0.6.8</version>
   <name>OliviaDB embedded</name>
   <description>The OliviaDB aggregate engine in the JVM, for tests and tools: typed Db code runs unchanged over it; contains the native library liboliviadb_embedded_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
@@ -36,7 +36,7 @@
     <dependency>
       <groupId>com.olivia-db</groupId>
       <artifactId>oliviadb-client</artifactId>
-      <version>0.6.7</version>
+      <version>0.6.8</version>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -49,7 +49,9 @@
     <resources>
       <resource><directory>${project.basedir}/src/main/resources</directory></resource>
       <resource><directory>${oliviadb.natives}</directory><targetPath>native</targetPath></resource>
-      <resource><directory>${project.basedir}</directory><includes><include>NOTICE-NATIVE.md</include></includes><targetPath>META-INF</targetPath></resource>
+      <resource><directory>${project.basedir}</directory><includes><include>NOTICE-NATIVE.md</include><include>THIRD_PARTY-NATIVE.md</include></includes><targetPath>META-INF</targetPath></resource>
+      <!-- Apache-2.0 4(a) and 4(d) (OliviaDB/oliviadb#953). -->
+      <resource><directory>${project.basedir}/..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></resource>
     </resources>
     <plugins>
       <plugin>

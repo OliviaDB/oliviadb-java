@@ -7,3 +7,5 @@ dli/oliviadb-dli/natives/
 # Python bytecode of the tools check.sh runs (tools/free_port.py)
 __pycache__/
 .flattened-pom.xml
+# Copied from the core release with the native libraries (tools/natives.sh)
+THIRD_PARTY-NATIVE.md

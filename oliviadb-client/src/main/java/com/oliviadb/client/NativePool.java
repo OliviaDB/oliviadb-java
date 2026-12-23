@@ -314,6 +314,10 @@ public final class NativePool implements NativeTransport {
             }
         } catch (UncheckedIOException e) {
             attempt.completeExceptionally(OliviaDbException.unavailable("no connection: " + e.getMessage(), e));
+        } catch (OliviaDbException.UnavailableException e) {
+            Throwable io = e.getCause();
+            attempt.completeExceptionally(
+                    io == null ? e : OliviaDbException.unavailable("no connection: " + io.getMessage(), io));
         } catch (RuntimeException | Error e) {
             attempt.completeExceptionally(e);
         }

@@ -28,6 +28,9 @@ for pair in x86_64-unknown-linux-gnu:linux-x86_64 aarch64-unknown-linux-gnu:linu
   case $plat in linux-*) if file -b "$lib" | grep -q 'with debug_info'; then echo "natives: $lib carries debug info" >&2; exit 1; fi ;; esac
   mkdir -p "dli/oliviadb-dli/natives/$plat"
   cp "$lib" "dli/oliviadb-dli/natives/$plat/"
+  # The notices of the crates linked into the libraries go into the same jars (OliviaDB/oliviadb#953).
+  cp "$work/oliviadb-$tag-$target/THIRD_PARTY.md" dli/oliviadb-dli/THIRD_PARTY-NATIVE.md
+  cp "$work/oliviadb-$tag-$target/THIRD_PARTY.md" oliviadb-embedded/THIRD_PARTY-NATIVE.md
   # The embedded aggregates' JNI library (OliviaDB/oliviadb#212) goes into the oliviadb-embedded jar.
   elib=$work/oliviadb-$tag-$target/liboliviadb_embedded_jni.$ext
   [ -f "$elib" ] || { echo "natives: $archive has no liboliviadb_embedded_jni.$ext" >&2; exit 1; }

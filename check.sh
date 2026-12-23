@@ -22,7 +22,17 @@ elif command -v uvx >/dev/null 2>&1; then uvx --from 'reuse[charset-normalizer]'
 else echo "reuse not installed: skipped here (CI runs it)"; fi
 . tools/jdk21.sh
 echo "== style (Spotless, Checkstyle)"
-mvn -B -q -N validate spotless:check checkstyle:check
+# The first Maven call of a fresh machine fetches its plugins: one lost request ("No plugin found
+# for prefix 'spotless'") is tried again, with -U so that the cached failure is not reused.
+update=
+for try in 1 2 3; do
+  # shellcheck disable=SC2086 # empty or -U
+  mvn -B -q $update -N validate spotless:check checkstyle:check && break
+  [ "$try" = 3 ] && exit 1
+  echo "attempt $try failed: again in 30 s"
+  update=-U
+  sleep 30
+done
 python3 -m unittest tools/test_free_port.py tools/test_spawn_server.py tools/test_release_version.py
 python3 tools/check_deployed_modules.py
 . tools/test-server.sh
@@ -66,6 +76,18 @@ d=dli/oliviadb-dli/target
 [ "$(unzip -l "$d"/oliviadb-dli-*-slim.jar | grep -c ' native/')" = 0 ] || { echo "slim jar holds a library" >&2; exit 1; }
 unzip -l "$d/oliviadb-dli-$(sed -n 's|.*<version>\(.*\)</version>.*|\1|p' dli/oliviadb-dli/pom.xml | head -1)-$os-$arch.jar" | grep -q "native/$os-$arch/liboliviadb_dli_jni" ||
   { echo "no $os-$arch jar with the library" >&2; exit 1; }
+# The jars with a native library carry the licence text and the NOTICE, and the list of the crates
+# when the release's natives.sh put it there (OliviaDB/oliviadb#953).
+for j in "$d"/oliviadb-dli-*.jar oliviadb-embedded/target/oliviadb-embedded-*.jar; do
+  case $j in *-sources.jar|*-javadoc.jar|*-tests.jar) continue ;; esac
+  list=$(unzip -Z1 "$j")
+  for f in META-INF/LICENSE META-INF/NOTICE; do
+    printf '%s\n' "$list" | grep -qx "$f" || { echo "$j lacks $f" >&2; exit 1; }
+  done
+  if [ -f "$(dirname "$(dirname "$j")")/THIRD_PARTY-NATIVE.md" ] && ! printf '%s\n' "$j" | grep -q -- -slim; then
+    printf '%s\n' "$list" | grep -qx META-INF/THIRD_PARTY-NATIVE.md || { echo "$j lacks THIRD_PARTY-NATIVE.md" >&2; exit 1; }
+  fi
+done
 # The other jars are automatic modules with a name of their own (an explicit one: the file name is not one).
 for j in dli/oliviadb-dli:com.oliviadb.dli dli/oliviadb-dli-mapping:com.oliviadb.dli.mapping \
   dli/oliviadb-spring-boot-starter:com.oliviadb.spring dli/oliviadb-spring-boot-starter-test:com.oliviadb.spring.test \

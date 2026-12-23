@@ -18,7 +18,10 @@ import java.util.stream.Stream;
  * The change stream of {@code GET /v1/changes} as server-sent events, opened by {@link
  * OliviaDbClient#changeStream}: iterate it for the records (a {@link WatchEvent}, the id the
  * position). {@link #startPosition()} is the position the stream starts after, as the server fixed
- * it (the {@code started} event, spec native-protocol.md 4); empty when the server did not say.
+ * it (the {@code started} event, spec native-protocol.md 4); empty when the server did not say. A stream the
+ * server ends with an {@code error} event (it shuts down, or the credential no longer authenticates) makes
+ * {@link #hasNext()} throw that problem as an {@link OliviaDbException}; open the stream again after the last
+ * position when it is retryable.
  */
 public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
     private record Item(String id, String event, String data) {}
@@ -112,6 +115,11 @@ public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
             }
             if (it == END) {
                 ended = true;
+            } else if ("error".equals(it.event())) {
+                // The server ends the stream with its problem (a drain at SIGTERM, a lost credential).
+                ended = true;
+                JsonNode problem = parse.apply(it.data());
+                throw OliviaDbException.of(problem.path("status").asInt(503), problem);
             } else if (!"started".equals(it.event())) {
                 next = new WatchEvent(it.id(), parse.apply(it.data()));
                 return true;

@@ -50,7 +50,7 @@ class CodecsTest {
                 assertArrayEquals(h(c[1]), b);
             }
             assertThrows(CodecException.class, () -> Codecs.decodeZoned(h("317030"), 0, 3, 0, rt));
-            // Releases up to 0.6.5 wrote these fields with EBCDIC zones in the ASCII runtimes too:
+            // Releases up to 0.6.6 wrote these fields with EBCDIC zones in the ASCII runtimes too:
             // such data still reads, as the server's mapping reads it.
             assertEquals(new BigDecimal("123"), Codecs.decodeZoned(h("F1F2F3"), 0, 3, 0, rt));
             assertEquals(new BigDecimal("123"), Codecs.decodeZoned(h("F1F2C3"), 0, 3, 0, rt));

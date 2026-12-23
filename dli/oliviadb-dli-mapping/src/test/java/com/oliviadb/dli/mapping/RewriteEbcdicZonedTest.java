@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Numbers that releases up to 0.6.5 wrote with EBCDIC zones in an ASCII runtime: they read, but a
+ * Numbers that releases up to 0.6.6 wrote with EBCDIC zones in an ASCII runtime: they read, but a
  * key in that form is not found by its value until the database is rewritten (the example of the
  * server documentation's page on Java from DBD, PSB and copybooks).
  */

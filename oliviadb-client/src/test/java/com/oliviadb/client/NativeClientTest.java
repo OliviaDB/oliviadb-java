@@ -251,8 +251,8 @@ class NativeClientTest {
     void tlsHandshakeHonoursTheCallersTimeout() throws Exception {
         try (var silent = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             long start = System.nanoTime();
-            java.io.UncheckedIOException e = assertThrows(
-                    java.io.UncheckedIOException.class,
+            OliviaDbException.UnavailableException e = assertThrows(
+                    OliviaDbException.UnavailableException.class,
                     () -> NativeClient.connectTls(
                             "127.0.0.1",
                             silent.getLocalPort(),
@@ -273,8 +273,8 @@ class NativeClientTest {
         NativeClient.TlsOptions tls =
                 new NativeClient.TlsOptions().caFile(java.nio.file.Path.of(System.getenv("OLIVIADB_WRONG_CA_FILE")));
         try (javax.net.ssl.SSLServerSocket none = alpnServer()) {
-            java.io.UncheckedIOException e = assertThrows(
-                    java.io.UncheckedIOException.class,
+            OliviaDbException.UnavailableException e = assertThrows(
+                    OliviaDbException.UnavailableException.class,
                     () -> NativeClient.connectTls("localhost", none.getLocalPort(), tls, "token", "k"));
             assertTrue(e.getMessage().contains("ALPN"), e.getMessage());
         }
@@ -303,14 +303,14 @@ class NativeClientTest {
         // A CA that did not sign the server's certificate: the handshake fails.
         NativeClient.TlsOptions wrong =
                 new NativeClient.TlsOptions().caFile(java.nio.file.Path.of(System.getenv("OLIVIADB_WRONG_CA_FILE")));
-        java.io.UncheckedIOException e = assertThrows(
-                java.io.UncheckedIOException.class,
+        OliviaDbException.UnavailableException e = assertThrows(
+                OliviaDbException.UnavailableException.class,
                 () -> NativeClient.connectTls(a[0], Integer.parseInt(a[1]), wrong, "token", key));
         assertTrue(e.getMessage().contains("TLS handshake"), e.getMessage());
         // The right CA, another name than the certificate's: refused.
         NativeClient.TlsOptions other = new NativeClient.TlsOptions().caFile(ca).serverName("other.example");
         e = assertThrows(
-                java.io.UncheckedIOException.class,
+                OliviaDbException.UnavailableException.class,
                 () -> NativeClient.connectTls(a[0], Integer.parseInt(a[1]), other, "token", key));
         assertTrue(e.getMessage().contains("TLS handshake"), e.getMessage());
     }

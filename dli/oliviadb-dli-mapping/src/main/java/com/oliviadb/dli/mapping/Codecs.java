@@ -2,6 +2,7 @@
 package com.oliviadb.dli.mapping;
 
 import com.oliviadb.dli.Runtime;
+import com.oliviadb.dli.Text;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.Charset;
@@ -100,7 +101,7 @@ public final class Codecs {
      * Zoned decimal as the runtime stores it: in EBCDIC the digits have zone F and the last byte
      * holds the sign; in ASCII (as GnuCOBOL stores it) the digits have zone 3 and a negative
      * number has zone 7 in the last byte. In ASCII the EBCDIC form is read too: releases up to
-     * 0.6.5 of this library wrote it.
+     * 0.6.6 of this library wrote it.
      */
     public static BigDecimal decodeZoned(byte[] b, int off, int len, int scale, Runtime rt) {
         boolean ascii = rt != Runtime.EBCDIC;
@@ -215,9 +216,14 @@ public final class Codecs {
         return s.substring(0, e);
     }
 
-    /** Characters padded with blanks; a longer value is refused. */
+    /** Characters padded with blanks; a longer value or a character the code page cannot hold is refused. */
     public static void encodeChar(String v, byte[] b, int off, int len, Charset cs) {
-        byte[] x = v.getBytes(cs);
+        byte[] x;
+        try {
+            x = Text.encode(v, cs);
+        } catch (IllegalArgumentException e) {
+            throw new CodecException("char(" + len + "): " + e.getMessage());
+        }
         if (x.length > len) {
             throw new CodecException("char(" + len + "): \"" + v + "\" is " + x.length + " bytes");
         }

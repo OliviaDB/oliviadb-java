@@ -14,7 +14,7 @@ Maven coordinates (the connector jar only; Connect needs its dependencies next t
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-kafka-connect</artifactId>
-  <version>0.6.7</version>
+  <version>0.6.8</version>
 </dependency>
 ```
 
@@ -24,7 +24,7 @@ The plugin archive `oliviadb-kafka-connect-<version>-plugin.zip` is on the GitHu
 worker's own and are not in it. Unzip it into a directory of the worker's `plugin.path` and restart the worker:
 
 ```sh
-unzip oliviadb-kafka-connect-0.6.7-plugin.zip -d /opt/kafka/plugins
+unzip oliviadb-kafka-connect-0.6.8-plugin.zip -d /opt/kafka/plugins
 ```
 
 `mvn package` builds the same archive as `target/oliviadb-kafka-connect-<version>-plugin.zip` (the same

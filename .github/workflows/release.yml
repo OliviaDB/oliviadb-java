@@ -24,7 +24,30 @@ on:
 permissions:
   contents: read
 jobs:
+  ci-green:
+    # A release is not built before the CI of the tagged commit is green (OliviaDB/oliviadb#970).
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: The ci run of this commit on main succeeded
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 180); do
+            state=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push \
+              --limit 1 --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+            case $state in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::ci of $GITHUB_SHA: $state"; exit 1 ;;
+            esac
+            sleep 60
+          done
+          echo "::error::no finished ci run of $GITHUB_SHA on main after three hours"; exit 1
+
   release:
+    needs: ci-green
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -57,6 +80,9 @@ jobs:
           ls dist
           n=$(unzip -l "dist/oliviadb-dli-$v.jar" | grep -c 'native/.*/liboliviadb_dli_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-dli-$v.jar carries $n JNI libraries, not 4"; exit 1; }
+          for j in "dist/oliviadb-dli-$v.jar" "dist/oliviadb-embedded-$v.jar"; do
+            unzip -l "$j" | grep -q 'META-INF/THIRD_PARTY-NATIVE.md' || { echo "::error::$j lacks THIRD_PARTY-NATIVE.md"; exit 1; }
+          done
           n=$(unzip -l "dist/oliviadb-embedded-$v.jar" | grep -c 'native/.*/liboliviadb_embedded_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-embedded-$v.jar carries $n JNI libraries, not 4"; exit 1; }
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4

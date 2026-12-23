@@ -144,6 +144,6 @@ public final class OliviaDbSinkTask extends SinkTask {
 
     @Override
     public String version() {
-        return "0.6.7";
+        return "0.6.8";
     }
 }

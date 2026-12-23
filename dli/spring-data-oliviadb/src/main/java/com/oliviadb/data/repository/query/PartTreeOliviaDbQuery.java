@@ -5,6 +5,7 @@ import com.oliviadb.data.OliviaDbQuery;
 import com.oliviadb.data.OliviaDbTemplate;
 import com.oliviadb.data.mapping.OliviaDbPersistentEntity;
 import com.oliviadb.data.mapping.OliviaDbPersistentProperty;
+import com.oliviadb.dli.Text;
 import com.oliviadb.dli.mapping.FieldType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.RecordComponent;
@@ -312,7 +313,7 @@ public class PartTreeOliviaDbQuery implements RepositoryQuery {
     }
 
     private byte[] pad(String s, int len) {
-        return (s + " ".repeat(len - s.length())).getBytes(cs);
+        return Text.encode(s + " ".repeat(len - s.length()), cs);
     }
 
     private static BigDecimal decimal(Number n) {

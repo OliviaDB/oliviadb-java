@@ -81,7 +81,7 @@ public final class Pcb {
         byte[][] args = new byte[ssas.length + 1][];
         args[0] = ioArea;
         for (int i = 0; i < ssas.length; i++) {
-            args[i + 1] = ssas[i].getBytes(prog.rt.charset);
+            args[i + 1] = Text.encode(ssas[i], prog.rt.charset);
         }
         return DliStatus.of(prog.call(index, String.format("%-4s", func).getBytes(prog.rt.charset), mask, args));
     }

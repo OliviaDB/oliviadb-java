@@ -30,6 +30,11 @@ try (OliviaDbSystem sys = OliviaDbSystem.open(Path.of("/var/lib/oliviadb/bank"))
 }
 ```
 
+Text fields, keys and search arguments given as `String` are written in the runtime's code page: IBM037 for
+`Runtime.EBCDIC`, ISO-8859-1 for `ASCII_BE` and `ASCII_LE`. A character the code page cannot hold (`€`, `Ł`,
+Cyrillic, CJK) is refused with an error that names the field, the character and the code page; it is never
+replaced.
+
 ## Evidence
 
 * `ReferenceSuiteTest` runs the reference suites' call scripts (ul1, cmd, fld, ckp) through

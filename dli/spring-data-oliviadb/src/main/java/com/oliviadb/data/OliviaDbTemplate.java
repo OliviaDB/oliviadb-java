@@ -500,7 +500,7 @@ public class OliviaDbTemplate {
             }
             switch (t.op()) {
                 case PREFIX -> {
-                    byte[] pre = String.valueOf(t.value()).getBytes(dli.runtime().charset);
+                    byte[] pre = com.oliviadb.dli.Text.encode(String.valueOf(t.value()), dli.runtime().charset);
                     int len = p.field().length();
                     if (p.field().type() != com.oliviadb.dli.mapping.FieldType.CHAR || pre.length > len) {
                         throw new InvalidDataAccessApiUsageException(

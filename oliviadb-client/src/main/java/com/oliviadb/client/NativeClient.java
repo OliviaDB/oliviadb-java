@@ -1740,7 +1740,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.6.7" : v;
+        return v == null ? "0.6.8" : v;
     }
 
     /**
@@ -1765,6 +1765,23 @@ public final class NativeClient implements NativeTransport {
 
     /** As {@link #connectTcp(String, int, String, String)}, with {@code timeout} for the connect and for the handshake. */
     public static NativeClient connectTcp(
+            String host, int port, String scheme, String credential, java.time.Duration timeout) {
+        return connected(() -> openTcp(host, port, scheme, credential, timeout));
+    }
+
+    /**
+     * A transport or TLS failure of a connect as the client's {@code UnavailableException}: the request did not
+     * reach the server; retryable, except a certificate that is not trusted (OliviaDB/oliviadb#941).
+     */
+    private static NativeClient connected(java.util.function.Supplier<NativeClient> connect) {
+        try {
+            return connect.get();
+        } catch (UncheckedIOException e) {
+            throw OliviaDbException.unavailable(e.getMessage(), e.getCause());
+        }
+    }
+
+    private static NativeClient openTcp(
             String host, int port, String scheme, String credential, java.time.Duration timeout) {
         Socket s = new Socket();
         try {
@@ -1850,13 +1867,16 @@ public final class NativeClient implements NativeTransport {
     /** As {@link #connectTls(String, int, TlsOptions, String, String)}, with {@code timeout} for the connect and for the handshakes. */
     public static NativeClient connectTls(
             String host, int port, TlsOptions tls, String scheme, String credential, java.time.Duration timeout) {
+        SSLSocketFactory factory;
         try {
-            return connectTls(host, port, tls.factory(), tls.serverName, scheme, credential, timeout);
+            factory = tls.factory();
         } catch (java.security.GeneralSecurityException e) {
             throw new IllegalArgumentException("TLS: " + e.getMessage(), e);
         } catch (IOException e) {
+            // The CA file, not the connection: no retry helps.
             throw new UncheckedIOException(e.getMessage(), e);
         }
+        return connectTls(host, port, factory, tls.serverName, scheme, credential, timeout);
     }
 
     /**
@@ -1871,6 +1891,17 @@ public final class NativeClient implements NativeTransport {
 
     /** As the overload without a timeout, with {@code timeout} for the connect and for the handshakes. */
     public static NativeClient connectTls(
+            String host,
+            int port,
+            SSLSocketFactory factory,
+            String serverName,
+            String scheme,
+            String credential,
+            java.time.Duration timeout) {
+        return connected(() -> openTls(host, port, factory, serverName, scheme, credential, timeout));
+    }
+
+    private static NativeClient openTls(
             String host,
             int port,
             SSLSocketFactory factory,
@@ -1913,6 +1944,10 @@ public final class NativeClient implements NativeTransport {
 
     /** Connects over a Unix socket. */
     public static NativeClient connectUnix(String path, String scheme, String credential) {
+        return connected(() -> openUnix(path, scheme, credential));
+    }
+
+    private static NativeClient openUnix(String path, String scheme, String credential) {
         try {
             SocketChannel c = SocketChannel.open(StandardProtocolFamily.UNIX);
             c.connect(UnixDomainSocketAddress.of(path));
