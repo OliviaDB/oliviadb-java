@@ -3,7 +3,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.8</version></parent>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.6.9</version></parent>
   <artifactId>spring-data-oliviadb-boot3</artifactId>
   <name>Spring Data OliviaDB for Spring Boot 3</name>
   <description>Spring Data OliviaDB for Spring Boot 3.5 (Spring Data 2025.0): the sources of spring-data-oliviadb built against Boot 3</description>

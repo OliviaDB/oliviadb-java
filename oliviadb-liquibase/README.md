@@ -3,7 +3,8 @@
 
 `com.olivia-db:oliviadb-liquibase` is a Liquibase extension for versioning OliviaDB `.olv` schemas
 and running guarded data backfills, with Liquibase's changelog lock and execution history stored
-inside OliviaDB itself. Built against Liquibase 4.33.0 (Apache-2.0) and Java 17+.
+inside OliviaDB itself. Built and tested with Liquibase 5.0.5
+(see [Dependency](#dependency) for its licence and for 4.x) and Java 17+.
 
 ## What it provides
 
@@ -54,7 +55,7 @@ The default `liquibase` prefix can be overridden via the `namespace` URL paramet
 
 ## Liquibase extension API references
 
-Built strictly against Liquibase 4.x's public extension API (Liquibase 4.33.0, Apache-2.0):
+Built strictly against Liquibase's public extension API (Liquibase 5.0.5):
 
 * [Liquibase Extensions & Integrations Overview](https://contribute.liquibase.com/extensions-integrations/) —
   `ServiceLoader` discovery (`META-INF/services/`) and extension packaging.
@@ -71,21 +72,30 @@ Built strictly against Liquibase 4.x's public extension API (Liquibase 4.33.0, A
 
 ## Dependency
 
-`liquibase-core` is declared `provided`, so bring the Liquibase 4.x runtime you use (CLI, Maven
-plugin, Spring Boot, or embedded Java):
+`liquibase-core` is declared `provided`, so bring the Liquibase runtime you use (CLI, Maven
+plugin, Spring Boot, or embedded Java). The extension is built and tested with 5.0.5:
 
 ```xml
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.6.8</version>
+  <version>0.6.9</version>
 </dependency>
 <dependency>
   <groupId>org.liquibase</groupId>
   <artifactId>liquibase-core</artifactId>
-  <version>4.33.0</version>
+  <version>5.0.5</version>
 </dependency>
 ```
+
+Licence: Liquibase states that "Liquibase Community is licensed under the Functional Source
+License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2)", from version 5.0 on
+([Liquibase](https://www.liquibase.com/blog/liquibase-community-for-the-future-fsl)).
+
+Liquibase 4.x, and 5.x up to 5.0.4, are in the affected range (`<= 5.0.4`, fixed in 5.0.5) of the
+published advisory
+[GHSA-gwgq-2w5j-4vrf](https://github.com/liquibase/liquibase/security/advisories/GHSA-gwgq-2w5j-4vrf),
+"Class instantiation from the value!{type} notation in changelog and snapshot files".
 
 ## Connection URL and properties
 

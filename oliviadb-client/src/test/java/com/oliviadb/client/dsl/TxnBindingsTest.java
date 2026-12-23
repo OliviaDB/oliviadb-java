@@ -65,6 +65,45 @@ class TxnBindingsTest {
         }
     }
 
+    /** spec schema.md 6.4: a repeat after an erasure is a committed write whose values are gone. */
+    @Test
+    void aReplayAfterAnErasureCommitsAndItsBoundValueSaysItIsNotThere() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/txn", x -> {
+            x.getRequestBody().readAllBytes();
+            requests.incrementAndGet();
+            byte[] answer = ("{\"version\":10,\"results\":[{\"op\":\"update\",\"path\":\"Account/A1\"},"
+                            + "{\"op\":\"insert\",\"path\":\"Account/A1/Entry/7\"}],\"replayed\":true,"
+                            + "\"erased\":true,\"results_omitted\":true,\"request_compared\":false}")
+                    .getBytes(StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, answer.length);
+            x.getResponseBody().write(answer);
+            x.close();
+        });
+        server.start();
+        try (OliviaDbClient client = OliviaDbClient.builder(
+                        URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                .apiKey("test")
+                .build()) {
+            var account = new AccountPath(Path.root("Account").key("A1"));
+            var entries = new Entries(account.path().child("Entry"));
+            var done = new Db(client).txnValue(tx -> {
+                Bound<Long> key = tx.updateAs(account, p -> p.addNextSeq(1), NEXT_SEQ);
+                tx.insert(entries, key, new Fields("allocated"));
+                return key;
+            });
+            assertEquals(10, done.written().version());
+            assertTrue(done.written().resultsOmitted());
+            assertThrows(
+                    OliviaDbException.OutcomeUnknownException.class,
+                    () -> done.value().value());
+            assertEquals(1, requests.get(), "a committed write is not sent again");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void checkAndBoundInsertUseOneTransactionAndCheckFailuresAreNotRetried() throws Exception {
         AtomicReference<JsonNode> asked = new AtomicReference<>();
