@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-flyway</artifactId>
-  <version>0.6.9</version>
+  <version>0.6.10</version>
   <name>OliviaDB for Flyway</name>
   <description>Flyway Java migrations for OliviaDB: deploy a .olv schema (plan first, breaking changes refused) and run a guarded, resumable backfill as Flyway migrations (built against Flyway 11.20.3, Apache-2.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -33,9 +33,9 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.9</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.10</version></dependency>
     <!-- The schema deployer and the backfill runner are shared with the Liquibase extension (they do not use Liquibase at run time). -->
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-liquibase</artifactId><version>0.6.9</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-liquibase</artifactId><version>0.6.10</version></dependency>
     <!-- The user brings Flyway. -->
     <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-core</artifactId><version>${flyway.version}</version><scope>provided</scope></dependency>
     <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>2.3.232</version><scope>test</scope></dependency>

@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-otel</artifactId>
-  <version>0.6.9</version>
+  <version>0.6.10</version>
   <name>OliviaDB OpenTelemetry module</name>
   <description>OtelTraceparent: the current OpenTelemetry span context as the traceparent of OliviaDB client requests</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>

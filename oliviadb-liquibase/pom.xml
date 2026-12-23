@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.6.9</version>
+  <version>0.6.10</version>
   <name>OliviaDB for Liquibase</name>
   <description>Liquibase extension for OliviaDB: change types that deploy a schema (plan first) and run a guarded backfill, with the changelog lock and history kept in OliviaDB (built against Liquibase 4.33.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -33,10 +33,10 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.9</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.10</version></dependency>
     <!-- The user brings Liquibase (the CLI, the Maven plugin, Spring Boot): the extension is built against it. -->
     <dependency><groupId>org.liquibase</groupId><artifactId>liquibase-core</artifactId><version>${liquibase.version}</version><scope>provided</scope></dependency>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>0.6.9</version><scope>test</scope></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>0.6.10</version><scope>test</scope></dependency>
     <!-- Liquibase's command line (tools/liquibase-jar-test.sh runs the built jar with it); optional in liquibase-core. -->
     <dependency><groupId>info.picocli</groupId><artifactId>picocli</artifactId><version>4.7.7</version><scope>test</scope></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>6.1.3</version><scope>test</scope></dependency>
