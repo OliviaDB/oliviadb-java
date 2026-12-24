@@ -56,6 +56,6 @@ public final class OliviaDbSinkConnector extends SinkConnector {
 
     @Override
     public String version() {
-        return "0.6.12";
+        return "0.6.13";
     }
 }
