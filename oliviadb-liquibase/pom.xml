@@ -29,7 +29,7 @@
   <dependencyManagement>
     <dependencies>
       <!-- Jackson 2 at one version in every module. -->
-      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.1</version><type>pom</type><scope>import</scope></dependency>
     </dependencies>
   </dependencyManagement>
   <dependencies>
@@ -49,7 +49,7 @@
         <version>3.5.1</version>
         <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.liquibase</Automatic-Module-Name></manifestEntries></archive></configuration>
       </plugin>
-      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version><configuration><includes><include>**/*Test.java</include></includes></configuration></plugin>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.7.0</version><configuration><includes><include>**/*Test.java</include></includes></configuration></plugin>
     </plugins>
   </build>
   <profiles>
