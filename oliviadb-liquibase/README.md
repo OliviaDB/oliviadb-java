@@ -79,7 +79,7 @@ plugin, Spring Boot, or embedded Java). The extension is built and tested with 5
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.6.11</version>
+  <version>0.6.12</version>
 </dependency>
 <dependency>
   <groupId>org.liquibase</groupId>

@@ -149,7 +149,7 @@ not refused: they read the past.)
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.6.11` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.6.12` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
 template-based base class, which is now `com.oliviadb.spring.client.AggregateTemplateRepository`

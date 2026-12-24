@@ -30,7 +30,7 @@ classes, no Flyway database plugin.
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-flyway</artifactId>
-  <version>0.6.11</version>
+  <version>0.6.12</version>
 </dependency>
 <dependency>
   <groupId>org.flywaydb</groupId>
@@ -56,6 +56,13 @@ Flyway.configure()
     .load()
     .migrate();
 ```
+
+**Restart between a schema change and its backfill.** The running server keeps the old schema until it is
+restarted on the file the deploy wrote; no call replaces the schema of a running server. With all three
+migrations in one `migrate()` as above, the backfill into a new field fails (`no field ... (deploy the schema
+that adds it first ...)`), and Flyway then needs `repair` before it runs again. Run the deploys first
+(`.target("2")`), restart the server, then `migrate()` without the target, or restart it from the deployer's
+`afterDeploy` hook.
 
 Migrations are given as values (version, description, content), not found by class name, so
 a schema or a backfill edited after it ran fails `validate` by its checksum, as an edited SQL
