@@ -21,5 +21,6 @@
   <files>
     <file><source>README.md</source><outputDirectory>/</outputDirectory></file>
     <file><source>../LICENSE</source><outputDirectory>/</outputDirectory></file>
+    <file><source>../NOTICE</source><outputDirectory>/</outputDirectory></file>
   </files>
 </assembly>

@@ -17,14 +17,63 @@ import java.util.List;
  *     the native protocol (spec {@code native-protocol.md} 4, "An answer to a write that does not
  *     fit a frame"): the server left the per-operation results out ({@code results_omitted}). The
  *     write is applied: do not send it again; read the data back to see what it did
+ * @param replayed for a transaction sent under an idempotency key: true when the server answered with
+ *     the result it stored for that key (nothing was written again), false for the first run; null for
+ *     a write without a key (OliviaDB/oliviadb#322). It can be true after one call of the application:
+ *     the client sends a keyed request again when the first answer did not come, and the result is then
+ *     that of this call's own write
  */
-public record Written(long version, String path, List<Result> results, boolean resultsOmitted) {
+public record Written(long version, String path, List<Result> results, boolean resultsOmitted, Boolean replayed) {
+    public Written(long version, String path, List<Result> results, boolean resultsOmitted) {
+        this(version, path, results, resultsOmitted, null);
+    }
+
     public Written(long version, String path, List<Result> results) {
-        this(version, path, results, false);
+        this(version, path, results, false, null);
     }
 
     public Written(long version, String path) {
-        this(version, path, List.of(), false);
+        this(version, path, List.of(), false, null);
+    }
+
+    /**
+     * The stable identity of the twin this write inserted (a node of a child without a unique key):
+     * give it to the path ({@code note(id)}) or to {@link Position#before(Twin)}.
+     *
+     * @return the identity, or null when the answer names no twin
+     */
+    public Twin twinId() {
+        if (path == null) {
+            return null;
+        }
+        String last = path.substring(path.lastIndexOf('/') + 1);
+        int at = last.lastIndexOf('~');
+        return at < 0
+                ? null
+                : Twin.ord(java.net.URLDecoder.decode(last.substring(at + 1), java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** What an operation of a write did, as {@code results[].op} says (spec native-protocol.md 4.11). */
+    public enum Op {
+        INSERT,
+        UPDATE,
+        DELETE,
+        MOVE,
+        COPY,
+        UNCHANGED,
+        CHECK,
+        READ,
+        /** An op this client does not know: see {@link Result#op()}. */
+        OTHER;
+
+        static Op of(String text) {
+            for (Op o : values()) {
+                if (o != OTHER && o.name().equalsIgnoreCase(text)) {
+                    return o;
+                }
+            }
+            return OTHER;
+        }
     }
 
     /**
@@ -69,6 +118,11 @@ public record Written(long version, String path, List<Result> results, boolean r
      * @param json the whole entry (a read's {@code value}, a delete's {@code deleted})
      */
     public record Result(String op, String path, JsonNode json) {
+        /** What the operation did, as a value of {@link Op} ({@link Op#OTHER} for an op this client does not know). */
+        public Op operation() {
+            return Op.of(op);
+        }
+
         /** The ordinal of a twin's path ({@code ~02} gives {@code 02}), or null for a keyed node. */
         public String ordinal() {
             int i = path == null ? -1 : path.lastIndexOf("/~");

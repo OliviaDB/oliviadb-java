@@ -61,7 +61,9 @@ public final class Embedded implements AutoCloseable {
         try {
             Native.load();
         } catch (UnsatisfiedLinkError e) {
-            throw new EmbeddedException(e.getMessage());
+            EmbeddedException failed = new EmbeddedException(e.getMessage());
+            failed.initCause(e);
+            throw failed;
         }
         removeStaleStores(Path.of(System.getProperty("java.io.tmpdir")), Instant.now());
         long h = Native.open(schema);

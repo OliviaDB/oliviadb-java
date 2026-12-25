@@ -129,7 +129,7 @@ class OliviaDbClientTest {
                 assertThrows(OliviaDbException.class, () -> client("wrong").recall("x", 100));
         assertEquals(401, e.status());
         assertFalse(e.retryable());
-        // A key without the admin profile is refused an admin route (when the server was
+        // A key without the admin scope is refused an admin route (when the server was
         // given a separate admin key, as both test servers of tools/test-server.sh are).
         if (!System.getenv("OLIVIADB_API_KEY").equals(System.getenv("OLIVIADB_ADMIN_KEY"))) {
             OliviaDbException f = assertThrows(

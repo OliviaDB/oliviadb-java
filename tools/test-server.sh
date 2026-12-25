@@ -59,7 +59,8 @@ if [ -n "${OLIVIADB_SERVER_URL:-}" ]; then
   : "${OLIVIADB_API_KEY:?OLIVIADB_API_KEY must be set with OLIVIADB_SERVER_URL}"
   : "${OLIVIADB_ADMIN_KEY:=$OLIVIADB_API_KEY}"
   export OLIVIADB_SERVER_URL OLIVIADB_API_KEY OLIVIADB_ADMIN_KEY
-elif [ -n "${OLIVIADB_IMAGE:-}" ]; then
+# With OLIVIADB_REQUIRE_LIVE=1 the image is for the container tests and the server comes from the core.
+elif [ -n "${OLIVIADB_IMAGE:-}" ] && [ "${OLIVIADB_REQUIRE_LIVE:-}" != 1 ]; then
   # The image serves what a server built from the core serves here (docs/docker.md of the
   # core): the schema tools/sdk.olv, the native protocol over TLS (OLIVIADB_NATIVE=1) and the
   # DL/I programs of tools/dli granted to the configured principal (OLIVIADB_DLI_STORE,
@@ -80,9 +81,9 @@ elif [ -n "${OLIVIADB_IMAGE:-}" ]; then
   _nport=$(oliviadb_free_port)
   # The application key has no admin profile in the image (docs/docker.md of the core): the
   # operator routes (subject export and erase) take a second key, given in OLIVIADB_ADMIN_KEY.
-  export OLIVIADB_API_KEY=contract-key OLIVIADB_ADMIN_KEY=contract-admin-key
+  export OLIVIADB_API_KEY=contract-client-key OLIVIADB_ADMIN_KEY=contract-admin-key
   OLIVIADB_TEST_CONTAINER=$(docker run -d -p "127.0.0.1:$_port:8443" -p "127.0.0.1:$_nport:7655" \
-    -e OLIVIADB_API_KEY=contract-key -e OLIVIADB_ADMIN_KEY=contract-admin-key -e OLIVIADB_TENANT=acme -e OLIVIADB_PRINCIPAL=sdk-agent \
+    -e OLIVIADB_API_KEY=contract-client-key -e OLIVIADB_ADMIN_KEY=contract-admin-key -e OLIVIADB_TENANT=acme -e OLIVIADB_PRINCIPAL=sdk-agent \
     -e OLIVIADB_DEMO_CUSTOMERS=10 -e OLIVIADB_DEMO_DAYS=2 \
     -e OLIVIADB_SCHEMA=in/sdk.olv -e OLIVIADB_NATIVE=1 \
     -e OLIVIADB_DLI_STORE=dli-store -e OLIVIADB_DLI_LIBRARY=in/dli -e OLIVIADB_DLI_PROGRAMS=LOADPSB,READPSB,READ2PSB \

@@ -6,6 +6,9 @@
 #
 # Needs a server binary and the CLI (OLIVIADB_SERVER_BIN, OLIVIADB_CLI: tools/test-server.sh sets
 # them when it builds the core) and the jar (mvn install ran: check.sh runs this after it).
+# LIQUIBASE_VERSION=<version> runs it with another Liquibase than the one it is built against, as a
+# user may have one (compatibility only: nothing of Liquibase is shipped).
+#
 # The server serves a schema file Liquibase replaces; a running server has no call that
 # replaces its schema, so the script restarts it on the new file between the two contexts.
 set -eu
@@ -19,7 +22,7 @@ W=$(mktemp -d)
 PID=
 trap 'rc=$?; { [ -z "$PID" ] || kill "$PID" 2>/dev/null; }; wait "$PID" 2>/dev/null || true; rm -rf "$W"; exit $rc' EXIT
 JAR=$(ls oliviadb-liquibase/target/oliviadb-liquibase-*.jar | grep -v -e sources -e javadoc -e tests | head -1)
-mvn -B -q ${MAVEN_REPO:+-Dmaven.repo.local=$MAVEN_REPO} -pl oliviadb-liquibase dependency:build-classpath -Dmdep.outputFile="$W/cp.txt" -Dmdep.includeScope=test
+mvn -B -q ${MAVEN_REPO:+-Dmaven.repo.local=$MAVEN_REPO} -pl oliviadb-liquibase ${LIQUIBASE_VERSION:+-Dliquibase.version=$LIQUIBASE_VERSION} dependency:build-classpath -Dmdep.outputFile="$W/cp.txt" -Dmdep.includeScope=test
 CP="$JAR:$(cat "$W/cp.txt")"
 R=oliviadb-liquibase/src/test/resources
 mkdir -p "$W/schemas" "$W/jar-run"

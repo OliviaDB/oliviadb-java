@@ -3,8 +3,7 @@
 
 `com.olivia-db:oliviadb-liquibase` is a Liquibase extension for versioning OliviaDB `.olv` schemas
 and running guarded data backfills, with Liquibase's changelog lock and execution history stored
-inside OliviaDB itself. Built and tested with Liquibase 5.0.5
-(see [Dependency](#dependency) for its licence and for 4.x) and Java 17+.
+inside OliviaDB itself. Built against Liquibase 4.33.0 (Apache-2.0) and Java 17+.
 
 ## What it provides
 
@@ -29,8 +28,7 @@ inside OliviaDB itself. Built and tested with Liquibase 5.0.5
 ## Why lock and history live in OliviaDB agent state
 
 OliviaDB stores business data in **native aggregates** declared in a `.olv` schema and **agent
-state** (`/v1/state/*`, namespaced JSON documents available on any server for keys with the
-`memory` profile). This extension keeps Liquibase metadata in agent-state namespaces rather than
+state** (`/v1/state/*`, namespaced JSON documents available on any server for keys with the `read` and `write` scopes). This extension keeps Liquibase metadata in agent-state namespaces rather than
 a dedicated aggregate:
 
 | Purpose | Namespace (default prefix `liquibase`) | Key | Notes |
@@ -55,7 +53,7 @@ The default `liquibase` prefix can be overridden via the `namespace` URL paramet
 
 ## Liquibase extension API references
 
-Built strictly against Liquibase's public extension API (Liquibase 5.0.5):
+Built strictly against Liquibase 4.x's public extension API (Liquibase 4.33.0, Apache-2.0):
 
 * [Liquibase Extensions & Integrations Overview](https://contribute.liquibase.com/extensions-integrations/) —
   `ServiceLoader` discovery (`META-INF/services/`) and extension packaging.
@@ -73,13 +71,16 @@ Built strictly against Liquibase's public extension API (Liquibase 5.0.5):
 ## Dependency
 
 `liquibase-core` is declared `provided`, so bring the Liquibase runtime you use (CLI, Maven
-plugin, Spring Boot, or embedded Java). The extension is built and tested with 5.0.5:
+plugin, Spring Boot, or embedded Java). The extension is compiled against 4.33.0, the oldest
+version supported, and works with 4.33.0 and 5.0.5: `check.sh` runs `tools/liquibase-jar-test.sh`
+(the built jar in Liquibase's own command line, against a live server) with both. The version to
+bring is your choice; we recommend 5.0.5, for the advisory below:
 
 ```xml
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
 </dependency>
 <dependency>
   <groupId>org.liquibase</groupId>
@@ -88,14 +89,15 @@ plugin, Spring Boot, or embedded Java). The extension is built and tested with 5
 </dependency>
 ```
 
-Licence: Liquibase states that "Liquibase Community is licensed under the Functional Source
-License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2)", from version 5.0 on
-([Liquibase](https://www.liquibase.com/blog/liquibase-community-for-the-future-fsl)).
-
-Liquibase 4.x, and 5.x up to 5.0.4, are in the affected range (`<= 5.0.4`, fixed in 5.0.5) of the
-published advisory
+Advisory: Liquibase up to and including 5.0.4, the 4.x line too, is in the affected range
+(`<= 5.0.4`, fixed in 5.0.5) of the published advisory
 [GHSA-gwgq-2w5j-4vrf](https://github.com/liquibase/liquibase/security/advisories/GHSA-gwgq-2w5j-4vrf),
-"Class instantiation from the value!{type} notation in changelog and snapshot files".
+"Class instantiation from the value!{type} notation in changelog and snapshot files". It matters
+when you run changelogs or snapshots that you did not write or review. It is fixed in 5.0.5.
+
+Licence of each: Liquibase 4.x is under the Apache License 2.0. From 5.0 on, Liquibase states that
+"Liquibase Community is licensed under the Functional Source License, Version 1.1, ALv2 Future
+License (FSL-1.1-ALv2)" ([Liquibase](https://www.liquibase.com/blog/liquibase-community-for-the-future-fsl)).
 
 ## Connection URL and properties
 
@@ -107,7 +109,7 @@ oliviadb:https://localhost:8443?caFile=/path/to/oliviadb-ca.pem&schemaFile=/srv/
 
 | Property / query param | Environment fallback | Meaning |
 |---|---|---|
-| `password` or `apiKey` | `OLIVIADB_KEY`, `OLIVIADB_API_KEY` | API key (or OAuth bearer token when `token` is set or `user` is `token`/`bearer`). Must have `memory` profile plus the schema profile grants needed by backfills. |
+| `password` or `apiKey` | `OLIVIADB_KEY`, `OLIVIADB_API_KEY` | API key (or OAuth bearer token when `token` is set or `user` is `token`/`bearer`). Must have the `read` and `write` scopes plus the schema profile grants needed by backfills. |
 | `caFile` | `OLIVIADB_CA_FILE` | PEM file of the server certificate or CA (optional when trusted by the JVM). |
 | `namespace` | — | Slash-separated agent-state prefix for Liquibase metadata (default `liquibase`). |
 | `cli` | `OLIVIADB_CLI` | Path to the `oliviadb` binary used by `CliSchemaDeployer` (default `oliviadb`). |

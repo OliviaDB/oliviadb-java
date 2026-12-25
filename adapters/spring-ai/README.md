@@ -8,13 +8,13 @@ tools instead.
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-ai:0.6.13` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-ai:0.7.0` to your Maven dependencies.
 Use a matching OliviaDB client. The module tests use Spring AI 2.1.0.
 
 ## Read and write a conversation
 
 Create an `OliviaDbClient` with the server's URL, trusted CA and an API key with
-read and memory profiles. With that `client`:
+the `read` and `write` scopes. With that `client`:
 
 ```java
 import com.oliviadb.springai.OliviaDbChatMemoryRepository;

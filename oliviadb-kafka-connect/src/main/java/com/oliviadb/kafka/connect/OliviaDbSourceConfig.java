@@ -25,6 +25,7 @@ public final class OliviaDbSourceConfig extends AbstractConfig {
                     URL,
                     ConfigDef.Type.STRING,
                     ConfigDef.NO_DEFAULT_VALUE,
+                    (name, value) -> OliviaDbSinkConfig.checkUrl(name, (String) value),
                     ConfigDef.Importance.HIGH,
                     "Base URL of the OliviaDB server, e.g. https://oliviadb:8443.")
             .define(
@@ -43,18 +44,31 @@ public final class OliviaDbSourceConfig extends AbstractConfig {
                     PATHS,
                     ConfigDef.Type.LIST,
                     ConfigDef.NO_DEFAULT_VALUE,
+                    (name, value) -> {
+                        if (value != null
+                                && ((List<?>) value)
+                                        .stream().allMatch(p -> p.toString().isBlank())) {
+                            throw new ConfigException(name, value, "name at least one path");
+                        }
+                    },
                     ConfigDef.Importance.HIGH,
                     "Paths of the change stream, e.g. Customer/*,Account/*/Entry (a prefix, or * in a key position).")
             .define(
                     TOPIC,
                     ConfigDef.Type.STRING,
                     "{aggregate}",
+                    (name, value) -> {
+                        if (value != null && value.toString().isBlank()) {
+                            throw new ConfigException(name, value, "a topic name or template");
+                        }
+                    },
                     ConfigDef.Importance.HIGH,
                     "Topic template of a change: {aggregate} is the first segment of its path, {op} its operation. Default: the aggregate's name.")
             .define(
                     FROM,
                     ConfigDef.Type.STRING,
                     "now",
+                    ConfigDef.ValidString.in("now", "start"),
                     ConfigDef.Importance.MEDIUM,
                     "Where the stream starts when Connect has no stored position: now (changes after the connector starts) or start (every change the server still keeps).")
             .define(
@@ -81,16 +95,6 @@ public final class OliviaDbSourceConfig extends AbstractConfig {
 
     public OliviaDbSourceConfig(Map<String, String> props) {
         super(DEF, props, false);
-        if (paths().isEmpty()) {
-            throw new ConfigException(PATHS, getList(PATHS), "name at least one path");
-        }
-        String from = getString(FROM);
-        if (!"now".equals(from) && !"start".equals(from)) {
-            throw new ConfigException(FROM, from, "now or start");
-        }
-        if (getString(TOPIC).isBlank()) {
-            throw new ConfigException(TOPIC, getString(TOPIC), "a topic name or template");
-        }
     }
 
     public String url() {

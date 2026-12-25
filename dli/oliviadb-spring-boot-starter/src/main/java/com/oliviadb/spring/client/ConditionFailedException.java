@@ -7,7 +7,8 @@ import org.springframework.dao.OptimisticLockingFailureException;
 
 /**
  * A {@code check} of the transaction did not hold (412 {@code precondition-failed} with the
- * {@code field} that differs): a refusal of the data, such as "account closed" or "insufficient
+ * {@code field} that differs), or a {@code where} or {@code after} condition of a write (412 {@code
+ * condition-failed}, {@link #conditionName()}): a refusal of the data, such as "account closed" or "insufficient
  * funds", not a lost update. It is an {@link OptimisticLockingFailureException}, as before, so code
  * that catches that still catches it; catch this first to tell the two apart (a plain {@code
  * OptimisticLockingFailureException} is a node that changed since it was read: read it again and
@@ -20,6 +21,24 @@ public class ConditionFailedException extends OptimisticLockingFailureException 
     public ConditionFailedException(String message, OliviaDbException cause) {
         super(message, cause);
         this.cause = cause;
+    }
+
+    /** The name of the {@code where}, {@code after} or declared condition that did not hold, when it has one. */
+    public Optional<String> conditionName() {
+        var n = cause.problem().path("condition_name");
+        return n.isTextual() ? Optional.of(n.asText()) : Optional.empty();
+    }
+
+    /**
+     * The declared condition of the type {@code type} that was refused, as {@link
+     * OliviaDbException.ConditionFailedException#condition} of the cause.
+     *
+     * @param type a generated condition enum ({@code Account.Condition.class})
+     * @param <C> the enum
+     * @return the constant, or empty
+     */
+    public <C extends Enum<C> & com.oliviadb.client.DeclaredCondition> Optional<C> condition(Class<C> type) {
+        return cause instanceof OliviaDbException.ConditionFailedException c ? c.condition(type) : Optional.empty();
     }
 
     /** The field whose value differs from the one the check wanted. */

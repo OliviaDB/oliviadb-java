@@ -6,6 +6,8 @@
 ./check.sh     # Spotless and Checkstyle, then every module built and tested in one Maven build
 ```
 
+Before a push and before a release the checks run with `OLIVIADB_REQUIRE_LIVE=1 OLIVIADB_IMAGE=<image of the core under test>`: a test that is skipped then makes the run red, unless `tools/allowed-skips.txt` names it with its reason.
+
 The build runs on JDK 21 (the Maven enforcer requires it; Checkstyle and
 palantir-java-format need it; the code targets release 17). check.sh selects the JDK itself
 (`tools/jdk21.sh`: JAVA_HOME when it is a 21, else on macOS `/usr/libexec/java_home -v 21`

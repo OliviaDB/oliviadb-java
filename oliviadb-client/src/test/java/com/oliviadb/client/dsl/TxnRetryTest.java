@@ -66,7 +66,7 @@ class TxnRetryTest {
                         tx.unchangedSince(account, 10);
                     }));
             assertEquals(1, requests.get(), "the same request is not sent again");
-            assertEquals(2, runs.get(), "the function ran again, built the same request, and stopped");
+            assertEquals(1, runs.get(), "a version from outside the run is not run again (#351)");
             requests.set(0);
             assertThrows(
                     OliviaDbException.PreconditionFailedException.class,
@@ -76,7 +76,7 @@ class TxnRetryTest {
                                 return null;
                             },
                             2));
-            assertEquals(3, requests.get(), "a version read afresh by each run is a new request");
+            assertEquals(1, requests.get(), "a version the run did not read, whatever it is");
             requests.set(0);
             assertThrows(
                     java.util.concurrent.ExecutionException.class,

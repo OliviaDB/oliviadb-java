@@ -10,7 +10,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-dli</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
   <name>OliviaDB DL/I for Java</name>
   <description>DL/I calls from Java on OliviaDB: schedule programs on DBD/PSB definitions and make GU, GN, ISRT, REPL, DLET and the other calls; contains the native library liboliviadb_dli_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
@@ -41,14 +41,25 @@
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>6.1.3</version><scope>test</scope></dependency>
   </dependencies>
   <build>
+    <!-- The test jar is published too and carries LICENSE and NOTICE as every jar does (OliviaDB/oliviadb#1081). -->
+    <testResources>
+      <testResource><directory>src/test/resources</directory></testResource>
+      <testResource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></testResource>
+    </testResources>
     <resources>
       <resource><directory>${project.basedir}/src/main/resources</directory></resource>
       <resource><directory>${oliviadb.natives}</directory><targetPath>native</targetPath></resource>
-      <resource><directory>${project.basedir}</directory><includes><include>NOTICE-NATIVE.md</include><include>THIRD_PARTY-NATIVE.md</include></includes><targetPath>META-INF</targetPath></resource>
+      <resource><directory>${project.basedir}</directory><includes><include>NOTICE-NATIVE.md</include><include>THIRD_PARTY-NATIVE.md</include><include>COPYRIGHT-rust-std.html</include></includes><targetPath>META-INF</targetPath></resource>
       <!-- Apache-2.0 4(a) and 4(d) (OliviaDB/oliviadb#953). -->
       <resource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></resource>
     </resources>
     <plugins>
+      <!-- Outside the release profile, so that it also holds for a jar-no-fork named on the command line (release.yml). -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-source-plugin</artifactId><version>3.4.0</version>
+        <!-- The sources jar carries the sources, not the native libraries (12.9 MB: OliviaDB/oliviadb#544). -->
+        <configuration><excludes><exclude>**/*.so</exclude><exclude>**/*.dylib</exclude><exclude>**/*.dll</exclude></excludes></configuration>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version>
         <configuration>
@@ -77,13 +88,13 @@
                run on. The loader finds the library on the class path whichever jar holds it. -->
           <execution>
             <id>slim</id><phase>package</phase><goals><goal>jar</goal></goals>
-            <configuration><classifier>slim</classifier><excludes><exclude>native/**</exclude><exclude>META-INF/NOTICE-NATIVE.md</exclude><exclude>META-INF/THIRD_PARTY-NATIVE.md</exclude></excludes></configuration>
+            <configuration><classifier>slim</classifier><excludes><exclude>native/**</exclude><exclude>META-INF/NOTICE-NATIVE.md</exclude><exclude>META-INF/THIRD_PARTY-NATIVE.md</exclude><exclude>META-INF/COPYRIGHT-rust-std.html</exclude></excludes></configuration>
           </execution>
           <execution>
             <id>native-linux-x86_64</id><phase>package</phase><goals><goal>jar</goal></goals>
             <configuration>
               <classifier>linux-x86_64</classifier><skipIfEmpty>true</skipIfEmpty>
-              <includes><include>native/linux-x86_64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
+              <includes><include>native/linux-x86_64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/COPYRIGHT-rust-std.html</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
               <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.linux_x86_64</Automatic-Module-Name></manifestEntries></archive>
             </configuration>
           </execution>
@@ -91,7 +102,7 @@
             <id>native-linux-aarch64</id><phase>package</phase><goals><goal>jar</goal></goals>
             <configuration>
               <classifier>linux-aarch64</classifier><skipIfEmpty>true</skipIfEmpty>
-              <includes><include>native/linux-aarch64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
+              <includes><include>native/linux-aarch64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/COPYRIGHT-rust-std.html</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
               <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.linux_aarch64</Automatic-Module-Name></manifestEntries></archive>
             </configuration>
           </execution>
@@ -99,7 +110,7 @@
             <id>native-macos-aarch64</id><phase>package</phase><goals><goal>jar</goal></goals>
             <configuration>
               <classifier>macos-aarch64</classifier><skipIfEmpty>true</skipIfEmpty>
-              <includes><include>native/macos-aarch64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
+              <includes><include>native/macos-aarch64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/COPYRIGHT-rust-std.html</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
               <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.macos_aarch64</Automatic-Module-Name></manifestEntries></archive>
             </configuration>
           </execution>
@@ -107,7 +118,7 @@
             <id>native-macos-x86_64</id><phase>package</phase><goals><goal>jar</goal></goals>
             <configuration>
               <classifier>macos-x86_64</classifier><skipIfEmpty>true</skipIfEmpty>
-              <includes><include>native/macos-x86_64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
+              <includes><include>native/macos-x86_64/**</include><include>META-INF/NOTICE-NATIVE.md</include><include>META-INF/THIRD_PARTY-NATIVE.md</include><include>META-INF/COPYRIGHT-rust-std.html</include><include>META-INF/LICENSE</include><include>META-INF/NOTICE</include></includes>
               <archive><manifestEntries><Automatic-Module-Name>com.oliviadb.dli.natives.macos_x86_64</Automatic-Module-Name></manifestEntries></archive>
             </configuration>
           </execution>
@@ -120,6 +131,16 @@
       <id>release</id>
       <build>
         <plugins>
+          <!-- The javadoc jar is the content of this directory: the licence text and the NOTICE go in too (OliviaDB/oliviadb#1081). -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions><execution><id>javadoc-licence</id><phase>prepare-package</phase><goals><goal>copy-resources</goal></goals><configuration>
+              <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
+              <resources><resource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes></resource></resources>
+            </configuration></execution></executions>
+          </plugin>
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>

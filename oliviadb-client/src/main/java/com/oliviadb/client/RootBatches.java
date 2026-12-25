@@ -89,12 +89,13 @@ public final class RootBatches {
                 out.add(new Result(r[0], r[1], true, e));
                 failed = true;
             } catch (RuntimeException e) {
-                // A transaction above the profile's bound (413 txn-too-large, nothing applied;
-                // OliviaDB/oliviadb#269) is sent again in halves, down to one operation.
+                // A transaction above the profile's bound (413 txn-too-large; OliviaDB/oliviadb#269) or a
+                // request above the server's size limit (413 body-too-large; #1122) applied nothing and
+                // is sent again in halves, down to one operation.
                 if (r[1] - r[0] > 1
                         && e instanceof OliviaDbException x
                         && x.status() == 413
-                        && x.type().endsWith("txn-too-large")) {
+                        && (x.type().endsWith("txn-too-large") || x.type().endsWith("body-too-large"))) {
                     int mid = r[0] + (r[1] - r[0] + 1) / 2;
                     todo.add(0, new int[] {mid, r[1]});
                     todo.add(0, new int[] {r[0], mid});

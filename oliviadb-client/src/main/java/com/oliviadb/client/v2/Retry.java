@@ -9,7 +9,10 @@ import java.util.function.Consumer;
  * Attempt} before any I/O and only the controller makes one, so a lower layer cannot send behind its
  * back. The controller counts every send (the first too), keeps one deadline over all attempts and
  * waits, and never sleeps past it. A write whose outcome is unknown is never sent again.
+ *
+ * @deprecated since 0.7.0: no client call uses it (a v2 call is sent once, a keyed one again under its key); it goes in 0.8
  */
+@Deprecated(since = "0.7.0", forRemoval = true)
 public final class Retry {
     private Retry() {}
 

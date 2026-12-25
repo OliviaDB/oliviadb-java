@@ -371,6 +371,7 @@ public class LiveServerTest {
             NativePool pool = NativePool.tls(
                             List.of(s.nativeAddr), s.tls(), "token", System.getenv("OLIVIADB_API_KEY"), 1)
                     .backoff(Duration.ofMillis(50), Duration.ofMillis(400))
+                    .retry(Duration.ZERO, 0) // one attempt per call: the waits between connects are measured
                     .onReconnect(events::add);
             var ok = JSON.createObjectNode();
             ok.putObject("fields").put("label", "before").put("count", 1);

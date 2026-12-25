@@ -8,7 +8,8 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * A field with its number (its identity: never reused for another type). The type is written out
+ * A field. Its number (its identity: never reused for another type) may be left out: {@code oliviadb}
+ * then keeps it in the schema's {@code .lock} file, and a renamed field says {@link #renamedFrom()}. The type is written out
  * ({@code "string(80)"}, {@code "decimal(18,2)"}, {@code "bytes(16)"}, {@code "ref Branch"}); it is
  * inferred only where Java's type says all of it: {@code boolean}, {@code short}/{@code int}/{@code long}
  * (int16/int32/int64), {@code byte} (int8), {@code double}, {@code LocalDate} (date), {@code Instant}
@@ -22,7 +23,11 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.FIELD, ElementType.RECORD_COMPONENT})
 public @interface Field {
-    int number();
+    /** 0 (the default): not written. */
+    int number() default 0;
+
+    /** {@code renamed from}: the field's former names. */
+    String[] renamedFrom() default {};
 
     String type() default "";
 

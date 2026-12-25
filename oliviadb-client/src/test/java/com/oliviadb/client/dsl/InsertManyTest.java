@@ -34,6 +34,7 @@ class InsertManyTest {
     /** A node that refuses (409) the transaction that holds {@code failOn}. */
     private Db db(String failOn) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
         server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         server.createContext("/", x -> {
             String body = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -86,6 +87,41 @@ class InsertManyTest {
         assertEquals(25, r.inserted());
     }
 
+    /**
+     * OliviaDB/oliviadb#1122: the server limits a request body to 1 MiB (413 body-too-large,
+     * nothing applied). 20 nodes of 90 KB are 1.8 MB: halved, all are stored.
+     */
+    @Test
+    void aChunkAboveTheRequestSizeLimitIsHalved() throws Exception {
+        List<Integer> sent = new CopyOnWriteArrayList<>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
+        server.createContext("/", x -> {
+            String body = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            int n = body.split("\"op\":\"insert\"", -1).length - 1;
+            sent.add(n);
+            boolean large = n * 90_000 > 1 << 20;
+            String answer = large
+                    ? "{\"type\":\"https://olivia-db.com/problems/body-too-large\",\"title\":\"too large\","
+                            + "\"status\":413,\"retryable\":false}"
+                    : "{\"version\":1,\"results\":[]}";
+            byte[] b = answer.getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            x.sendResponseHeaders(large ? 413 : 200, b.length);
+            x.getResponseBody().write(b);
+            x.close();
+        });
+        server.start();
+        Db db = new HttpDb(OliviaDbClient.builder(
+                        URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                .apiKey("k")
+                .retries(0)
+                .build());
+        InsertedMany r = db.insertMany(COLL, items(20), 100, 1);
+        assertEquals(List.of(20, 10, 10), sent);
+        assertEquals(20, r.inserted());
+    }
+
     @Test
     void inOrderTheFirstFailedChunkStopsTheRest() throws Exception {
         Db db = db("\"Account/A-10\"");
@@ -119,6 +155,7 @@ class InsertManyTest {
     /** A node that refuses (403) a transaction that writes more than one root, as {@code txn scope aggregate}. */
     private Db scopeAggregate() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
         server.createContext("/", x -> {
             String body = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             bodies.add(body);

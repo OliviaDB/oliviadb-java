@@ -9,6 +9,7 @@ import com.oliviadb.client.NativeClient;
 import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.client.OliviaDbException;
 import com.oliviadb.client.RootBatches;
+import com.oliviadb.client.Snapshot;
 import com.oliviadb.client.internal.Async;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -120,10 +121,9 @@ public class Db {
 
     /**
      * A listing filtered by field values: {@code db.list(Entries, w -> w.memo("m"))}. The page
-     * holds the matches among the {@code limit} nodes <b>examined</b>, and its {@code next}
-     * continues behind the last one examined, also when none matched (native-protocol.md 4.6).
-     * A page can therefore be empty and still have a {@code next}: stop on {@code next() == null},
-     * never on an empty {@code nodes()} ({@code all()} and {@code pages()} do that for you).
+     * holds at most {@code limit} <b>matches</b>; it can hold fewer, even none, and still have a
+     * {@code next} (native-protocol.md 4.6): stop on {@code next() == null}, never on an empty
+     * {@code nodes()} ({@code all()} and {@code pages()} do that for you).
      */
     public <M, W extends Where, C extends CanFilter<W> & CollPath<M, ?>> ListReq<M> list(
             C c, java.util.function.UnaryOperator<W> where) {
@@ -204,7 +204,7 @@ public class Db {
         public long count() {
             Map<String, String> q = new LinkedHashMap<>(params);
             q.remove("after");
-            PinnedWalk walk = new PinnedWalk(q);
+            PinnedWalk walk = new PinnedWalk(q, false);
             long total = 0;
             while (true) {
                 JsonNode v = walk.count(conn, true, k.index());
@@ -420,6 +420,129 @@ public class Db {
         return commit(t);
     }
 
+    /**
+     * One-node writes under an idempotency key: {@code db.idempotent(key).insert(..)}. A repeat of the write under
+     * the key answers the stored result ({@code Written.replayed()}) and writes nothing, and a request that got no
+     * answer is sent again under it. One key is one write: another write under it is refused (409
+     * {@code idempotency-conflict}). OliviaDB/oliviadb#322.
+     *
+     * @param idempotencyKey 1 to 255 characters; printable ASCII over HTTP
+     */
+    public Keyed idempotent(String idempotencyKey) {
+        Txn.checkKey(idempotencyKey);
+        return new Keyed(idempotencyKey);
+    }
+
+    /**
+     * One-node writes under a transaction handle the caller made and stored before the call (capability
+     * {@code txn.id}): {@code db.withTxnId(TxnId.create("Customer/C1")).update(..)}. Without it every write
+     * without an idempotency key gets a fresh handle of the client's own. One handle is one write.
+     *
+     * @param txnId the handle
+     */
+    public Handled withTxnId(String txnId) {
+        return new Handled(java.util.Objects.requireNonNull(txnId));
+    }
+
+    /**
+     * What became of the write with this handle: {@code state} {@code committed}, {@code refused} or {@code
+     * never}. {@code never} closes the handle: a first request still on its way is then refused. A retryable
+     * conflict ({@code in-progress}), a 503 or a 504 is no outcome: ask again.
+     */
+    public JsonNode outcome(String txnId) {
+        return conn.txn(Conn.object().put("lookup", true).put("txn_id", java.util.Objects.requireNonNull(txnId)));
+    }
+
+    /** The one-node writes under one transaction handle ({@link Db#withTxnId}). */
+    public final class Handled {
+        private final String id;
+
+        private Handled(String id) {
+            this.id = id;
+        }
+
+        public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n) {
+            return insert(c, n, null);
+        }
+
+        public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n, Position position) {
+            InsertOp op = insertOp(c, n, position);
+            return written(conn.writeHandled("POST", op.path(), op.body(), id));
+        }
+
+        public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> Written put(
+                P path, C collection, N node) {
+            Txn t = begin();
+            t.txnId(id);
+            t.put(path, collection, node);
+            return commit(t);
+        }
+
+        public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
+            return written(conn.writeHandled("PATCH", stable(p), patch.body(p.type()), id));
+        }
+
+        public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written update(P p, UnaryOperator<X> f) {
+            return updateWith(p, f.apply(p.patch()));
+        }
+
+        public <M, P extends CanDelete & NodePath<M>> Written delete(P p) {
+            return written(conn.writeHandled("DELETE", stable(p), Conn.object(), id));
+        }
+
+        public <M, P extends CanDelete & NodePath<M>> Written deleteIfExists(P p) {
+            Txn t = begin();
+            t.txnId(id);
+            t.deleteIfExists(p);
+            return commit(t);
+        }
+    }
+
+    /** The one-node writes under one idempotency key ({@link Db#idempotent}). */
+    public final class Keyed {
+        private final String key;
+
+        private Keyed(String key) {
+            this.key = key;
+        }
+
+        public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n) {
+            return insert(c, n, null);
+        }
+
+        public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n, Position position) {
+            InsertOp op = insertOp(c, n, position);
+            return written(conn.write("POST", op.path(), op.body(), key));
+        }
+
+        public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> Written put(
+                P path, C collection, N node) {
+            Txn t = begin();
+            t.idempotencyKey(key);
+            t.put(path, collection, node);
+            return commit(t);
+        }
+
+        public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
+            return written(conn.write("PATCH", stable(p), patch.body(p.type()), key));
+        }
+
+        public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written update(P p, UnaryOperator<X> f) {
+            return updateWith(p, f.apply(p.patch()));
+        }
+
+        public <M, P extends CanDelete & NodePath<M>> Written delete(P p) {
+            return written(conn.write("DELETE", stable(p), Conn.object(), key));
+        }
+
+        public <M, P extends CanDelete & NodePath<M>> Written deleteIfExists(P p) {
+            Txn t = begin();
+            t.idempotencyKey(key);
+            t.deleteIfExists(p);
+            return commit(t);
+        }
+    }
+
     /** A node of any type, by an untyped path. */
     public UntypedGet getUntyped(Path p) {
         return new UntypedGet(conn, p);
@@ -458,10 +581,20 @@ public class Db {
         return resolve(t, conn.txn(txnBody(t)));
     }
 
+    static ObjectNode txnBodyOf(Txn t) {
+        return txnBody(t);
+    }
+
     private static ObjectNode txnBody(Txn t) {
         ObjectNode body = Conn.object();
         ArrayNode ops = body.putArray("ops");
         t.ops.forEach(ops::add);
+        if (t.idempotencyKey() != null) {
+            body.put("idempotency_key", t.idempotencyKey());
+        }
+        if (t.txnId() != null) {
+            body.put("txn_id", t.txnId());
+        }
         return body;
     }
 
@@ -505,14 +638,65 @@ public class Db {
     }
 
     /**
+     * The stored result of the transaction sent under {@code idempotencyKey}, without writing (spec
+     * {@code schema.md} 6.4): empty when no request with the key has committed, so sending it is safe;
+     * a retryable {@code ConflictException} (409 {@code in-progress}) while one is running. Ask before
+     * building a transaction from data you read. Needs a server of 0.7 or later.
+     *
+     * @param idempotencyKey 1 to 255 characters
+     * @return the stored result, {@code replayed()} true
+     */
+    public java.util.Optional<Written> txnResult(String idempotencyKey) {
+        Txn.checkKey(idempotencyKey);
+        ObjectNode body = Conn.object().put("idempotency_key", idempotencyKey).put("lookup", true);
+        try {
+            return java.util.Optional.of(written(conn.txn(body)));
+        } catch (OliviaDbException.NotFoundException e) {
+            return java.util.Optional.empty();
+        } catch (OliviaDbException.InvalidRequestException e) {
+            throw lookupRefused(e);
+        }
+    }
+
+    /** A server before 0.7 does not know {@code lookup}: it reads a transaction without operations. */
+    static OliviaDbException lookupRefused(OliviaDbException e) {
+        if (!e.problem().path("detail").asText().startsWith("ops:")) {
+            return e;
+        }
+        ObjectNode problem = ((ObjectNode) e.problem().deepCopy())
+                .put("detail", "txnResult needs a server of 0.7 or later (capability txn.idempotency-lookup)");
+        return new OliviaDbException.NotSupportedException(e.status(), problem);
+    }
+
+    /** {@link #txnResult} without blocking the caller. */
+    public CompletableFuture<java.util.Optional<Written>> txnResultAsync(String idempotencyKey) {
+        Txn.checkKey(idempotencyKey);
+        ObjectNode body = Conn.object().put("idempotency_key", idempotencyKey).put("lookup", true);
+        return conn.txnAsync(body).handle((answer, failed) -> {
+            if (failed == null) {
+                return java.util.Optional.of(written(answer));
+            }
+            Throwable cause = Async.cause(failed);
+            if (cause instanceof OliviaDbException.NotFoundException) {
+                return java.util.Optional.empty();
+            }
+            if (cause instanceof OliviaDbException.InvalidRequestException invalid) {
+                throw lookupRefused(invalid);
+            }
+            throw new java.util.concurrent.CompletionException(cause);
+        });
+    }
+
+    /**
      * Operations as one transaction, all or none: {@code f} collects them (reads in it are sent at
-     * once), then they are sent as one {@code POST /v1/txn}. A failed {@code unchangedSince} or
-     * {@code updateChecked} can run {@code f} again, at most {@link #TXN_RETRIES} times, so {@code f}
+     * once), then they are sent as one {@code POST /v1/txn}. A 412 for a version this run read itself
+     * ({@code t.read}, {@code t.updateChecked}, or {@code t.get} with the version given to {@code
+     * unchangedSince}) runs {@code f} again, at most {@link #TXN_RETRIES} times, so {@code f}
      * <b>may run more than once</b> ({@link Txn#attempt()} is the number of the run): keep side
      * effects (mail, files, metrics) out of it and do them after {@code txn} returns; {@code
-     * txnValue(f, retries)} sets the count ({@code 0}: one run, never again). When {@code f} builds the
-     * same operations as the run that was refused (the version it gave {@code unchangedSince} is the
-     * caller's, not one it read) the 412 is thrown at once: the same request cannot succeed. A 503
+     * txnValue(f, retries)} sets the count ({@code 0}: one run, never again). A stale version that
+     * the caller gave, or that {@code f} read outside {@code t}, is thrown at once and {@code f} is
+     * not run again: it would be as stale the next time (OliviaDB/oliviadb#351). A 503
      * busy (not carried out) is sent again for up to 10 s. {@link Txn#get} is a plain read, not part
      * of the transaction. A failed field check is returned without retrying. No operations return a write with version zero
      * and no results, without contacting the server.
@@ -537,7 +721,8 @@ public class Db {
 
     /**
      * Collect and commit a transaction with at most {@code retries} additional attempts
-     * (zero disables retries). Retries after an unchanged precondition use a short jittered delay.
+     * (zero disables retries). Before the k-th retry after an unchanged precondition the call waits a random time of
+     * 1 ms to min(20 * 2^(k-1), 200) ms.
      */
     public <T> Written.Done<T> txnValue(java.util.function.Function<Txn, T> f, int retries) {
         if (retries < 0) {
@@ -560,13 +745,13 @@ public class Db {
                 long pause;
                 if (isBusy(e) && System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(busyPause) < busyUntil) {
                     // Not carried out (a worker was not free): safe to send again, also a write.
-                    pause = busyPause;
+                    pause = jittered(busyPause);
                     busyPause = Math.min(busyPause * 2, 1000);
-                } else if (remaining > 0 && retryUnchanged(t, e)) {
+                } else if (remaining > 0 && t.txnId() == null && retryUnchanged(t, e) && t.mayRunAgain(e)) {
                     remaining--;
                     refused = new ArrayList<>(t.ops);
                     refusal = e;
-                    pause = retryDelay();
+                    pause = retryDelay(retries - remaining);
                 } else {
                     throw e;
                 }
@@ -684,12 +869,15 @@ public class Db {
                         && System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(state.busyPause) < state.busyUntil) {
                     long pause = state.busyPause;
                     state.busyPause = Math.min(pause * 2, 1000);
-                    CompletableFuture.delayedExecutor(pause, TimeUnit.MILLISECONDS, executor)
+                    CompletableFuture.delayedExecutor(jittered(pause), TimeUnit.MILLISECONDS, executor)
                             .execute(() -> txnAttempt(f, retries, remaining, result, executor, state));
-                } else if (remaining > 0 && cause instanceof OliviaDbException e && retryUnchanged(t, e)) {
+                } else if (remaining > 0
+                        && cause instanceof OliviaDbException e
+                        && retryUnchanged(t, e)
+                        && t.mayRunAgain(e)) {
                     state.refused = new ArrayList<>(t.ops);
                     state.refusal = e;
-                    CompletableFuture.delayedExecutor(retryDelay(), TimeUnit.MILLISECONDS, executor)
+                    CompletableFuture.delayedExecutor(retryDelay(attempt), TimeUnit.MILLISECONDS, executor)
                             .execute(() -> txnAttempt(f, retries, remaining - 1, result, executor, state));
                 } else {
                     result.completeExceptionally(cause);
@@ -712,8 +900,19 @@ public class Db {
         }
     }
 
-    private static long retryDelay() {
-        return java.util.concurrent.ThreadLocalRandom.current().nextLong(1, 11);
+    /** A time from the upper half of {@code pause}: callers refused together do not come back together. */
+    static long jittered(long pause) {
+        return java.util.concurrent.ThreadLocalRandom.current().nextLong(pause / 2, pause + 1);
+    }
+
+    /**
+     * The pause before the {@code k}-th further run of a transaction function refused with a 412, in
+     * ms: 1 to min(20 * 2^(k-1), 200), drawn evenly, so that writers of one record do not push each
+     * other out (spec sdk-dsl.md 3, OliviaDB/oliviadb#351).
+     */
+    static long retryDelay(int k) {
+        long end = Math.min(10L << Math.min(k, 5), 200);
+        return java.util.concurrent.ThreadLocalRandom.current().nextLong(1, end + 1);
     }
 
     /** How long a transaction is sent again while the server answers 503 busy (not carried out). */
@@ -795,7 +994,8 @@ public class Db {
                 version(v),
                 path,
                 List.copyOf(results),
-                v.path("results_omitted").asBoolean(false));
+                v.path("results_omitted").asBoolean(false),
+                v.path("replayed").isBoolean() ? v.path("replayed").asBoolean() : null);
     }
 
     /** An insert's path (the collection's, with the new node's level) and body. */
@@ -818,11 +1018,16 @@ public class Db {
                 parts.add(ModelType.component(n, rc.getName()));
             }
         }
-        if (parts.size() != t.key().size()) {
+        // An `auto per_parent` last key part is the server's: the level ends with `+` (spec/schema.md 4.11).
+        int given = t.key().size() - (t.autoKey() ? 1 : 0);
+        if (parts.size() != given) {
             throw new IllegalArgumentException(n.getClass().getName() + " does not give every key part of " + t.tpath()
-                    + ": " + t.key().keySet());
+                    + ": " + t.key().keySet() + (t.autoKey() ? " (the last is assigned by the server)" : ""));
         }
         String level = parts.isEmpty() ? null : Path.levelOf(parts.toArray());
+        if (t.autoKey()) {
+            level = level == null ? "+" : level + ",+";
+        }
         ObjectNode body = Conn.object();
         body.set("fields", ModelType.encode(t.decl(), newFields(t, n), Conn.object(), true, clearNulls));
         JsonNode pos = position == null ? null : position.json(level);
@@ -890,6 +1095,12 @@ public class Db {
         /** At a version. */
         public Get<M> asOf(long v) {
             params.put("as_of", Long.toUnsignedString(v));
+            return this;
+        }
+
+        /** At a time: the newest state at or before that moment (spec native-protocol.md 4.10; OliviaDB/oliviadb#325). */
+        public Get<M> asOf(java.time.Instant t) {
+            params.put("as_of", java.util.Objects.requireNonNull(t, "asOf").toString());
             return this;
         }
 
@@ -1001,6 +1212,12 @@ public class Db {
             return this;
         }
 
+        /** At a time: the newest state at or before that moment (OliviaDB/oliviadb#325). */
+        public BatchGet<M> asOf(java.time.Instant t) {
+            options.put("as_of", java.util.Objects.requireNonNull(t, "asOf").toString());
+            return this;
+        }
+
         @Override
         public Batch<M> send() {
             if (paths.isEmpty()) {
@@ -1065,6 +1282,13 @@ public class Db {
             super.asOf(v);
             return this;
         }
+
+        /** At a time: the newest state at or before that moment (OliviaDB/oliviadb#325). */
+        @Override
+        public TreeGet<M> asOf(java.time.Instant t) {
+            super.asOf(t);
+            return this;
+        }
     }
 
     /**
@@ -1076,17 +1300,19 @@ public class Db {
     private static final class PinnedWalk {
         private final Map<String, String> query;
         private boolean pinning;
+        private final boolean required;
 
-        PinnedWalk(Map<String, String> query) {
+        PinnedWalk(Map<String, String> query, boolean required) {
             this.query = query;
             this.pinning = !query.containsKey("as_of");
+            this.required = required;
         }
 
         JsonNode count(Conn conn, boolean lookup, String path) {
             try {
                 return conn.count(lookup, path, query);
             } catch (OliviaDbException refused) {
-                if (!pinning || !query.containsKey("as_of") || !refused.refusesAsOf()) {
+                if (required || !pinning || !query.containsKey("as_of") || !refused.refusesAsOf()) {
                     throw refused;
                 }
                 pinning = false;
@@ -1112,6 +1338,9 @@ public class Db {
 
         /** The {@code as_of} of {@link #params} may be dropped when the profile does not allow it. */
         private boolean softAsOf;
+
+        /** {@link #snapshot}. */
+        private boolean required;
 
         private final Integer grant;
 
@@ -1197,6 +1426,13 @@ public class Db {
             return this;
         }
 
+        /** At a time: the newest state at or before that moment (OliviaDB/oliviadb#325). */
+        public ListReq<M> asOf(java.time.Instant t) {
+            params.put("as_of", java.util.Objects.requireNonNull(t, "asOf").toString());
+            softAsOf = false;
+            return this;
+        }
+
         /**
          * Reads at version {@code v} when the profile allows reads as of a version, and the current
          * data when it does not ({@code as_of allowed} is missing: the server answers 403): for a
@@ -1210,7 +1446,16 @@ public class Db {
             return this;
         }
 
-        /** Keep the nodes that hold these values; {@code limit} is then the nodes examined. */
+        /**
+         * Every page and total of this listing from one state, or the server's refusal (the profile does not say
+         * {@code as_of allowed}; OliviaDB/oliviadb#324).
+         */
+        public ListReq<M> snapshot(Snapshot snapshot) {
+            required = java.util.Objects.requireNonNull(snapshot, "snapshot") == Snapshot.REQUIRED;
+            return this;
+        }
+
+        /** Keep the nodes that hold these values; {@code limit} is then the most matches of a page. */
         public ListReq<M> where(Where w) {
             if (whereType != null && !whereType.isInstance(w)) {
                 throw new IllegalArgumentException("where " + w.getClass().getName() + ": this listing of "
@@ -1227,7 +1472,7 @@ public class Db {
         public long count() {
             Map<String, String> q = new LinkedHashMap<>(params);
             q.remove("after");
-            PinnedWalk walk = new PinnedWalk(q);
+            PinnedWalk walk = new PinnedWalk(q, required);
             long total = 0;
             while (true) {
                 JsonNode v = walk.count(conn, false, path.text());
@@ -1236,6 +1481,101 @@ public class Db {
                 if (n == null || !n.isTextual()) {
                     return total;
                 }
+                walk.advance(v, n.textValue());
+            }
+        }
+
+        /**
+         * The counts of the listing per distinct value of one to four keys (a field's name, or
+         * {@link Group#month} and the like), in one read instead of a {@code count} per value: the pages are read
+         * at one version and their groups merged, so a group is never cut at a page; the groups come in the order
+         * the values first appear (OliviaDB/oliviadb#324).
+         *
+         * @param keys the grouped fields
+         * @return the groups
+         */
+        public List<Group<Void>> groupBy(String... keys) {
+            return groups(keys, null, null, (a, b) -> a);
+        }
+
+        /**
+         * {@link #groupBy} with the exact sum of an integer field per group.
+         *
+         * @param field the summed field
+         * @param keys the grouped fields
+         * @return the groups
+         */
+        public List<Group<java.math.BigInteger>> groupSum(IntegerField<M, ?> field, String... keys) {
+            return groups(
+                    keys,
+                    field.name(),
+                    v -> v.isNumber() ? v.bigIntegerValue() : new java.math.BigInteger(v.asText()),
+                    java.math.BigInteger::add);
+        }
+
+        /**
+         * {@link #groupBy} with the exact sum of a decimal field per group.
+         *
+         * @param field the summed field
+         * @param keys the grouped fields
+         * @return the groups
+         */
+        public List<Group<java.math.BigDecimal>> groupSum(DecimalField<M> field, String... keys) {
+            return groups(keys, field.name(), v -> new java.math.BigDecimal(v.asText()), java.math.BigDecimal::add);
+        }
+
+        private <S> List<Group<S>> groups(
+                String[] keys, String summed, Function<JsonNode, S> read, java.util.function.BinaryOperator<S> add) {
+            if (keys.length < 1 || keys.length > 4) {
+                throw new IllegalArgumentException("groupBy takes one to four keys, not " + keys.length);
+            }
+            if (new java.util.HashSet<>(List.of(keys)).size() != keys.length) {
+                throw new IllegalArgumentException("groupBy names a key twice");
+            }
+            Map<String, String> q = new LinkedHashMap<>(params);
+            if (!q.containsKey("limit") && grant != null) {
+                q.put("limit", Integer.toString(grant));
+            }
+            q.put("group_by", String.join(",", keys));
+            q.put("count", "true");
+            if (summed != null) {
+                q.put("aggregate", "sum:" + summed);
+            }
+            Map<JsonNode, Group<S>> merged = new LinkedHashMap<>();
+            String last = null;
+            PinnedWalk walk = new PinnedWalk(q, required);
+            while (true) {
+                JsonNode v = walk.count(conn, false, path.text());
+                if (!v.path("groups").isArray()) {
+                    throw new DecodeException("groupBy: no groups in the answer (the server lacks group_by?)");
+                }
+                for (JsonNode g : v.path("groups")) {
+                    Map<String, JsonNode> key = new LinkedHashMap<>();
+                    for (String k : keys) {
+                        key.put(k, g.path("key").path(k));
+                    }
+                    JsonNode value = g.path("aggregate").path("value");
+                    S sum = summed == null || value.isMissingNode() || value.isNull() ? null : read.apply(value);
+                    Group<S> page = new Group<>(key, g.path("count").asLong(), sum);
+                    merged.merge(
+                            g.path("key"),
+                            page,
+                            (a, b) -> new Group<>(
+                                    a.key(),
+                                    a.count() + b.count(),
+                                    a.sum() == null
+                                            ? b.sum()
+                                            : b.sum() == null ? a.sum() : add.apply(a.sum(), b.sum())));
+                }
+                JsonNode n = v.get("next");
+                if (n == null || !n.isTextual()) {
+                    return new ArrayList<>(merged.values());
+                }
+                if (n.textValue().equals(last)) {
+                    throw new DecodeException(
+                            "the groupBy's next did not advance: stopped instead of reading the same page again");
+                }
+                last = n.textValue();
                 walk.advance(v, n.textValue());
             }
         }
@@ -1327,7 +1667,7 @@ public class Db {
             q.put("aggregate", op + ":" + field);
             RuntimeException failed = null;
             String last = null;
-            PinnedWalk walk = new PinnedWalk(q);
+            PinnedWalk walk = new PinnedWalk(q, required);
             while (true) {
                 JsonNode v = walk.count(conn, false, path.text());
                 JsonNode a = v.path("aggregate");
@@ -1379,16 +1719,30 @@ public class Db {
          * scan with the options set when this method was called.
          */
         public Iterable<M> all() {
+            return walk();
+        }
+
+        /**
+         * {@link #all()} that says whether it was one state: {@code walk.oneState()} is true while every page read by
+         * its last iterator came from one state (OliviaDB/oliviadb#324).
+         */
+        public Walk<M> walk() {
             Map<String, String> initial = Map.copyOf(params);
-            return () -> new Iterator<>() {
+            boolean needed = required;
+            boolean pins = pins();
+            boolean[] one = {true};
+            Iterable<M> items = () -> new Iterator<>() {
                 private final Map<String, String> query = new LinkedHashMap<>(initial);
                 private final Set<String> seen = new HashSet<>();
                 private Iterator<M> items = List.<M>of().iterator();
                 private boolean last;
                 /** Whether the scan pins its pages to the first one's version, and may stop when refused. */
-                private boolean pinning = pins();
+                private boolean pinning = pins;
+
+                private boolean first = true;
 
                 {
+                    one[0] = true;
                     if (query.containsKey("after")) {
                         seen.add(query.get("after"));
                     }
@@ -1396,14 +1750,14 @@ public class Db {
 
                 private Page<M> read() {
                     try {
-                        return readPage(query, false);
+                        return readPage(query, false, true);
                     } catch (OliviaDbException refused) {
-                        if (!pinning || !query.containsKey("as_of") || !refused.refusesAsOf()) {
+                        if (needed || !pinning || !query.containsKey("as_of") || !refused.refusesAsOf()) {
                             throw refused;
                         }
                         pinning = false;
                         query.remove("as_of");
-                        return readPage(query, false);
+                        return readPage(query, false, false);
                     }
                 }
 
@@ -1411,6 +1765,8 @@ public class Db {
                 public boolean hasNext() {
                     while (!items.hasNext() && !last) {
                         Page<M> page = read();
+                        one[0] &= page.oneState() && (first || query.containsKey("as_of"));
+                        first = false;
                         String cursor = page.next();
                         if (cursor == null) {
                             last = true;
@@ -1435,6 +1791,17 @@ public class Db {
                         throw new NoSuchElementException();
                     }
                     return items.next();
+                }
+            };
+            return new Walk<>() {
+                @Override
+                public Iterator<M> iterator() {
+                    return items.iterator();
+                }
+
+                @Override
+                public boolean oneState() {
+                    return one[0];
                 }
             };
         }
@@ -1468,6 +1835,8 @@ public class Db {
                 private final Map<String, String> query = new LinkedHashMap<>(initial);
                 private final Set<String> seen = new HashSet<>();
                 private boolean last;
+                private boolean first = true;
+                private boolean one = true;
 
                 {
                     if (query.containsKey("after")) {
@@ -1487,7 +1856,9 @@ public class Db {
                     }
                     Page<M> page;
                     try {
-                        page = readPage(query, false);
+                        one &= first || query.containsKey("as_of");
+                        first = false;
+                        page = readPage(query, false, one);
                     } catch (RuntimeException | Error e) {
                         last = true;
                         throw e;
@@ -1522,7 +1893,7 @@ public class Db {
 
         @Override
         public Page<M> send() {
-            return readPage(params, pins());
+            return readPage(params, pins(), true);
         }
 
         @Override
@@ -1530,7 +1901,8 @@ public class Db {
             Map<String, String> query = Map.copyOf(params);
             boolean pin = pins();
             return Async.compose(
-                    conn.readAsync(path, query, true), v -> conn.decodeAsync(layouts -> page(v, layouts, query, pin)));
+                    conn.readAsync(path, query, true),
+                    v -> conn.decodeAsync(layouts -> page(v, layouts, query, pin, true)));
         }
 
         /** Whether the continuations pin the version they read the first page at (the caller named none). */
@@ -1543,18 +1915,18 @@ public class Db {
          * profile does not allow {@code as_of} makes the read again without it, then no page pins
          * (OliviaDB/oliviadb#252). An {@code as_of} the caller set is not dropped.
          */
-        private Page<M> readPage(Map<String, String> query, boolean pin) {
+        private Page<M> readPage(Map<String, String> query, boolean pin, boolean oneState) {
             Map<String, String> sent = Map.copyOf(query);
             try {
-                return page(conn.read(path, sent, true), conn::layoutFields, sent, pin);
+                return page(conn.read(path, sent, true), conn::layoutFields, sent, pin, oneState);
             } catch (OliviaDbException refused) {
-                if (!pin || !sent.containsKey("as_of") || !refused.refusesAsOf()) {
+                if (required || !pin || !sent.containsKey("as_of") || !refused.refusesAsOf()) {
                     throw refused;
                 }
                 Map<String, String> current = new LinkedHashMap<>(sent);
                 current.remove("as_of");
                 Map<String, String> unpinned = Map.copyOf(current);
-                return page(conn.read(path, unpinned, true), conn::layoutFields, unpinned, false);
+                return page(conn.read(path, unpinned, true), conn::layoutFields, unpinned, false, false);
             }
         }
 
@@ -1563,7 +1935,8 @@ public class Db {
                 JsonNode v,
                 Function<String, List<ModelType.Numbered>> layouts,
                 Map<String, String> query,
-                boolean pin) {
+                boolean pin,
+                boolean oneState) {
             List<M> nodes = new ArrayList<>();
             for (JsonNode n : v.path("nodes")) {
                 nodes.add(decode.apply(n, layouts));
@@ -1571,14 +1944,15 @@ public class Db {
             JsonNode next = v.get("next");
             String cursor = next != null && next.isTextual() ? next.textValue() : null;
             long version = version(v);
-            return new Page<>(List.copyOf(nodes), cursor, version, () -> {
+            Supplier<Page<M>> more = () -> {
                 Map<String, String> following = new LinkedHashMap<>(query);
                 following.put("after", cursor);
                 if (pin) {
                     following.putIfAbsent("as_of", Long.toUnsignedString(version));
                 }
-                return readPage(following, pin);
-            });
+                return readPage(following, pin, oneState && following.containsKey("as_of"));
+            };
+            return new Page<>(List.copyOf(nodes), cursor, version, more, oneState);
         }
     }
 
@@ -1637,6 +2011,8 @@ public class Db {
         final Conn conn;
         final List<CanWatch<C>> paths;
         String from = "now";
+        int buffer = NativeClient.CHANGE_CREDIT;
+        java.time.Duration poll = ChangeStream.POLL;
 
         Watched(Conn conn, List<CanWatch<C>> paths) {
             // A level %2A is the key "*" as a literal, which no wildcard grant matches: the
@@ -1655,9 +2031,20 @@ public class Db {
             this.paths = paths;
         }
 
-        Map<String, ModelType<? extends C>> types() {
-            Map<String, ModelType<? extends C>> t = new LinkedHashMap<>();
-            paths.forEach(p -> t.putAll(p.watchTypes()));
+        void buffered(int n) {
+            if (n < 1) {
+                throw new IllegalArgumentException("change buffer must be positive");
+            }
+            buffer = n;
+        }
+
+        ChangeStream<C> open() {
+            return new ChangeStream<>(conn, texts(), from, buffer, poll, types());
+        }
+
+        Map<String, CanWatch.Decoder<? extends C>> types() {
+            Map<String, CanWatch.Decoder<? extends C>> t = new LinkedHashMap<>();
+            paths.forEach(p -> t.putAll(p.watchDecoders()));
             return t;
         }
 
@@ -1667,9 +2054,9 @@ public class Db {
     }
 
     /**
-     * A watch of the change stream over HTTP ({@link HttpDb#watch}): {@link #send} reads one batch.
-     * The native protocol streams instead ({@link NativeDb#watch}); there is no {@code send} there,
-     * so a batch over a native connection does not compile.
+     * A watch of the change stream over HTTP ({@link HttpDb#watch}): {@link #stream} delivers the
+     * changes as they come, {@link #send} reads one batch. There is no {@code send} over the native
+     * protocol ({@link NativeDb#watch}), so a batch over a native connection does not compile.
      */
     public static final class WatchReq<C> extends Watched<C> implements Request<Changes<C>> {
         private Integer limit;
@@ -1687,6 +2074,27 @@ public class Db {
         public WatchReq<C> from(String position) {
             this.from = position;
             return this;
+        }
+
+        /** The most records a {@link #stream} holds that have not been taken (default 256). */
+        public WatchReq<C> buffer(int records) {
+            buffered(records);
+            return this;
+        }
+
+        /** The wait of a {@link #stream} after an empty answer (default 500 ms). */
+        public WatchReq<C> poll(java.time.Duration wait) {
+            this.poll = wait;
+            return this;
+        }
+
+        /**
+         * The changes as they come, until the stream is closed: the same stream as over the native
+         * protocol (spec {@code sdk-dsl.md} 8), here a paged pull of {@code GET /v1/changes} that the
+         * server holds nothing for. It returns when the start is fixed.
+         */
+        public ChangeStream<C> stream() {
+            return open();
         }
 
         public WatchReq<C> limit(int n) {
@@ -1735,19 +2143,21 @@ public class Db {
         }
 
         private Changes<C> batch(
-                JsonNode v, Map<String, ModelType<? extends C>> t, Function<String, List<ModelType.Numbered>> layouts) {
+                JsonNode v,
+                Map<String, CanWatch.Decoder<? extends C>> t,
+                Function<String, List<ModelType.Numbered>> layouts) {
             List<Change<C>> out = new ArrayList<>();
             for (JsonNode c : v.path("changes")) {
-                out.add(Change.of(c, t, layouts));
+                out.add(Change.read(c, t, layouts));
             }
             return new Changes<>(List.copyOf(out), v.path("position").asText(""));
         }
     }
 
     /**
-     * A watch of the change stream over the native protocol ({@link NativeDb#watch}): {@link
-     * #stream} delivers the changes as they come. Over HTTP, read batches with {@link
-     * HttpDb#watch}; there is no {@code stream} there, so it does not compile.
+     * A watch of the change stream over the native protocol ({@link NativeDb#watch}, and the version
+     * 2 handle's {@code changes} on either transport): {@link #stream} delivers the changes as they
+     * come.
      */
     public static final class StreamReq<C> extends Watched<C> {
         StreamReq(Conn conn, List<CanWatch<C>> paths) {
@@ -1765,60 +2175,153 @@ public class Db {
             return this;
         }
 
-        /** A cold publisher of changes, buffered up to {@link NativeClient#CHANGE_BUFFER} frames. */
+        /** A cold publisher of changes, holding at most {@link NativeClient#CHANGE_CREDIT}. */
         public java.util.concurrent.Flow.Publisher<Change<C>> publisher() {
-            return publisher(NativeClient.CHANGE_BUFFER);
+            return publisher(NativeClient.CHANGE_CREDIT);
         }
 
         /**
-         * Each subscription opens its own watch with the current options. The client delivers
-         * only requested items and cancels with an error on buffer overflow; resume from the
-         * last delivered position explicitly. Cancelling never cancels other streams.
+         * Each subscription opens its own stream with the current options and delivers the changes
+         * as they are requested; at most {@code capacity} are held. It is the stream of {@link
+         * #stream}: it resumes by itself and fails with {@code PositionExpiredException} when the
+         * changes after its position are gone. Cancelling never cancels other streams.
          */
         public java.util.concurrent.Flow.Publisher<Change<C>> publisher(int capacity) {
+            if (capacity < 1) {
+                throw new IllegalArgumentException("change buffer capacity must be positive");
+            }
             var models = types();
-            return conn.publisher(texts(), from, capacity, raw -> Change.of(raw.toJson(), models, conn::layoutFields));
+            var watchPaths = texts();
+            String start = from;
+            var wait = poll;
+            return ChangeTail.publisher(() -> new ChangeStream<>(conn, watchPaths, start, capacity, wait, models));
         }
 
-        /** The changes as they come, until the stream is closed (it is then cancelled). */
+        /** The most records a {@link #stream} holds that have not been taken (default 256). */
+        public StreamReq<C> buffer(int records) {
+            buffered(records);
+            return this;
+        }
+
+        /** Over HTTP, the wait of a {@link #stream} after an empty answer (default 500 ms). */
+        public StreamReq<C> poll(java.time.Duration wait) {
+            this.poll = wait;
+            return this;
+        }
+
+        /**
+         * The changes as they come, until the stream is closed (spec {@code sdk-dsl.md} 8). It
+         * returns when the server has fixed the start.
+         */
         public ChangeStream<C> stream() {
-            return new ChangeStream<>(conn.stream(texts(), from), types(), conn::layoutFields);
+            return open();
         }
     }
 
-    /** The change stream over the native protocol. */
+    /**
+     * A change stream, the same over HTTP and the native protocol (spec {@code sdk-dsl.md} 8). The
+     * reader's pace is the only flow control: at most {@code buffer} records are held that have not
+     * been taken, and none is dropped. It has a {@link #position}, resumes by itself after {@code
+     * stream-paused}, a lost connection and a busy or stopping server, and fails with {@link
+     * OliviaDbException.PositionExpiredException} when the changes after its position are no longer
+     * kept. Read by one thread; {@link #close} may be called by any and ends a waiting {@code
+     * hasNext}.
+     */
     public static final class ChangeStream<C> implements Iterator<Change<C>>, Iterable<Change<C>>, AutoCloseable {
-        private final NativeClient.Changes inner;
-        private final Map<String, ModelType<? extends C>> types;
-        private final java.util.function.Function<String, List<ModelType.Numbered>> layouts;
+        static final java.time.Duration POLL = java.time.Duration.ofMillis(500);
+        /** Failures in a row, without a record, after which the stream gives up. */
+        private static final int RESUME_ATTEMPTS = 5;
+
+        private final Conn conn;
+        private final List<String> paths;
+        private final int buffer;
+        private final java.time.Duration poll;
+        private final Map<String, CanWatch.Decoder<? extends C>> types;
+        private final Object closing = new Object();
+        private volatile boolean closed;
+        private volatile NativeClient.Changes nat;
+        private final java.util.ArrayDeque<JsonNode> page = new java.util.ArrayDeque<>();
+        /** Where the next batch of the HTTP pull starts; null before the first. */
+        private String next;
+
+        private final String start;
+        private String position;
+        private Change<C> pending;
+        private int failures;
 
         ChangeStream(
-                NativeClient.Changes inner,
-                Map<String, ModelType<? extends C>> types,
-                java.util.function.Function<String, List<ModelType.Numbered>> layouts) {
-            this.inner = inner;
+                Conn conn,
+                List<String> paths,
+                String from,
+                int buffer,
+                java.time.Duration poll,
+                Map<String, CanWatch.Decoder<? extends C>> types) {
+            this.conn = conn;
+            this.paths = paths;
+            this.buffer = buffer;
+            this.poll = poll;
             this.types = types;
-            this.layouts = layouts;
+            boolean named = !"now".equals(from) && !"start".equals(from);
+            this.position = named ? from : null;
+            try {
+                if (conn.isNative()) {
+                    nat = conn.stream(paths, from, buffer);
+                    this.start = nat.startPosition().orElse(null);
+                } else {
+                    next = from;
+                    read();
+                    this.start = "now".equals(from) ? next : from;
+                }
+            } catch (OliviaDbException e) {
+                throw (RuntimeException) named(e, position);
+            }
+            if (position == null && !"start".equals(start)) {
+                position = start;
+            }
         }
 
         /**
          * The position the stream starts after, as the server fixed it before {@code stream()}
          * returned (OliviaDB/oliviadb#379): a write made after the call is on the stream, and the
-         * position is usable as {@code from} of a later stream. Empty against a server older than
-         * 0.6 that does not say; a write made right after the call may then fall before the start.
+         * position is usable as {@code from} of a later stream. Empty over the native protocol
+         * against a server older than 0.6 that does not say; a write made right after the call may
+         * then fall before the start.
          */
         public java.util.Optional<String> startPosition() {
-            return inner.startPosition();
+            return java.util.Optional.ofNullable(start);
         }
 
         /** Whether the server acknowledged the start ({@link #startPosition()} is present). */
         public boolean startConfirmed() {
-            return inner.startConfirmed();
+            return start != null;
+        }
+
+        /**
+         * The position after the last change taken (before the first, the start): a stream opened
+         * {@code from} it continues with exactly the changes after it.
+         */
+        public java.util.Optional<String> position() {
+            return java.util.Optional.ofNullable(position);
         }
 
         @Override
         public boolean hasNext() {
-            return inner.hasNext();
+            while (pending == null && !closed) {
+                try {
+                    JsonNode record = record();
+                    if (record == null) {
+                        close();
+                        break;
+                    }
+                    pending = Change.read(record, types, conn::layoutFields);
+                    failures = 0;
+                } catch (OliviaDbException | java.io.UncheckedIOException e) {
+                    if (!closed) {
+                        cutOff(e);
+                    }
+                }
+            }
+            return pending != null && !closed;
         }
 
         /** The open stream is its own iterator; it cannot be traversed a second time. */
@@ -1834,12 +2337,120 @@ public class Db {
 
         @Override
         public Change<C> next() {
-            return Change.of(inner.next().toJson(), types, layouts);
+            if (!hasNext()) {
+                throw new java.util.NoSuchElementException();
+            }
+            Change<C> c = pending;
+            pending = null;
+            if (c.position() != null && !c.position().isEmpty()) {
+                position = c.position();
+            }
+            return c;
         }
 
         @Override
         public void close() {
-            inner.close();
+            synchronized (closing) {
+                closed = true;
+                closing.notifyAll();
+            }
+            NativeClient.Changes open = nat;
+            if (open != null) {
+                open.close();
+            }
+        }
+
+        /** The next record; null when the stream has ended. */
+        private JsonNode record() {
+            if (conn.isNative()) {
+                if (nat == null) {
+                    nat = conn.stream(paths, position, buffer);
+                    if (closed) {
+                        nat.close();
+                        return null;
+                    }
+                }
+                return nat.hasNext() ? nat.next().toJson() : null;
+            }
+            boolean empty = false;
+            while (page.isEmpty()) {
+                if (empty) {
+                    pause(poll.toMillis());
+                }
+                if (closed) {
+                    return null;
+                }
+                read();
+                empty = page.isEmpty();
+            }
+            return page.removeFirst();
+        }
+
+        private void read() {
+            JsonNode v = conn.changes(paths, next, Math.min(buffer, 1000));
+            if (!v.path("changes").isArray() || !v.path("position").isTextual()) {
+                throw new DecodeException("a batch of changes without its changes and position");
+            }
+            v.path("changes").forEach(page::add);
+            next = v.path("position").asText();
+        }
+
+        private void pause(long ms) {
+            synchronized (closing) {
+                long until = System.nanoTime() + ms * 1_000_000;
+                long left = ms;
+                while (!closed && left > 0) {
+                    try {
+                        closing.wait(left);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                    left = (until - System.nanoTime()) / 1_000_000;
+                }
+            }
+        }
+
+        /**
+         * Returns when the stream is to be opened again from its position ({@code stream-paused},
+         * {@code busy}, {@code shutting-down} and a lost connection), else ends it with the error.
+         */
+        private void cutOff(RuntimeException e) {
+            boolean lost = e instanceof java.io.UncheckedIOException
+                    || e instanceof OliviaDbException.UnavailableException u
+                            && (u.retryable() || u instanceof OliviaDbException.ConnectionClosedException);
+            if (!lost || position == null || failures >= RESUME_ATTEMPTS) {
+                close();
+                throw (RuntimeException) named(e, position);
+            }
+            // `stream-paused` names the position after the last record it sent, all of which have been
+            // taken: records the caller may not see are passed over.
+            if (e instanceof OliviaDbException x && x.problem().path("position").isTextual()) {
+                position = x.problem().path("position").asText();
+            }
+            if (nat != null) {
+                nat.close();
+                nat = null;
+            }
+            page.clear();
+            next = position;
+            failures++;
+            pause(50L << failures);
+        }
+
+        /** A 410 as {@code PositionExpiredException} with the position (a server older than 0.7 says only {@code gone}). */
+        static Throwable named(Throwable e, String position) {
+            if (!(e instanceof OliviaDbException.GoneException gone)
+                    || e instanceof OliviaDbException.PositionExpiredException) {
+                return e;
+            }
+            com.fasterxml.jackson.databind.node.ObjectNode p =
+                    ((com.fasterxml.jackson.databind.node.ObjectNode) gone.problem()).deepCopy();
+            p.put("reason", "position-expired");
+            if (position != null) {
+                p.put("position", position);
+            }
+            return OliviaDbException.of(410, p);
         }
     }
 
@@ -1861,6 +2472,12 @@ public class Db {
 
         public UntypedGet asOf(long v) {
             params.put("as_of", Long.toUnsignedString(v));
+            return this;
+        }
+
+        /** At a time: the newest state at or before that moment (OliviaDB/oliviadb#325). */
+        public UntypedGet asOf(java.time.Instant t) {
+            params.put("as_of", java.util.Objects.requireNonNull(t, "asOf").toString());
             return this;
         }
 

@@ -119,7 +119,7 @@ class HttpClientSetupTest {
                         .build());
         assertTrue(e.getMessage().contains("junk.pem"), e.getMessage());
         assertThrows(
-                IllegalArgumentException.class,
+                java.io.UncheckedIOException.class,
                 () -> OliviaDbClient.builder(URI.create("https://localhost:1"))
                         .apiKey("k")
                         .caFile(dir.resolve("absent.pem"))

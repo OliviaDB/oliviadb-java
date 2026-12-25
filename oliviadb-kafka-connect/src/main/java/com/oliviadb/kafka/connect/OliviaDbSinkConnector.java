@@ -4,7 +4,10 @@ package com.oliviadb.kafka.connect;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.apache.kafka.common.config.Config;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.ConfigValue;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.sink.SinkConnector;
 
@@ -49,6 +52,36 @@ public final class OliviaDbSinkConnector extends SinkConnector {
     @Override
     public void stop() {}
 
+    /** What {@code PUT .../config/validate} and {@code POST /connectors} report. */
+    @Override
+    public Config validate(Map<String, String> props) {
+        Config config = super.validate(props);
+        Map<String, String> errors = OliviaDbSinkConfig.crossErrors(props);
+        for (var value : config.configValues()) {
+            String error = errors.get(value.name());
+            if (error != null) {
+                value.addErrorMessage(error);
+            }
+        }
+        if (value(config, OliviaDbSinkConfig.FIELDS).errorMessages().isEmpty()
+                && errors.isEmpty()
+                && value(config, OliviaDbSinkConfig.URL).errorMessages().isEmpty()) {
+            try {
+                new OliviaDbSinkConfig(props);
+            } catch (ConfigException e) {
+                value(config, OliviaDbSinkConfig.FIELDS).addErrorMessage(e.getMessage());
+            }
+        }
+        return config;
+    }
+
+    private static ConfigValue value(Config config, String name) {
+        return config.configValues().stream()
+                .filter(v -> v.name().equals(name))
+                .findFirst()
+                .orElseThrow();
+    }
+
     @Override
     public ConfigDef config() {
         return OliviaDbSinkConfig.DEF;
@@ -56,6 +89,6 @@ public final class OliviaDbSinkConnector extends SinkConnector {
 
     @Override
     public String version() {
-        return "0.6.13";
+        return "0.7.0";
     }
 }

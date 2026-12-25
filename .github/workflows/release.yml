@@ -13,11 +13,9 @@ on:
   # One module of a release that is already out, onto Maven Central (a module the tag's release
   # left out: oliviadb-kafka-connect of 0.6.0). The GitHub Release and the other modules are
   # not touched.
+  # Run it on the tag ("Use workflow from"): it is refused on a branch.
   workflow_dispatch:
     inputs:
-      tag:
-        description: "The release tag, vX.Y.Z"
-        required: true
       module:
         description: "The module directory whose pom has a release profile, e.g. oliviadb-kafka-connect"
         required: true
@@ -29,7 +27,22 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      contents: read
     steps:
+      - name: A release runs on a tag of a commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF" in
+          refs/tags/v[0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "::error::a release runs on a tag vX.Y.Z, not on $GITHUB_REF"; exit 1 ;;
+          esac
+          # GitHub REST, "Compare two commits": identical or behind means main holds the commit.
+          on=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          case "$on" in
+          identical | behind) ;;
+          *) echo "::error::$GITHUB_SHA is not on main (compared with main: $on)"; exit 1 ;;
+          esac
       - name: The ci run of this commit on main succeeded
         if: ${{ github.event_name == 'push' }}
         env:
@@ -71,7 +84,7 @@ jobs:
         run: |
           v="${TAG#v}"
           python3 tools/check_release_version.py pom.xml "$v"
-          mvn -B -DskipTests package org.apache.maven.plugins:maven-source-plugin:3.3.1:jar-no-fork
+          mvn -B -DskipTests package org.apache.maven.plugins:maven-source-plugin:3.4.0:jar-no-fork
           mkdir -p dist
           find . -path '*/target/*.jar' -not -name '*-tests.jar' -not -path './dli/oliviadb-sql-jdbc-test/*' \
             -exec cp {} dist/ \;
@@ -82,6 +95,10 @@ jobs:
           [ "$n" = 4 ] || { echo "::error::oliviadb-dli-$v.jar carries $n JNI libraries, not 4"; exit 1; }
           for j in "dist/oliviadb-dli-$v.jar" "dist/oliviadb-embedded-$v.jar"; do
             unzip -l "$j" | grep -q 'META-INF/THIRD_PARTY-NATIVE.md' || { echo "::error::$j lacks THIRD_PARTY-NATIVE.md"; exit 1; }
+            unzip -l "$j" | grep -q 'META-INF/COPYRIGHT-rust-std.html' || { echo "::error::$j lacks COPYRIGHT-rust-std.html"; exit 1; }
+          done
+          for j in "dist/oliviadb-dli-$v-sources.jar" "dist/oliviadb-embedded-$v-sources.jar"; do
+            if unzip -l "$j" | grep -q 'native/'; then echo "::error::$j carries native libraries"; exit 1; fi
           done
           n=$(unzip -l "dist/oliviadb-embedded-$v.jar" | grep -c 'native/.*/liboliviadb_embedded_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-embedded-$v.jar carries $n JNI libraries, not 4"; exit 1; }
@@ -171,7 +188,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -187,7 +203,7 @@ jobs:
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ github.ref_name }}
           MODULE: ${{ inputs.module }}
         run: |
           case "$MODULE" in */*|.*|"") echo "::error::module must be a top-level directory"; exit 1 ;; esac

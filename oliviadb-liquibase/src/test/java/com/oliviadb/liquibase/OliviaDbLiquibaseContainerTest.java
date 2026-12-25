@@ -96,7 +96,7 @@ class OliviaDbLiquibaseContainerTest {
                             "/tmp/previous.olv");
                     ExecResult plan = container.cli(
                             "schema", "plan", "/tmp/candidate.olv", "--against", "/tmp/previous.olv", "--json");
-                    if (plan.getExitCode() != 0 && plan.getExitCode() != 2) {
+                    if (plan.getExitCode() != 0 && plan.getExitCode() != 2 && plan.getExitCode() != 3) {
                         throw new SchemaDeployer.SchemaDeploymentException("oliviadb schema plan failed (exit "
                                 + plan.getExitCode()
                                 + "): "

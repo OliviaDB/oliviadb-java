@@ -33,6 +33,7 @@ class HttpRetryTest {
     /** A node; answers after {@code delayMs}; counts the requests it gets in {@code seen}. */
     private URI node(AtomicInteger seen, long delayMs, String answer) throws IOException {
         HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(s);
         s.setExecutor(Executors.newCachedThreadPool());
         s.createContext("/", x -> {
             seen.incrementAndGet();
@@ -65,6 +66,7 @@ class HttpRetryTest {
     void findIsAGetOfTheTypeWithByAndKey() throws Exception {
         List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
         HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(s);
         s.createContext("/", x -> {
             seen.add(x.getRequestMethod() + " " + x.getRequestURI().getRawPath() + "?"
                     + x.getRequestURI().getRawQuery());
@@ -127,6 +129,7 @@ class HttpRetryTest {
         java.util.concurrent.atomic.AtomicLong okAt = new java.util.concurrent.atomic.AtomicLong(
                 System.nanoTime() + Duration.ofMillis(1500).toNanos());
         HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(s);
         s.createContext("/", x -> {
             x.getRequestBody().readAllBytes();
             boolean up = System.nanoTime() - okAt.get() >= 0;
@@ -285,6 +288,7 @@ class HttpRetryTest {
     void aRateLimitedRequestWaitsTheExactRetryAfterMs() throws Exception {
         AtomicInteger seen = new AtomicInteger();
         HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(s);
         s.createContext("/", x -> {
             x.getRequestBody().readAllBytes();
             boolean limited = seen.incrementAndGet() == 1;

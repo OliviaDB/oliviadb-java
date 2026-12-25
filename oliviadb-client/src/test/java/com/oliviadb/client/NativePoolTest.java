@@ -374,6 +374,7 @@ class NativePoolTest {
         List<ReconnectEvent> events = new CopyOnWriteArrayList<>();
         try (NativePool p = NativePool.tcp(List.of("127.0.0.1:" + port), "token", "k", 1)
                 .backoff(Duration.ofMillis(40), Duration.ofMillis(160))
+                .retry(Duration.ZERO, 0)
                 .onReconnect(e -> {
                     events.add(e);
                     throw new IllegalStateException("a hook cannot fail a request");
@@ -429,7 +430,7 @@ class NativePoolTest {
                 assertThrows(OliviaDbException.NotFoundException.class, () -> p.get("Shelf/x", Map.of()));
             }
             assertEquals(1, retries.size());
-            assertTrue(retries.get(0).cause().retryable());
+            assertTrue(retries.get(0).cause() instanceof OliviaDbException.UnavailableException);
         }
     }
 
@@ -460,7 +461,7 @@ class NativePoolTest {
             assertTrue(secondReconnect.get(0).connected());
             assertEquals(1, firstRetry.size());
             assertEquals(firstRetry, secondRetry);
-            assertTrue(secondRetry.get(0).cause().retryable());
+            assertTrue(secondRetry.get(0).cause() instanceof OliviaDbException.UnavailableException);
         }
     }
 

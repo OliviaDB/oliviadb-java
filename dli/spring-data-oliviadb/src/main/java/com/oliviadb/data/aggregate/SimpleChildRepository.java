@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.data.aggregate;
 
+import com.oliviadb.client.dsl.Written;
 import com.oliviadb.spring.client.AggregateTemplate;
 import com.oliviadb.spring.client.AggregateTransactionManager;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -15,8 +17,8 @@ import org.springframework.util.Assert;
 
 /**
  * The write, read-by-id and auditing parts are those of {@link SimpleAggregateRepository} (the
- * repository proxy exposes only {@link ChildRepository}'s methods); the listing is the one under a
- * parent.
+ * repository proxy exposes only {@link ChildRepository}'s methods); the listing and parent-scoped
+ * insert are those under a parent.
  */
 public class SimpleChildRepository<M, ID, P> extends SimpleAggregateRepository<M, ID>
         implements ChildRepository<M, ID, P> {
@@ -30,9 +32,33 @@ public class SimpleChildRepository<M, ID, P> extends SimpleAggregateRepository<M
             AuditorAware<?> auditorAware,
             DateTimeProvider dateTimeProvider) {
         super(mapping, template, manager, auditorAware, dateTimeProvider);
-        Assert.state(mapping.listUnder != null, mapping.modelType.getName() + ": not a child mapping");
+        Assert.state(
+                mapping.listUnder != null && mapping.insertUnder != null,
+                mapping.modelType.getName() + ": not a child mapping");
         this.mapping = mapping;
         this.template = template;
+    }
+
+    @Override
+    public <S extends M> S insert(P parent, S entity) {
+        Assert.notNull(parent, "parent must not be null");
+        Assert.notNull(entity, "entity must not be null");
+        S audited = applyAuditing(entity);
+        Optional<Written> committed = write(() -> mapping.insertUnder.accept(template, parent, audited));
+        return withCommittedVersion(audited, committed);
+    }
+
+    @Override
+    public <S extends M> List<S> insertAll(P parent, Iterable<S> entities) {
+        Assert.notNull(parent, "parent must not be null");
+        List<S> input = copy(entities);
+        List<S> audited = new ArrayList<>(input.size());
+        for (S entity : input) {
+            audited.add(applyAuditing(entity));
+        }
+        Optional<Written> committed =
+                write(() -> audited.forEach(e -> mapping.insertUnder.accept(template, parent, e)));
+        return withCommittedVersion(audited, committed);
     }
 
     @Override

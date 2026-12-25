@@ -4,10 +4,14 @@ package com.oliviadb.liquibase;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLFeatureNotSupportedException;
 import java.util.List;
 import java.util.Properties;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import liquibase.database.core.H2Database;
 import liquibase.exception.DatabaseException;
 import liquibase.exception.ValidationErrors;
@@ -28,6 +32,31 @@ class OliviaDbLiquibaseUnitTest {
                 SQLFeatureNotSupportedException.class,
                 () -> driver.connect("oliviadb:https://localhost:8443", new Properties()));
         assertDoesNotThrow(() -> assertNull(driver.connect("jdbc:h2:mem:test", new Properties())));
+    }
+
+    /** Liquibase prints this with every error: the release of the library, not a constant (oliviadb#966). */
+    @Test
+    void productVersionIsTheReleaseOfTheLibrary() {
+        String version = System.getProperty("project.version");
+        OliviaDbConnection conn = new OliviaDbConnection();
+        assertEquals(version, conn.getDatabaseProductVersion());
+        assertTrue(version.startsWith(conn.getDatabaseMajorVersion() + "." + conn.getDatabaseMinorVersion() + "."));
+    }
+
+    /**
+     * The extension is built against the last Liquibase under the Apache License 2.0, and the description
+     * and the README say which: an update of the version alone (it happened) fails here.
+     */
+    @Test
+    void theLiquibaseItIsBuiltAgainstIsTheOneItNames() throws IOException {
+        String pom = Files.readString(Path.of("pom.xml"));
+        Matcher m = Pattern.compile("<liquibase.version>([^<]+)</liquibase.version>")
+                .matcher(pom);
+        assertTrue(m.find());
+        String version = m.group(1);
+        assertTrue(version.startsWith("4."), version);
+        assertTrue(pom.contains("(built against Liquibase " + version + ")"), version);
+        assertTrue(Files.readString(Path.of("README.md")).contains("Built against Liquibase " + version), version);
     }
 
     @Test
@@ -170,6 +199,20 @@ class OliviaDbLiquibaseUnitTest {
                 deployer.deploy("schema bank version 3", "schema bank version 2", true, false);
         assertTrue(allowed.breaking());
         assertTrue(outFile.toFile().exists());
+
+        // OliviaDB 0.7 exits 3 for a breaking plan (its CHANGELOG, unified exit codes).
+        CliSchemaDeployer unified = CliSchemaDeployer.builder()
+                .schemaFile(tempDir.resolve("unified.olv"))
+                .cliRunner(args -> new CliSchemaDeployer.CliResult(
+                        "plan".equals(args.get(1)) ? 3 : 0, "plan".equals(args.get(1)) ? breakingJson : "ok", ""))
+                .build();
+        assertTrue(assertThrows(
+                        SchemaDeployer.SchemaDeploymentException.class,
+                        () -> unified.deploy("schema bank version 3", "schema bank version 2", false, false))
+                .getMessage()
+                .contains("allowBreaking=true"));
+        assertTrue(unified.deploy("schema bank version 3", "schema bank version 2", true, false)
+                .breaking());
     }
 
     @Test

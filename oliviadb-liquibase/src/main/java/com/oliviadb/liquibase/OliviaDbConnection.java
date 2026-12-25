@@ -2,6 +2,9 @@
 package com.oliviadb.liquibase;
 
 import com.oliviadb.client.OliviaDbClient;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -263,17 +266,34 @@ public final class OliviaDbConnection implements DatabaseConnection {
 
     @Override
     public String getDatabaseProductVersion() {
-        return "0.4";
+        return VERSION;
     }
 
     @Override
     public int getDatabaseMajorVersion() {
-        return 0;
+        return versionPart(0);
     }
 
     @Override
     public int getDatabaseMinorVersion() {
-        return 4;
+        return versionPart(1);
+    }
+
+    private static int versionPart(int i) {
+        return Integer.parseInt(VERSION.split("[.-]")[i]);
+    }
+
+    /** The version of this library, which is released with the server of the same number. */
+    private static final String VERSION = version();
+
+    private static String version() {
+        try (InputStream in = OliviaDbConnection.class.getResourceAsStream("version.properties")) {
+            Properties p = new Properties();
+            p.load(Objects.requireNonNull(in, "version.properties"));
+            return p.getProperty("version");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @Override

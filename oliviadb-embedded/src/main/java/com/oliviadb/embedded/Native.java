@@ -79,7 +79,11 @@ final class Native {
                 // is deleted before it and the directory is empty by then
                 dir.toFile().deleteOnExit();
                 file.toFile().deleteOnExit();
-                System.load(file.toAbsolutePath().toString());
+                try {
+                    System.load(file.toAbsolutePath().toString());
+                } catch (UnsatisfiedLinkError e) {
+                    throw explained(e);
+                }
                 source = "jar";
                 return;
             }
@@ -119,4 +123,16 @@ final class Native {
 
     /** Closes the store and removes its files; closing twice does nothing. */
     static native void close(long handle);
+    /** What musl's loader says about a glibc library is answered with where to go (OliviaDB/oliviadb#943). */
+    static UnsatisfiedLinkError explained(UnsatisfiedLinkError e) {
+        String why = String.valueOf(e.getMessage());
+        if (!why.contains("Error loading shared library ld-linux") && !why.contains("Error relocating ")) {
+            return e;
+        }
+        UnsatisfiedLinkError explained = new UnsatisfiedLinkError(
+                "com.oliviadb:oliviadb-embedded carries no library for this C library (musl, as on Alpine). It has libraries for Linux x86_64 and aarch64 with glibc 2.28 or later and for macOS arm64 and x86_64. On musl, use a glibc-based image (Debian, Ubuntu, UBI), or run the OliviaDB server (container image ghcr.io/oliviadb/oliviadb) and reach it with a network client. "
+                        + why);
+        explained.initCause(e);
+        return explained;
+    }
 }

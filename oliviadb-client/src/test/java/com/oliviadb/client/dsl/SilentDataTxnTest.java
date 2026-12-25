@@ -35,6 +35,7 @@ class SilentDataTxnTest {
 
     private Db db(int status, String answer) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
         server.createContext("/", x -> {
             requests.incrementAndGet();
             lastPath.set(x.getRequestURI().toString());
@@ -112,7 +113,8 @@ class SilentDataTxnTest {
 
     @Test
     void theRunOfTheFunctionIsNumberedFromOne() throws Exception {
-        // 412 with a failing unchanged precondition runs the function again (docs: Db#txn).
+        // The first run is number 1. This one did not read the version it states, so there is no second
+        // run (OliviaDB/oliviadb#351; TxnReadTest has the numbers of the runs after a refused read).
         Db db = db(
                 412,
                 "{\"type\":\"https://olivia-db.com/problems/precondition-failed\",\"title\":\"precondition failed\",\"status\":412}");
@@ -125,11 +127,11 @@ class SilentDataTxnTest {
                             t.unchangedSince(
                                     new TypedRequestsTest.AccountPath(
                                             Path.root("Account").level("A1")),
-                                    t.attempt()); // read afresh by each run: another request each time
+                                    t.attempt());
                             return null;
                         },
                         1));
-        assertEquals(java.util.List.of(1, 2), seen);
-        assertEquals(2, requests.get());
+        assertEquals(java.util.List.of(1), seen);
+        assertEquals(1, requests.get());
     }
 }

@@ -38,6 +38,12 @@ final class Native {
 
     static native int mapDatabase(long sys, String dbd, String path);
 
+    static native int setDd(long sys, String dd, String dataset);
+
+    static native int datasetWriteV(long sys, String name, byte[] data);
+
+    static native long datasetReadV(long sys, String name, byte[] buf);
+
     static native int definePartitions(long sys, String text, int runtime);
 
     static native long schedule(long sys, String psb, int runtime);
@@ -51,6 +57,12 @@ final class Native {
     static native int maskLen(long prog, int pcb);
 
     static native int ioSize(long prog, int pcb);
+
+    /** C ABI 23. */
+    static native long programId(long prog);
+
+    /** C ABI 23: the number of blocking programs, the first of them in {@code ids}; -1 on error. */
+    static native int waitingFor(long prog, long[] ids);
 
     static native int maskInit(long prog, int pcb, byte[] mask);
     /** One call: status as (c1 << 8) | c2, 0 for blank, -1 error, -2 abend, -3 wait. */

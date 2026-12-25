@@ -180,6 +180,15 @@ class DslTest {
                         .readTree("{\"balance\": \"1.00\", \"kind\": \"a\", \"x_val\": \"y\", \"memo\": null}"),
                 ACCOUNT.adapt(v, layouts).path("fields"));
         assertEquals(new BigDecimal("1.00"), ACCOUNT.decode(v, layouts).balance());
+        // spec/sdk-dsl.md 1: a name under another number, and a server that never had the model's layout.
+        SchemaMismatchException twice = assertThrows(
+                SchemaMismatchException.class,
+                () -> ACCOUNT.decode(
+                        v,
+                        id -> id.equals(v.path("layout").asText())
+                                ? List.of(new ModelType.Numbered(9, "balance", "decimal(18,2)"))
+                                : null));
+        assertTrue(twice.getMessage().contains("numbers were given in two places"), twice.getMessage());
         // Unknown to the connection: a mismatch, never a guess.
         ObjectNode other = ((ObjectNode) v).deepCopy();
         other.put("layout", "sha256:other");

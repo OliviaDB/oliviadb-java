@@ -237,13 +237,20 @@ final class SchemaCheck {
 
     private static void unreachable(Mode mode, org.apache.commons.logging.Log log, String what, RuntimeException e) {
         String why = what + " (" + e.getMessage() + ")";
+        // A 403 is not a server that is away: the key may not read (OliviaDB/oliviadb#1155).
+        boolean noRead = e instanceof com.oliviadb.client.OliviaDbException.ForbiddenException;
+        if (noRead) {
+            why += ": the key of oliviadb.client has no read scope";
+        }
         if (mode == Mode.FAIL) {
             throw new IllegalStateException(
-                    "oliviadb.client.schema-check=fail: the check cannot run: " + why + "; start the server first,"
+                    "oliviadb.client.schema-check=fail: the check cannot run: " + why
+                            + (noRead ? "; give the key the read scope," : "; start the server first,")
                             + " or set schema-check to warn or off",
                     e);
         }
-        log.warn("oliviadb.client.schema-check: not done, " + why);
+        log.warn("oliviadb.client.schema-check: not done, " + why
+                + (noRead ? "; give the key the read scope, or set schema-check to off" : ""));
     }
 
     /**

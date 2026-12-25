@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Java: DL/I API, segment mapping, code generator, Spring Boot
 
-Maven projects under `enterprise/java` (groupId `com.olivia-db`, packages `com.oliviadb.*`, Java 17), over OliviaDB's DL/I C ABI
-through JNI (crate `enterprise/crates/oliviadb-dli-jni`, library `oliviadb_dli_jni`, one native method
+Maven modules under `dli/` of `oliviadb-java` (groupId `com.olivia-db`, packages `com.oliviadb.*`, Java 17), over OliviaDB's DL/I C ABI
+through JNI (library `oliviadb_dli_jni`, built from the core repository's `oliviadb-dli-jni` crate, one native method
 per C ABI call; system property `oliviadb.jni.lib` or `OLIVIADB_JNI_LIB` names the file, else the copy in the jar of `oliviadb-dli` is used).
 
 | artifact | what |
@@ -10,7 +10,8 @@ per C ABI call; system property `oliviadb.jni.lib` or `OLIVIADB_JNI_LIB` names t
 | `oliviadb-dli` | (on Maven Central; the jar carries the JNI library per platform, see its [README](../dli/oliviadb-dli/README.md); Apache-2.0) `OliviaDbSystem` (store, DBD/PSB library, HALDB partitions and control statements, `registerOlvhash1(module)`: OliviaDB's own randomizing module for HDAM and PHDAM databases whose RMNAME= module, or with `"*"` every module, is not otherwise registered; such a database is refused otherwise), `DliProgram` (a scheduled PSB: sync point, backout, normal and abnormal end), `Pcb` (the mask as the program sees it; raw calls returning the status, typed calls throwing `DliException` subclasses for GE, GB, II and abends), `SsaList`, `Path` |
 | `oliviadb-embedded` | The aggregate engine in the JVM for tests and tools (`Embedded`, `EmbeddedClient`; `new Db(client)` runs typed code unchanged), over the JNI library `liboliviadb_embedded_jni` the jar carries per platform; see its [README](../oliviadb-embedded/README.md) |
 | `oliviadb-dli-mapping` | `@Segment` records: `@Field` (offset, length, CHAR/PACKED/ZONED/BINARY/HEX, scale, sign), `@Key` (with the DBD field name), `@When` (a REDEFINES variant's fields, present only when the discriminator has one of the values); `SegmentMapper` reads and writes them and makes typed calls; `Codecs` refuse invalid digits and signs and values that do not fit. `com.oliviadb.dli.codegen.Generator` writes the records from a semantic catalog (`oliviadb-catalog` JSON: copybook layouts bound to segments, 88-level values as constants; DBD FIELD statements for unbound segments) |
-| `oliviadb-codegen-maven-plugin` | goal `oliviadb-codegen:generate` (`catalog`, `packageName`, `outputDirectory`): the generator in `generate-sources` |
+| `oliviadb-cobol4j` | COBOL data-item codecs and record helpers for Java applications reading and writing mainframe record layouts alongside `oliviadb-dli-mapping` |
+| `oliviadb-codegen-maven-plugin` | goals `oliviadb-codegen:generate` (`catalog`, `packageName`, `outputDirectory`) and `oliviadb-codegen:generate-dbd` (generate `@Segment` records and Spring Data repositories directly from DBD/PSB sources) in `generate-sources` |
 | `oliviadb-spring-boot-starter` | Spring Boot 4.2 (for 3.5: `oliviadb-spring-boot3-starter`, same sources, [Spring Boot versions](spring-boot-versions.md)) auto-configuration for `oliviadb.data-dir` (the DL/I part needs `oliviadb-dli-mapping` among the application's own dependencies: the starter does not bring the DL/I engine and its native libraries; `oliviadb.library` resource location of the DBD/PSB sources, `oliviadb.runtime`, `oliviadb.sync`, `oliviadb.online`, `oliviadb.partitions`, `oliviadb.haldb-control`, `oliviadb.lock-wait-retries/-millis`, `oliviadb.randomizers.[*]=OLVHASH1` or `oliviadb.randomizers.MODULE=OLVHASH1`: OliviaDB's own randomizing module for HDAM and PHDAM databases whose RMNAME= module is not registered, which are otherwise refused): `OliviaDbSystem`, `DliTemplate`, `OliviaDbTransactionManager`, `DliExceptionTranslator`, health indicator `oliviadb` (with spring-boot-health), Micrometer meters `oliviadb.dli.calls` (timer; tags psb, pcb, function, status) and `oliviadb.dli.lock.waits`. Repositories: `@DliRepository(psb, pcb)` interfaces extending `DliCrudRepository<T, K>` (findById, existsById, findAll, count, save, deleteById, findChildren and insertChild under a path of parent keys), found by `@EnableDliRepositories`; further methods as default methods |
 | `oliviadb-spring-boot-starter-test` | (Boot 3.5: `oliviadb-spring-boot3-starter-test`) `@OliviaDbTest`: a Spring Boot test with a store in a fresh temporary directory and each test in a transaction that is rolled back |
 | `spring-data-oliviadb` | (Boot 3.5: `spring-data-oliviadb-boot3`) Spring Data on Spring Data Commons: aggregates (a root `@Segment` with `@Child` collections), `OliviaDbRepository`, derived queries, paging, projections on field-sensitive PCBs, a program generated from the mapping; see [Spring Data OliviaDB](#spring-data-oliviadb) and [spring-data.md](spring-data.md) |
@@ -54,9 +55,9 @@ replaced.
   and by rollback-only, auto-commit outside transactions, health, call metrics) on a
   database written for the tests.
 
-Build and test: `cargo build --release -p oliviadb-dli-jni`, then in `enterprise/java`
-`mvn install -Doliviadb.jni.lib=<target>/release/liboliviadb_dli_jni.dylib` (with `OLIVIADB_IMS_REF` for the
-reference comparisons). Dependencies: Jackson (Apache-2.0), Maven plugin API
+Build and test: `./check.sh` in the `oliviadb-java` repository builds all modules and runs the
+tests (with `OLIVIADB_CORE` pointing at the core checkout, or `OLIVIADB_JNI_LIB` for a prebuilt
+JNI library, and `OLIVIADB_IMS_REF` for the reference comparisons). Dependencies: Jackson (Apache-2.0), Maven plugin API
 (Apache-2.0, provided), Spring Boot 4.2 / Spring Framework 7.1, Spring Data Commons 4.2 (Boot 3 modules: Spring Boot 3.5 / Framework 6.2 / Spring Data Commons 3.5) and Micrometer (Apache-2.0),
 JUnit 6 (EPL-2.0, tests).
 
@@ -157,4 +158,4 @@ through aggregates is byte for byte the reference run's READ output; `OLIVIADB_I
 `@AsOf` by time for databases updated locally (no C ABI call gives the commit version of a
 local unit of work); keyset paging in an index's sequence; projections of child segments;
 derived queries on dependents' fields; `@Child` collections other than `List`; an FFM
-backend for JDK 22+; native libraries packaged per platform.
+backend for JDK 22+.

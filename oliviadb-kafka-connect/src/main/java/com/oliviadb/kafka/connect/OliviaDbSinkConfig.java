@@ -32,6 +32,7 @@ public final class OliviaDbSinkConfig extends AbstractConfig {
                     URL,
                     ConfigDef.Type.STRING,
                     ConfigDef.NO_DEFAULT_VALUE,
+                    (name, value) -> checkUrl(name, (String) value),
                     ConfigDef.Importance.HIGH,
                     "Base URL of the OliviaDB server, e.g. https://oliviadb:8443.")
             .define(
@@ -99,15 +100,43 @@ public final class OliviaDbSinkConfig extends AbstractConfig {
 
     public OliviaDbSinkConfig(Map<String, String> props) {
         super(DEF, props, false);
-        if (originals().get(PATH) == null && topicPaths().isEmpty()) {
-            throw new ConfigException(
-                    PATH, null, "set " + PATH + " or " + TOPIC_PATH_PREFIX + "<topic>" + TOPIC_PATH_SUFFIX);
-        }
-        if ((getString(DELETE_FIELD) == null) != (getString(DELETE_VALUE) == null)) {
-            throw new ConfigException(
-                    DELETE_FIELD, getString(DELETE_FIELD), DELETE_FIELD + " and " + DELETE_VALUE + " go together");
-        }
+        crossErrors(props).forEach((name, message) -> {
+            throw new ConfigException(name, props.get(name), message);
+        });
         fieldMap();
+    }
+
+    /** A URL setting that is not an http(s) URL with a host is refused under its own name. */
+    static void checkUrl(String name, String value) {
+        if (value == null) {
+            return; // the missing required setting is reported by Connect
+        }
+        try {
+            java.net.URI u = new java.net.URI(value.trim());
+            if (("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme()))
+                    && u.getHost() != null) {
+                return;
+            }
+        } catch (java.net.URISyntaxException e) {
+            // said below
+        }
+        throw new ConfigException(name, value, "an http:// or https:// URL");
+    }
+
+    /** The rules that depend on several settings: the setting each is reported under, and why. */
+    static Map<String, String> crossErrors(Map<String, String> props) {
+        Map<String, String> out = new LinkedHashMap<>();
+        boolean topicPath = props.keySet().stream()
+                .anyMatch(k -> k.startsWith(TOPIC_PATH_PREFIX)
+                        && k.endsWith(TOPIC_PATH_SUFFIX)
+                        && k.length() > TOPIC_PATH_PREFIX.length() + TOPIC_PATH_SUFFIX.length());
+        if (props.get(PATH) == null && !topicPath) {
+            out.put(PATH, "set " + PATH + " or " + TOPIC_PATH_PREFIX + "<topic>" + TOPIC_PATH_SUFFIX);
+        }
+        if ((props.get(DELETE_FIELD) == null) != (props.get(DELETE_VALUE) == null)) {
+            out.put(DELETE_FIELD, DELETE_FIELD + " and " + DELETE_VALUE + " go together");
+        }
+        return out;
     }
 
     /**

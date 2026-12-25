@@ -208,15 +208,17 @@ public final class CliSchemaDeployer implements SchemaDeployer {
     }
 
     private static SchemaPlanResult interpretPlanResult(CliResult plan) throws SchemaDeploymentException {
-        if (plan.exitCode() != 0 && plan.exitCode() != 2) {
+        // A breaking plan exits 3 (2 up to OliviaDB 0.6); its JSON says what is breaking.
+        boolean refused = plan.exitCode() == 2 || plan.exitCode() == 3;
+        if (plan.exitCode() != 0 && !refused) {
             throw new SchemaDeploymentException(
                     "oliviadb schema plan failed (exit " + plan.exitCode() + "): " + plan.combinedOutput());
         }
         SchemaPlanResult parsed = parsePlanJson(plan.stdout(), plan.combinedOutput());
-        if (plan.exitCode() == 2 && !parsed.breaking()) {
-            // Exit 2 with non-JSON diagnostic (for example a parse error in the baseline file).
+        if (refused && !parsed.breaking()) {
+            // Refused for another reason than a breaking change (for example a bad baseline file).
             throw new SchemaDeploymentException(
-                    "oliviadb schema plan refused the schema (exit 2): " + plan.combinedOutput());
+                    "oliviadb schema plan refused the schema (exit " + plan.exitCode() + "): " + plan.combinedOutput());
         }
         return parsed;
     }

@@ -9,7 +9,8 @@ import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.boot.health.contributor.Health;
 
 /**
- * Checks HTTP readiness and authenticated catalog access (OpenAPI, "ready" and "data_catalog").
+ * Checks HTTP readiness and authenticated catalog access (OpenAPI, "ready" and "data_catalog"); a key that
+ * may not read the catalog (403) leaves it unchecked.
  * A configured native pool must also have an authenticated connection (reconnecting if needed).
  */
 public class OliviaDbClientHealthIndicator extends AbstractHealthIndicator {
@@ -34,6 +35,11 @@ public class OliviaDbClientHealthIndicator extends AbstractHealthIndicator {
             b.withDetail("readyz", 200);
             try {
                 http.catalog();
+            } catch (OliviaDbException.ForbiddenException noRead) {
+                // A key without read is a working key (a service that only writes): the catalog is not its
+                // readiness, /readyz and the native connection are (OliviaDB/oliviadb#1155).
+                b.withDetail("httpCatalogStatus", noRead.status())
+                        .withDetail("catalog", "not checked: the key has no read scope");
             } catch (OliviaDbException failure) {
                 b.down().withDetail("httpCatalogStatus", failure.status());
                 return;

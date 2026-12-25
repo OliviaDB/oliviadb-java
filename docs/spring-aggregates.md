@@ -27,9 +27,13 @@ trusted roots; it does not open a file.
 
 HTTP health checks `GET /readyz` for service readiness, then uses the
 configured credentials on `GET /v1/data/catalog` (see the server OpenAPI
-operations “ready” and “data_catalog”). The catalog request must succeed;
-an invalid key (401) or denied access (403) reports DOWN. This checks access,
-not schema compatibility: generated models validate layout on reads.
+operations “ready” and “data_catalog”). An invalid key (401) reports DOWN. A key
+that may not read (403, a service that only writes) is not DOWN for that: the
+detail `catalog` says "not checked", and readiness follows `readyz` and the
+native connection. The startup schema check reads the catalog (with `url`) or the
+layouts, so it needs the `read` scope: without it `schema-check=warn` logs that
+the key has no read scope, and `fail` stops the start. Give such a key `read`, or
+set `oliviadb.client.schema-check` to `warn` or `off`.
 Use Spring Boot 4.2 (`oliviadb-spring-boot-starter`) or Spring Boot 3.5 (`oliviadb-spring-boot3-starter`): see
 [Spring Boot versions](spring-boot-versions.md).
 
@@ -149,7 +153,7 @@ not refused: they read the past.)
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.6.13` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.7.0` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
 template-based base class, which is now `com.oliviadb.spring.client.AggregateTemplateRepository`
@@ -232,6 +236,24 @@ queries and scrolling) or `AggregateMapping.appendOnly(..., Shelf.all(), m -> ne
 call fails where it is written, not as a 403 from the server. `oliviadb codegen --spring` writes these
 mappings by itself when the profile grants less (one line says which).
 
+The one limit: `codegen --spring` writes no repository for a root with a composite key (`--spring: no
+repository for Posting: its key has 2 parts, and a repository takes a one-part id`), whatever the
+profile grants, so it writes no append-only mapping for it either. Write that mapping by hand: the id
+type of `AggregateMapping` is yours, so a record of the key parts will do:
+
+```java
+public record PostingId(String account, String seq) {}
+
+@Bean
+AggregateMapping<Posting, PostingId> postingMapping() {
+    return AggregateMapping.appendOnly(Posting.class, PostingId.class, "seq",
+            Posting::idOf,                    // the id of a model
+            id -> new PostingNode(...),       // the node path of an id
+            PostingColl.all(),                // the collection the profile may list and insert into
+            p -> new NewPosting(...));        // the insert model
+}
+```
+
 ### Child repositories: `ChildRepository`
 
 A child type (a book under a shelf, a posting under an account) has no repository of its own in
@@ -256,17 +278,23 @@ public interface Books extends ChildRepository<ShelfBook, BookId, String> {}
 
 books.findAllByParent("s1");                                          // all, ascending key order
 books.findAllByParent("s1", ScrollPosition.keyset(), Limit.of(50));   // a Window
-books.save(newBook);   // inserts; an existing key is a DuplicateKeyException
+books.insert("s1", newBook);    // inserts under parent "s1"; existing key -> DuplicateKeyException
+books.insertAll("s1", List.of(book1, book2));                         // several under one parent
 ```
 
-The repository has `findById`, `existsById`, `save`, `saveAll`, `deleteById`, `delete`,
-`findAllByParent` (list, stream, window), and nothing across parents, because the server lists a
-collection only under its parent. The mapping reads and inserts; an update of an existing child
-and a delete are refused with an `UnsupportedOperationException` that names the missing grant,
-until the delete is bound with `withDelete`, so a profile that grants a child only `get, list,
-insert` gets a repository that cannot call what it lacks. A window is at most the profile's limit
-for that listing. A `ChildRepository` on a mapping of a root, or a root repository on a child
-mapping, is refused when the context starts.
+The repository has `findById`, `existsById`, `insert(parent, entity)`, `insertAll(parent, entities)`,
+`save`, `saveAll`, `deleteById`, `delete`, `findAllByParent` (list, stream, window), and nothing across
+parents, because the server lists a collection only under its parent. A child model built in code has no
+server `path`, so pass the parent to `insert(parent, entity)` (or `insertAll(parent, entities)`); an
+unknown parent fails with `DataRetrievalFailureException` (404), an existing key with
+`DuplicateKeyException`, and both join an active `aggregateTransactionManager` transaction. Calling
+`save(entity)` on a model whose id function cannot derive a parent (such as a model constructed without
+a `path`) fails with `IllegalArgumentException` naming `insert(parent, entity)`. The mapping reads and
+inserts; an update of an existing child and a delete are refused with an `UnsupportedOperationException`
+that names the missing grant, until the delete is bound with `withDelete`, so a profile that grants a
+child only `get, list, insert` gets a repository that cannot call what it lacks. A window is at most the
+profile's limit for that listing. A `ChildRepository` on a mapping of a root, or a root repository on a
+child mapping, is refused when the context starts.
 
 Open (OliviaDB/oliviadb#327): the newest N children needs a descending listing in the server
 (OliviaDB/oliviadb#324), and until then a posting history is read from the start; derived query
@@ -409,7 +437,7 @@ to the application's test scope) loads the data layer only, as `@DataJpaTest` do
 @DataOliviaDbTest
 class LedgerRepositoryTests {
     @Container @ServiceConnection
-    static OliviaDbContainer db = new OliviaDbContainer("0.6");
+    static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.5");
 
     @Autowired CustomerRepository customers;
     @Autowired AggregateTemplate<?> template;

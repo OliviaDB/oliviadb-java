@@ -77,6 +77,7 @@ class HooksTest {
                             throw new UncheckedIOException(new IOException("down"));
                         },
                         1)
+                .retry(java.time.Duration.ZERO, 0)
                 .onReconnect(e -> {
                     throw new IllegalStateException("hook");
                 })

@@ -17,7 +17,7 @@ import java.util.Map;
  *
  * <pre>{@code
  * @Aggregate record Customer(@Key(type = "string(12)") String id,
- *                            @com.oliviadb.client.schema.Field(number = 1, type = "string(80)") String name) {}
+ *                            @com.oliviadb.client.schema.Field(type = "string(80)") String name) {}
  * String olv = SchemaEmitter.emit("bank", 1, Customer.class);
  * }</pre>
  */
@@ -73,6 +73,22 @@ public final class SchemaEmitter {
                         ? " for service " + quote(p.service())
                         : !p.agent().isEmpty() ? " for agent " + quote(p.agent()) : "";
                 out.append("\nprofile ").append(ident(p.name())).append(who).append(" {\n");
+                boolean hasConsistency = false;
+                boolean hasTxn = false;
+                for (String s : p.settings()) {
+                    String trimmed = s.trim();
+                    if (trimmed.startsWith("consistency ")) {
+                        hasConsistency = true;
+                    } else if (trimmed.startsWith("txn scope ")) {
+                        hasTxn = true;
+                    }
+                }
+                if (!hasConsistency) {
+                    out.append("  consistency strong\n");
+                }
+                if (!hasTxn) {
+                    out.append("  txn scope aggregate\n");
+                }
                 for (String s : p.settings()) {
                     out.append("  ").append(s).append('\n');
                 }
@@ -107,6 +123,7 @@ public final class SchemaEmitter {
             throw new SchemaException(c.getSimpleName() + ": @Aggregate and @Child, one of them");
         }
         List<String> keys = new ArrayList<>();
+        java.util.Set<String> keyNames = new java.util.HashSet<>();
         Map<Integer, String> numbers = new LinkedHashMap<>();
         StringBuilder fields = new StringBuilder();
         for (Member m : members(c)) {
@@ -120,19 +137,27 @@ public final class SchemaEmitter {
                 if (m.optionalType()) {
                     throw new SchemaException(where + ": a key part cannot be optional");
                 }
+                if (!keyNames.add(m.name())) {
+                    throw new SchemaException(c.getSimpleName() + ": duplicate key part " + m.name());
+                }
                 keys.add(ident(m.name()) + ": " + type(where, k.type(), m.type()) + (k.desc() ? " desc" : ""));
                 continue;
             }
-            if (numbers.put(f.number(), m.name()) != null) {
+            if (f.number() < 0) {
+                throw new SchemaException(where + ": field numbers start at 1");
+            }
+            if (f.number() != 0 && numbers.put(f.number(), m.name()) != null) {
                 throw new SchemaException(c.getSimpleName() + ": field number " + f.number() + " used twice");
             }
             fields.append(ind)
                     .append("  ")
-                    .append(f.number())
-                    .append(' ')
+                    .append(f.number() == 0 ? "" : f.number() + " ")
                     .append(ident(m.name()))
                     .append(": ")
                     .append(type(where, f.type(), m.type()));
+            for (String old : f.renamedFrom()) {
+                fields.append(" renamed from ").append(ident(old));
+            }
             if (f.optional() || m.optionalType()) {
                 fields.append(" optional");
             }
@@ -161,11 +186,11 @@ public final class SchemaEmitter {
             } else if (a.ordered()) {
                 out.append(ind).append("  ordered\n");
             }
-            if (!a.subject().isEmpty()) {
-                out.append(ind).append("  subject ").append(a.subject()).append('\n');
-            }
             if (!a.history().isEmpty()) {
                 out.append(ind).append("  history ").append(a.history()).append('\n');
+            }
+            if (!a.subject().isEmpty()) {
+                out.append(ind).append("  subject ").append(a.subject()).append('\n');
             }
         } else if (ch != null) {
             if (keys.isEmpty()) {
@@ -186,6 +211,9 @@ public final class SchemaEmitter {
             }
         } else {
             throw new SchemaException(c.getSimpleName() + ": not marked with @Aggregate or @Child");
+        }
+        for (String name : a != null ? a.removed() : ch.removed()) {
+            out.append(ind).append("  removed ").append(ident(name)).append('\n');
         }
         out.append(fields);
         for (Class<?> k : all) {
@@ -245,15 +273,25 @@ public final class SchemaEmitter {
                 }
             }
         } else {
-            for (Field f : c.getDeclaredFields()) {
-                if (!f.isSynthetic() && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
-                    out.add(new Member(f.getName(), f));
+            // Walk superclasses base-first so inherited @Key/@Field members are included (#923).
+            List<Class<?>> chain = new ArrayList<>();
+            for (Class<?> cur = c; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+                chain.add(cur);
+            }
+            java.util.Collections.reverse(chain);
+            Map<String, Member> byName = new LinkedHashMap<>();
+            for (Class<?> cur : chain) {
+                for (Field f : cur.getDeclaredFields()) {
+                    if (!f.isSynthetic() && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        byName.put(f.getName(), new Member(f.getName(), f));
+                    }
                 }
             }
+            out.addAll(byName.values());
         }
         for (Member m : out) {
             if (m.annotation(Key.class) == null && m.annotation(com.oliviadb.client.schema.Field.class) == null) {
-                throw new SchemaException(c.getSimpleName() + "." + m.name() + ": use @Key or @Field(number = ...)");
+                throw new SchemaException(c.getSimpleName() + "." + m.name() + ": use @Key or @Field");
             }
         }
         return out;
@@ -292,7 +330,8 @@ public final class SchemaEmitter {
     }
 
     private static String quote(String s) {
-        return '"' + s.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+        String escaped = s.replace("\\", "\\\\").replace("\"", "\\\"");
+        return '"' + escaped.replace("\n", "\\n").replace("\t", "\\t") + '"';
     }
 
     private static String ident(String s) {

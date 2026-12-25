@@ -34,11 +34,67 @@ public final class DliProgram implements AutoCloseable {
 
     final String psb;
 
+    /** The library's number of this program, not reused within the process. */
+    private final long id;
+
+    private Object owner;
+
+    /** What the host knows this program by: {@link #waitingFor} of another program answers with it. */
+    public DliProgram owner(Object token) {
+        this.owner = token;
+        return this;
+    }
+
+    /** What {@link #owner(Object)} was given, or null. */
+    public Object owner() {
+        return owner;
+    }
+
+    /**
+     * Who blocks this program's call that threw {@link DliException.LockWaitException}, as of now: the
+     * programs that hold a lock it needs and the programs queued before it, each as its {@link
+     * #owner()} (else the program). Empty when nothing blocks it any more (make the call again) or
+     * its last call did not wait. A program is used by one thread: ask after the exception, not while
+     * a call of this program runs.
+     *
+     * @throws IllegalStateException in client mode, where a call that needs a lock waits in the server
+     */
+    public List<Object> waitingFor() {
+        long[] ids = new long[8];
+        int n = Jni.waitingFor(handle, ids);
+        while (n > ids.length) {
+            ids = new long[n];
+            n = Jni.waitingFor(handle, ids);
+        }
+        if (n < 0) {
+            throw new IllegalStateException("waitingFor: " + Jni.lastError());
+        }
+        List<Object> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            // A program that ended since the library answered holds nothing any more.
+            DliProgram holder = sys.programs.get(ids[i]);
+            if (holder != null) {
+                out.add(holder.owner != null ? holder.owner : holder);
+            }
+        }
+        return out;
+    }
+
+    private DliException.LockWaitException lockWait(String message) {
+        try {
+            return new DliException.LockWaitException(message, waitingFor(), null);
+        } catch (IllegalStateException e) {
+            return new DliException.LockWaitException(message, null, e.getMessage());
+        }
+    }
+
     DliProgram(OliviaDbSystem sys, Jni.Prog handle, Runtime rt, String psb) {
         this.psb = psb;
         this.sys = sys;
         this.handle = handle;
         this.rt = rt;
+        this.id = Jni.programId(handle);
+        sys.programs.put(id, this);
         int n = Jni.pcbCount(handle);
         for (int i = 0; i < n; i++) {
             byte[] mask = new byte[Jni.maskLen(handle, i)];
@@ -118,8 +174,7 @@ public final class DliProgram implements AutoCloseable {
                 throw new IllegalStateException("call: " + Jni.lastError());
             }
             if (rc == -3) {
-                throw new DliException.LockWaitException(
-                        "call: still waiting for a lock after " + waitRetries + " retries");
+                throw lockWait("call: still waiting for a lock after " + waitRetries + " retries");
             }
             return rc;
         }
@@ -135,9 +190,17 @@ public final class DliProgram implements AutoCloseable {
         OliviaDbSystem.check(Jni.backout(handle), "backout");
     }
 
-    /** Whether the program has ended (normally or abnormally). */
+    /**
+     * Whether the program has ended: closed, aborted, or ended abnormally by a call. After an
+     * abnormal end its unit of work is backed out; {@link #close()} or {@link #abort()} still
+     * releases it.
+     */
     public boolean isEnded() {
-        return ended;
+        if (ended) {
+            return true;
+        }
+        String abend = Jni.abendCode(handle);
+        return abend != null && !abend.isEmpty();
     }
 
     /** The system the program was scheduled from. */
@@ -188,6 +251,7 @@ public final class DliProgram implements AutoCloseable {
     public void abort() {
         if (!ended) {
             ended = true;
+            sys.programs.remove(id);
             Jni.abort(handle);
         }
     }
@@ -197,6 +261,7 @@ public final class DliProgram implements AutoCloseable {
     public void close() {
         if (!ended) {
             ended = true;
+            sys.programs.remove(id);
             OliviaDbSystem.check(Jni.terminate(handle), "terminate");
         }
     }

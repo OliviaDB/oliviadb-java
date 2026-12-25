@@ -73,10 +73,12 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
     }
 
     @SuppressWarnings("unchecked")
-    private <S extends M> S store(S entity, boolean upsert) {
-        Assert.notNull(entity, "entity must not be null");
-        S audited = (S) mapping.metadata.applyAuditing(entity, auditorAware, dateTimeProvider);
-        Optional<Written> committed = write(() -> persist(audited, upsert), audited, upsert);
+    final <S extends M> S applyAuditing(S entity) {
+        return (S) mapping.metadata.applyAuditing(entity, auditorAware, dateTimeProvider);
+    }
+
+    @SuppressWarnings("unchecked")
+    final <S extends M> S withCommittedVersion(S audited, Optional<Written> committed) {
         if (committed.isPresent() && mapping.metadata.hasVersion()) {
             return (S) mapping.metadata.withVersion(audited, committed.get().version());
         }
@@ -84,14 +86,7 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
     }
 
     @SuppressWarnings("unchecked")
-    private <S extends M> List<S> storeAll(Iterable<S> entities, boolean upsert) {
-        List<S> input = copy(entities);
-        List<S> audited = new ArrayList<>(input.size());
-        for (S entity : input) {
-            audited.add((S) mapping.metadata.applyAuditing(entity, auditorAware, dateTimeProvider));
-        }
-        Optional<Written> committed = write(
-                () -> audited.forEach(e -> persist(e, upsert)), audited.isEmpty() ? null : audited.get(0), upsert);
+    final <S extends M> List<S> withCommittedVersion(List<S> audited, Optional<Written> committed) {
         if (committed.isPresent() && mapping.metadata.hasVersion()) {
             long version = committed.get().version();
             return audited.stream()
@@ -99,6 +94,24 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
                     .toList();
         }
         return audited;
+    }
+
+    private <S extends M> S store(S entity, boolean upsert) {
+        Assert.notNull(entity, "entity must not be null");
+        S audited = applyAuditing(entity);
+        Optional<Written> committed = write(() -> persist(audited, upsert), audited, upsert);
+        return withCommittedVersion(audited, committed);
+    }
+
+    private <S extends M> List<S> storeAll(Iterable<S> entities, boolean upsert) {
+        List<S> input = copy(entities);
+        List<S> audited = new ArrayList<>(input.size());
+        for (S entity : input) {
+            audited.add(applyAuditing(entity));
+        }
+        Optional<Written> committed = write(
+                () -> audited.forEach(e -> persist(e, upsert)), audited.isEmpty() ? null : audited.get(0), upsert);
+        return withCommittedVersion(audited, committed);
     }
 
     /**
@@ -245,7 +258,7 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         return id;
     }
 
-    private Optional<Written> write(Runnable work) {
+    final Optional<Written> write(Runnable work) {
         if (TransactionSynchronizationManager.isActualTransactionActive()
                 && AggregateTransactionManager.current(template.db()) == null) {
             throw new IllegalStateException("aggregate repository writes require the aggregateTransactionManager");
@@ -258,7 +271,12 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         try {
             return write(work);
         } catch (DuplicateKeyException e) {
-            if (upsert || sample == null || hasNewStateSignal(sample)) {
+            // A unique index refused another node's key: that the node exists is not the matter.
+            if (e instanceof com.oliviadb.spring.client.DuplicateIndexKeyException
+                    || upsert
+                    || sample == null
+                    || hasNewStateSignal(sample)
+                    || mapping.listUnder != null) {
                 throw e;
             }
             throw new DuplicateKeyException(
@@ -270,7 +288,7 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
         }
     }
 
-    private static <T> List<T> copy(Iterable<? extends T> values) {
+    static <T> List<T> copy(Iterable<? extends T> values) {
         Assert.notNull(values, "values must not be null");
         var copy = new ArrayList<T>();
         for (T value : values) {

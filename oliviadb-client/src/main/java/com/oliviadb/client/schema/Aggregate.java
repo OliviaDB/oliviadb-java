@@ -33,4 +33,7 @@ public @interface Aggregate {
 
     /** {@code history DURATION} such as {@code "7y"}; empty for none. */
     String history() default "";
+
+    /** {@code removed NAME}: fields gone on purpose (needed when the same change adds a field). */
+    String[] removed() default {};
 }

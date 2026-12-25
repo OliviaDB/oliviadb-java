@@ -115,6 +115,25 @@ final class Conn {
         return timed("write", () -> write0(method, path, body));
     }
 
+    /** A write of one node under an idempotency key: sent again after an unknown outcome, as a keyed transaction is. */
+    JsonNode write(String method, Path path, JsonNode body, String key) {
+        Txn.checkKey(key);
+        return timed(
+                "write",
+                () -> resending(() -> http != null
+                        ? http.requestKeyed(method, "/v1/aggregates/" + path.text(), body, key)
+                        : checked(nat.write(method, path.text(), body, key))));
+    }
+
+    /** A write of one node under a transaction handle the caller made. */
+    JsonNode writeHandled(String method, Path path, JsonNode body, String txnId) {
+        return timed(
+                "write",
+                () -> http != null
+                        ? http.requestHandled(method, "/v1/aggregates/" + path.text(), body, txnId)
+                        : checked(nat.writeHandled(method, path.text(), body, txnId)));
+    }
+
     private JsonNode write0(String method, Path path, JsonNode body) {
         if (http != null) {
             return http.request(method, "/v1/aggregates/" + path.text(), body);
@@ -134,16 +153,116 @@ final class Conn {
                         : checked(nat.batchGet(body)));
     }
 
+    /** {@code POST /v1/vector-search/{index}}: a read. */
+    JsonNode vectorSearch(String index, JsonNode body) {
+        return timed(
+                "search",
+                () -> http != null
+                        ? http.request("POST", "/v1/vector-search/" + Path.enc(index), body)
+                        : checked(nat.vectorSearch(index, body)));
+    }
+
+    /** {@code GET /v1/find/{type}} as JSON (OliviaDB/oliviadb#565). */
+    JsonNode find(String type, List<String> by, List<String> key, Map<String, String> params) {
+        return timed("read", () -> {
+            if (http != null) {
+                Map<String, String> q = new java.util.LinkedHashMap<>(params);
+                q.put("by", String.join(",", by));
+                q.put(
+                        "key",
+                        String.join(
+                                ",",
+                                key.stream()
+                                        .map(k -> java.net.URLEncoder.encode(k, java.nio.charset.StandardCharsets.UTF_8)
+                                                .replace("+", "%20"))
+                                        .toList()));
+                String path = String.join(
+                        "/",
+                        java.util.Arrays.stream(type.split("/")).map(Path::enc).toList());
+                return http.request("GET", "/v1/find/" + path + query(q), null);
+            }
+            return checked(nat.find(type, by, key, params));
+        });
+    }
+
+    /** How often a transaction under an idempotency key is sent again after an unknown outcome. */
+    private static final int KEYED_RESENDS = 3;
+
+    /**
+     * {@code POST /v1/txn}. A transaction under an idempotency key whose outcome is unknown (504, or no answer
+     * after sending) is sent again under the key, three times at most: the server answers the stored result or
+     * applies it once. A later copy that could not be sent or was not done leaves the outcome of the first unknown
+     * (OliviaDB/oliviadb#322, #659).
+     */
     JsonNode txn(JsonNode body) {
-        return timed("txn", () -> txn0(body));
+        return timed("txn", () -> body.has("idempotency_key") ? resending(() -> txn0(body)) : txn0(body));
+    }
+
+    /** A request under an idempotency key, sent again while its outcome is unknown. */
+    private static JsonNode resending(java.util.function.Supplier<JsonNode> once) {
+        OliviaDbException.OutcomeUnknownException unknown = null;
+        for (int sent = 0; ; sent++) {
+            try {
+                return once.get();
+            } catch (OliviaDbException e) {
+                unknown = stillUnknown(e, unknown);
+            }
+            if (sent == KEYED_RESENDS) {
+                throw unknown;
+            }
+            try {
+                Thread.sleep(100L << sent);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw unknown;
+            }
+        }
+    }
+
+    /** The unknown outcome after a keyed copy failed with {@code e}; rethrows {@code e} when it settles it. */
+    private static OliviaDbException.OutcomeUnknownException stillUnknown(
+            OliviaDbException e, OliviaDbException.OutcomeUnknownException before) {
+        if (e instanceof OliviaDbException.OutcomeUnknownException u) {
+            return u;
+        }
+        if (before == null
+                || !(e.retryable()
+                        || e instanceof OliviaDbException.UnavailableException
+                        || e instanceof OliviaDbException.RateLimitedException)) {
+            throw e;
+        }
+        return before;
     }
 
     CompletableFuture<JsonNode> txnAsync(JsonNode body) {
-        return timedAsync(
-                "txn",
-                () -> http != null
-                        ? http.requestAsync("POST", "/v1/txn", body)
-                        : Async.map(nat.txnAsync(body), Conn::checked));
+        return timedAsync("txn", () -> body.has("idempotency_key") ? keyedAsync(body, 0, null) : txn0Async(body));
+    }
+
+    private CompletableFuture<JsonNode> txn0Async(JsonNode body) {
+        return http != null ? http.requestAsync("POST", "/v1/txn", body) : Async.map(nat.txnAsync(body), Conn::checked);
+    }
+
+    private CompletableFuture<JsonNode> keyedAsync(
+            JsonNode body, int sent, OliviaDbException.OutcomeUnknownException before) {
+        return txn0Async(body)
+                .handle((v, t) -> {
+                    if (t == null) {
+                        return CompletableFuture.completedFuture(v);
+                    }
+                    Throwable cause = t instanceof java.util.concurrent.CompletionException ? t.getCause() : t;
+                    if (!(cause instanceof OliviaDbException e)) {
+                        return CompletableFuture.<JsonNode>failedFuture(cause);
+                    }
+                    var unknown = stillUnknown(e, before);
+                    if (sent == KEYED_RESENDS) {
+                        return CompletableFuture.<JsonNode>failedFuture(unknown);
+                    }
+                    var later =
+                            CompletableFuture.delayedExecutor(100L << sent, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    return CompletableFuture.supplyAsync(() -> keyedAsync(body, sent + 1, unknown), later)
+                            .thenCompose(f -> f);
+                })
+                .thenCompose(f -> f);
     }
 
     private JsonNode txn0(JsonNode body) {
@@ -161,7 +280,7 @@ final class Conn {
         if (nat != null) {
             List<String[]> f = nat.layoutFields(id);
             return f == null
-                    ? null
+                    ? askedLayout(id)
                     : f.stream()
                             .map(x -> new ModelType.Numbered(Integer.parseInt(x[0]), x[1], x[2]))
                             .toList();
@@ -177,6 +296,23 @@ final class Conn {
                         throw e;
                     }
                     return java.util.Optional.of(numbered(v));
+                })
+                .orElse(null);
+    }
+
+    /** A layout no descriptor has described, asked for over the native protocol ({@code LAYOUT_GET}). */
+    private List<ModelType.Numbered> askedLayout(String id) {
+        return layouts.computeIfAbsent(id, k -> {
+                    try {
+                        return java.util.Optional.of(numbered(nat.layoutGet(k).body));
+                    } catch (OliviaDbException e) {
+                        if (e.status() == 404) {
+                            return java.util.Optional.empty();
+                        }
+                        throw e;
+                    } catch (UnsupportedOperationException e) {
+                        return java.util.Optional.empty();
+                    }
                 })
                 .orElse(null);
     }
@@ -266,16 +402,12 @@ final class Conn {
     }
 
     /** The native protocol's change stream. */
-    NativeClient.Changes stream(List<String> paths, String from) {
-        if (nat == null) {
-            throw new IllegalStateException("the change stream as it comes needs the native protocol (NativeDb)");
-        }
-        return nat.changes(paths, from);
+    NativeClient.Changes stream(List<String> paths, String from, int buffer) {
+        return nat.changes(paths, from, buffer);
     }
 
-    <T> java.util.concurrent.Flow.Publisher<T> publisher(
-            List<String> paths, String from, int capacity, Function<NativeClient.Change, T> decode) {
-        return nat.changesPublisher(paths, from, capacity, decode);
+    boolean isNative() {
+        return nat != null;
     }
 
     /** A hit of a lookup: the indexed path, the record's path, its root (null when not shown). */

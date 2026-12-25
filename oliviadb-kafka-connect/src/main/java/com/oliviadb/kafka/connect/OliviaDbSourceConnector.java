@@ -43,6 +43,6 @@ public final class OliviaDbSourceConnector extends SourceConnector {
 
     @Override
     public String version() {
-        return "0.6.13";
+        return "0.7.0";
     }
 }

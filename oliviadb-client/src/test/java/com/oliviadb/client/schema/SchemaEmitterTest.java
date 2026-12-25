@@ -196,6 +196,24 @@ class SchemaEmitterTest {
 
     // OliviaDB/oliviadb#290: a Java enum has no stored value but its constant, so without an
     // explicit `type` each constant is its own stored text (docs/code-first.md "In your language").
+    @com.oliviadb.client.schema.Aggregate(removed = "memo")
+    record Unnumbered(
+            @Key(type = "string(4)") String id,
+
+            @com.oliviadb.client.schema.Field(type = "string(8)", renamedFrom = "name")
+            String full,
+
+            @com.oliviadb.client.schema.Field int born) {}
+
+    @Test
+    void numbersMayBeLeftToTheLockFile() {
+        // schema.md 4.22: `name: type`, `renamed from`, `removed`.
+        assertEquals(
+                "schema s version 1\n\naggregate Unnumbered {\n  key id: string(4)\n  removed memo\n"
+                        + "  full: string(8) renamed from name\n  born: int32\n}\n",
+                SchemaEmitter.emit("s", 1, Unnumbered.class));
+    }
+
     @Test
     void anEnumWithoutATypeStoresItsConstantNames() {
         @Aggregate
@@ -257,8 +275,85 @@ class SchemaEmitterTest {
         assertTrue(ok.text().contains("plan accepted"), ok.text());
         SchemaTools.Plan bad =
                 SchemaTools.plan(bank(2).replace("key id: string(12)", "key id: string(20)"), deployed, CLI);
-        assertEquals(2, bad.code(), bad.text());
+        assertEquals(3, bad.code(), bad.text());
         assertTrue(bad.text().contains("REFUSED"), bad.text());
+    }
+
+    static class BaseEntity {
+        @Key(type = "string(12)")
+        String id;
+    }
+
+    @Aggregate
+    static class SubEntity extends BaseEntity {
+        @com.oliviadb.client.schema.Field(number = 1)
+        int n;
+    }
+
+    @Test
+    void includesInheritedFields() {
+        String olv = SchemaEmitter.emit("sub", 1, SubEntity.class);
+        assertEquals("schema sub version 1\n\naggregate SubEntity {\n  key id: string(12)\n  1 n: int32\n}\n", olv);
+    }
+
+    @Aggregate(name = "Customer", history = "7y", subject = "id")
+    @Index(name = "customer_by_email", fields = "email", unique = true)
+    @Profile(
+            name = "app",
+            service = "app",
+            grants = {"get Customer/{id}/**", "list Customer limit 50"})
+    record ConformanceCustomer(
+            @Key(type = "string(12)") String id,
+
+            @com.oliviadb.client.schema.Field(
+                    number = 1,
+                    type = "string(80)",
+                    pii = true,
+                    piiClass = "name",
+                    label = "Full name")
+            String name,
+
+            @com.oliviadb.client.schema.Field(number = 2) boolean active,
+
+            @com.oliviadb.client.schema.Field(number = 3, type = "string(120)", optional = true)
+            String email,
+
+            @com.oliviadb.client.schema.Field(number = 4, type = "enum { active = \"A\", closed = \"C\" }")
+            String status,
+
+            @com.oliviadb.client.schema.Field(number = 5) int Größe) {}
+
+    @Child(parent = ConformanceCustomer.class, name = "Account", unique = true)
+    @Index(name = "account_by_opened", fields = "opened desc", async = true)
+    record ConformanceAccount(
+            @Key(type = "string(20)") String number,
+
+            @com.oliviadb.client.schema.Field(number = 1, type = "decimal(18,2)")
+            BigDecimal balance,
+
+            @com.oliviadb.client.schema.Field(number = 2) LocalDate opened,
+
+            @com.oliviadb.client.schema.Field(number = 3) Instant updated) {}
+
+    @Test
+    void emitsConformanceFixtureAndUnifiedCliExitCodes() throws Exception {
+        String expected;
+        try (var in = SchemaEmitterTest.class.getResourceAsStream("/conformance.olv")) {
+            expected = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        String got = SchemaEmitter.emit("conformance", 1, ConformanceCustomer.class, ConformanceAccount.class);
+        assertEquals(expected, got);
+        assertEquals(0, SchemaTools.run(new String[] {"--help"}));
+        assertEquals(0, SchemaTools.run(new String[] {"-h"}));
+        assertEquals(2, SchemaTools.run(new String[] {"--bogus"}));
+        assertEquals(2, SchemaTools.run(new String[] {"only-one-arg"}));
+        assertEquals(1, SchemaTools.run(new String[] {"s", "1", "com.oliviadb.NoSuchClass"}));
+        if (CLI != null) {
+            Path f = dir.resolve("conformance.olv");
+            Files.writeString(f, got);
+            run(0, "schema", "check", f.toString());
+            assertEquals(got, run(0, "schema", "fmt", f.toString()));
+        }
     }
 
     @Test

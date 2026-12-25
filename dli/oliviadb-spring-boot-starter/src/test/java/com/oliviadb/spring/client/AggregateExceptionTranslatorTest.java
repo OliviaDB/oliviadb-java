@@ -124,6 +124,24 @@ class AggregateExceptionTranslatorTest {
         assertFalse(lost instanceof ConditionFailedException);
     }
 
+    /**
+     * OliviaDB/oliviadb#326: a {@code where} that does not hold is 412 {@code condition-failed} (core {@code
+     * spec/native-protocol.md} 4.11). One that is not a plain comparison has no {@code field}; it is still a
+     * refusal of the data, not a lost update, and Spring code tells which condition it was by its name.
+     */
+    @Test
+    void aFailedConditionIsNotALostUpdateAndNamesItself() {
+        OliviaDbException e = problem(
+                412,
+                "condition-failed",
+                "\"path\":\"Account/A-1\",\"condition_name\":\"funds\",\"phase\":\"after\",\"condition\":0");
+        ConditionFailedException c =
+                assertInstanceOf(ConditionFailedException.class, AggregateExceptionTranslator.translate(e, null));
+        assertEquals("funds", c.conditionName().orElseThrow());
+        assertEquals("Account/A-1", c.path().orElseThrow());
+        assertTrue(c.field().isEmpty());
+    }
+
     @Test
     void itIsAPersistenceExceptionTranslatorForTheServersRefusalsOnly() {
         var translator = new AggregateExceptionTranslator();

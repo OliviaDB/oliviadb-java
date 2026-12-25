@@ -92,35 +92,55 @@ public final class SchemaTools {
         }
     }
 
-    /** The command line; returns the exit code. */
-    public static int run(String[] args) throws IOException {
+    /** The command line; returns the exit code (0 ok, 1 failure, 2 usage, 3 schema/plan refused). */
+    public static int run(String[] args) {
+        final String usage = "usage: SchemaTools NAME VERSION CLASS... [--out FILE] [--plan DEPLOYED]";
         String out = null;
         String planAgainst = null;
         java.util.List<String> rest = new java.util.ArrayList<>();
         java.util.Iterator<String> it = java.util.Arrays.asList(args).iterator();
         while (it.hasNext()) {
             String a = it.next();
-            if (("--out".equals(a) || "--plan".equals(a)) && it.hasNext()) {
+            if ("--help".equals(a) || "-h".equals(a)) {
+                System.out.println(usage);
+                return 0;
+            }
+            if ("--out".equals(a) || "--plan".equals(a)) {
+                if (!it.hasNext()) {
+                    System.err.println("oliviadb schema: " + a + " needs a value");
+                    return 2;
+                }
                 String v = it.next();
                 if ("--out".equals(a)) {
                     out = v;
                 } else {
                     planAgainst = v;
                 }
+            } else if (a.startsWith("-")) {
+                System.err.println("oliviadb schema: unknown argument " + a);
+                System.err.println(usage);
+                return 2;
             } else {
                 rest.add(a);
             }
         }
         if (rest.size() < 3) {
-            System.err.println("usage: SchemaTools NAME VERSION CLASS... [--out FILE] [--plan DEPLOYED]");
-            return 3;
+            System.err.println(usage);
+            return 2;
+        }
+        int version;
+        try {
+            version = Integer.parseInt(rest.get(1));
+        } catch (NumberFormatException e) {
+            System.err.println("oliviadb schema: version must be an integer: " + rest.get(1));
+            return 2;
         }
         Class<?>[] classes = new Class<?>[rest.size() - 2];
         try {
             for (int i = 2; i < rest.size(); i++) {
                 classes[i - 2] = Class.forName(rest.get(i));
             }
-            String olv = SchemaEmitter.emit(rest.get(0), Integer.parseInt(rest.get(1)), classes);
+            String olv = SchemaEmitter.emit(rest.get(0), version, classes);
             if (out != null) {
                 Files.writeString(Path.of(out), olv, StandardCharsets.UTF_8);
             } else {
@@ -132,13 +152,16 @@ public final class SchemaTools {
                 return p.code();
             }
             return 0;
-        } catch (ClassNotFoundException | SchemaException e) {
+        } catch (ClassNotFoundException | IOException e) {
             System.err.println("oliviadb schema: " + e.getMessage());
-            return 3;
+            return 1;
+        } catch (SchemaException e) {
+            System.err.println("oliviadb schema: " + e.getMessage());
+            return e.getCause() instanceof IOException ? 1 : 3;
         }
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) {
         System.exit(run(args));
     }
 }

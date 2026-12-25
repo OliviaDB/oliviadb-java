@@ -28,4 +28,22 @@ public @interface Field {
 
     /** Numeric types: whether the value has a sign (PIC S9...). */
     boolean signed() default true;
+
+    /**
+     * ZONED with a sign: SIGN IS LEADING without SEPARATE, the sign is in the zone of the first byte instead of
+     * the last.
+     */
+    boolean signLeading() default false;
+
+    /**
+     * ZONED with SIGN ... SEPARATE: the sign is a {@code +} or {@code -} of its own, the first byte when
+     * {@link #signLeading()}, else the last. {@code length} counts that byte.
+     */
+    boolean signSeparate() default false;
+
+    /**
+     * BINARY of USAGE COMP-5: in the machine's byte order, little-endian in the ASCII runtimes (as GnuCOBOL stores
+     * it on x86-64 and Arm), big-endian in EBCDIC.
+     */
+    boolean nativeOrder() default false;
 }

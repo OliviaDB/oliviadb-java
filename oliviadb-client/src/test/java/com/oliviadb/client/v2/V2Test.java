@@ -247,4 +247,14 @@ class V2Test {
         assertTrue(e.getMessage().contains("results"), e.getMessage());
         assertThrows(WireException.class, () -> new Find<String>("T", List.of("a", "b"), List.of("1"), n -> ""));
     }
+
+    /** OliviaDB/oliviadb#357. */
+    @Test
+    void maskedPrintsAndSerialisesAsTheTextSent() throws Exception {
+        var m = new Masked("***-**-1234");
+        assertEquals("***-**-1234", m.toString());
+        assertEquals("\"***-**-1234\"", new ObjectMapper().writeValueAsString(m));
+        assertEquals(new Masked("***-**-1234"), m);
+        assertNotEquals("***-**-1234", (Object) m);
+    }
 }

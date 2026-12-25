@@ -12,6 +12,11 @@ updates:
     # New releases wait a week before an update is proposed (supply-chain safety).
     cooldown:
       default-days: 7
+    # Liquibase 5 is under another license than 4 (oliviadb-liquibase/pom.xml): a major version of
+    # it is a decision, not an update.
+    ignore:
+      - dependency-name: "org.liquibase:liquibase-core"
+        update-types: ["version-update:semver-major"]
     groups:
       maven:
         patterns: ["*"]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.client.dsl;
 
+import com.oliviadb.client.OliviaDbException;
 import com.oliviadb.client.internal.Async;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -19,6 +20,8 @@ final class ChangePages<C> implements Flow.Subscription {
     private boolean stopped;
     private IllegalArgumentException badDemand;
     private CompletableFuture<?> active;
+    /** Failed batches in a row. */
+    private int failures;
 
     ChangePages(
             Flow.Subscriber<? super Change<C>> subscriber,
@@ -104,9 +107,10 @@ final class ChangePages<C> implements Flow.Subscription {
         }
         pending.whenCompleteAsync((batch, failure) -> {
             if (failure != null) {
-                finish(Async.cause(failure));
+                retry(Async.cause(failure), from);
                 return;
             }
+            failures = 0;
             if (batch.changes().isEmpty()) {
                 finish(null);
                 return;
@@ -140,6 +144,28 @@ final class ChangePages<C> implements Flow.Subscription {
                 schedule();
             }
         });
+    }
+
+    /**
+     * Asks for the batch after {@code from} again when the error is one a change stream resumes from
+     * (a retryable 503 or a lost connection), five times in a row at most; else ends with it.
+     */
+    private void retry(Throwable failure, String from) {
+        if (failure instanceof OliviaDbException.UnavailableException u
+                && (u.retryable() || u instanceof OliviaDbException.ConnectionClosedException)
+                && failures < 5) {
+            failures++;
+            CompletableFuture.delayedExecutor(50L << failures, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .execute(() -> {
+                        synchronized (this) {
+                            active = null;
+                            running = false;
+                            schedule();
+                        }
+                    });
+            return;
+        }
+        finish(Db.ChangeStream.named(failure, from));
     }
 
     private void finish(Throwable failure) {

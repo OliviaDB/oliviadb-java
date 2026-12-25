@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-langchain4j</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
   <name>OliviaDB for LangChain4j</name>
   <description>LangChain4j ChatMemoryStore and EmbeddingStore backed by OliviaDB (built against LangChain4j 1.24.1)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -35,7 +35,7 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.13</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.7.0</version></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-core</artifactId><version>${langchain4j.version}</version></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-core</artifactId><version>${langchain4j.version}</version><classifier>tests</classifier><type>test-jar</type><scope>test</scope></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-embeddings-all-minilm-l6-v2-q</artifactId><version>${langchain4j.embeddings.version}</version><scope>test</scope></dependency>
@@ -46,6 +46,11 @@
     <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><version>3.27.7</version><scope>test</scope></dependency>
   </dependencies>
   <build>
+    <!-- Every published jar carries the licence text and the NOTICE (OliviaDB/oliviadb#1081); the sources jar takes the resources too. -->
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <resource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.5.1</version>
@@ -60,6 +65,16 @@
       <id>release</id>
       <build>
         <plugins>
+          <!-- The javadoc jar is the content of this directory: the licence text and the NOTICE go in too (OliviaDB/oliviadb#1081). -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions><execution><id>javadoc-licence</id><phase>prepare-package</phase><goals><goal>copy-resources</goal></goals><configuration>
+              <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
+              <resources><resource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes></resource></resources>
+            </configuration></execution></executions>
+          </plugin>
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>

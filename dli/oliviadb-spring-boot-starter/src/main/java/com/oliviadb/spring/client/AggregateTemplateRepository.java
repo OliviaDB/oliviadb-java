@@ -21,7 +21,7 @@ import java.util.function.Function;
  * <pre>{@code
  * @Repository
  * class Shelves extends AggregateTemplateRepository<Shelf, Shelf.New, String, ShelfPath, ShelfColl> {
- *     Shelves(AggregateTemplate<SdkDb> t) { super(t, Shelf::key, Shelf.all()); }
+ *     Shelves(AggregateTemplate<?> t) { super(t, Shelf::key, Shelf.all()); }
  *     void relabel(String id, String label) { template.update(path(id), p -> p.setLabel(label)); }
  * }
  * }</pre>

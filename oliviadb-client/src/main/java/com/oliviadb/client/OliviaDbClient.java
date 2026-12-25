@@ -76,6 +76,11 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                 .map(u -> URI.create(u.toString().replaceAll("/+$", "")))
                 .toList();
         this.auth = b.token != null ? "Bearer " + b.token : "Token " + b.apiKey;
+        for (URI u : bases) {
+            if ("http".equalsIgnoreCase(u.getScheme()) && u.getHost() != null) {
+                ClearText.warn(u.getHost());
+            }
+        }
         HttpClient.Builder hb = HttpClient.newBuilder().connectTimeout(b.timeout);
         if (b.ssl != null) {
             hb.sslContext(b.ssl);
@@ -159,6 +164,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
         private String apiKey;
         private SSLContext ssl;
         private java.nio.file.Path caFile;
+        private String serverName;
         private int retries = 3;
         private Duration retryFor = DEFAULT_RETRY_FOR;
         private java.util.function.Supplier<String> traceparent;
@@ -195,6 +201,17 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
         public Builder caFile(java.nio.file.Path pem) {
             this.caFile = Objects.requireNonNull(pem);
             this.ssl = null;
+            return this;
+        }
+
+        /**
+         * The name the server's certificate must carry, when it is not the host of the URL (the
+         * same option as {@link NativeClient.TlsOptions#serverName}). The certificate chain is
+         * verified as before, against {@link #caFile} or the JDK's trusted roots. Not with {@link
+         * #sslContext}, whose checks are the caller's own.
+         */
+        public Builder serverName(String name) {
+            this.serverName = Objects.requireNonNull(name);
             return this;
         }
 
@@ -250,10 +267,19 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
             if ((token == null) == (apiKey == null)) {
                 throw new IllegalArgumentException("give either token or apiKey");
             }
-            if (caFile != null) {
+            if (serverName != null && ssl != null) {
+                throw new IllegalArgumentException("serverName cannot be used with sslContext");
+            }
+            if (caFile != null || serverName != null) {
                 try {
-                    ssl = NativeClient.trusting(caFile);
-                } catch (java.security.GeneralSecurityException | IOException e) {
+                    ssl = serverName != null
+                            ? ServerNameTrust.context(caFile, serverName)
+                            : NativeClient.trusting(caFile);
+                } catch (java.security.GeneralSecurityException e) {
+                    throw new IllegalArgumentException("caFile " + caFile + ": " + e.getMessage(), e);
+                } catch (java.nio.file.FileSystemException e) {
+                    throw new UncheckedIOException("caFile " + caFile + ": " + e.getMessage(), e);
+                } catch (IOException e) {
                     throw new IllegalArgumentException("caFile " + caFile + ": " + e.getMessage(), e);
                 }
             }
@@ -293,7 +319,16 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
     }
 
     private HttpRequest.Builder req(String path, String tp) {
-        HttpRequest.Builder r = HttpRequest.newBuilder(URI.create(bases.get(cur) + path))
+        return req(bases.get(cur), path, tp);
+    }
+
+    private HttpRequest.Builder req(URI base, String path, String tp) {
+        // A '#' starts a fragment, which is not sent: the request would name another node.
+        if (path.indexOf('#') >= 0) {
+            throw new IllegalArgumentException(
+                    RetryEvent.pathTemplate(path) + ": a '#' cannot be sent in a URL; percent-encode it");
+        }
+        HttpRequest.Builder r = HttpRequest.newBuilder(URI.create(base + path))
                 .header("authorization", auth)
                 .header("accept", "application/json");
         if (tp != null) {
@@ -313,12 +348,204 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
      */
     @Override
     public java.util.concurrent.CompletableFuture<JsonNode> requestAsync(String method, String path, Object body) {
+        return requestAsync(method, path, body, null, null);
+    }
+
+    @Override
+    public JsonNode requestHandled(String method, String path, Object body, String txnId) {
+        return Async.await(requestAsync(method, path, body, null, Objects.requireNonNull(txnId)));
+    }
+
+    /**
+     * What became of the write with this handle (spec native-protocol.md 4.15): {@code state} {@code
+     * committed}, {@code refused} or {@code never}. {@code never} closes the handle: a first request still on
+     * its way is then refused. A retryable conflict ({@code in-progress}), a 503 or a 504 is no outcome: ask
+     * again.
+     */
+    public JsonNode outcome(String txnId) {
+        return send("POST", "/v1/txn", args("lookup", true, "txn_id", Objects.requireNonNull(txnId)));
+    }
+
+    /** The longest a write waits for the capabilities, and how long no answer is remembered. */
+    private static final Duration CAPS_TIMEOUT = Duration.ofSeconds(2);
+
+    private static final long CAPS_RETRY_AFTER = Duration.ofSeconds(30).toNanos();
+
+    /** Whether a node has {@code txn.id}: the answer (null: none came) and until when it holds. */
+    private static final class Caps {
+        final java.util.concurrent.CompletableFuture<Boolean> has = new java.util.concurrent.CompletableFuture<>();
+        volatile boolean failed;
+        volatile long until;
+
+        boolean expired() {
+            return failed && System.nanoTime() - until >= 0;
+        }
+
+        void answer(Boolean value) {
+            if (value == null) {
+                until = System.nanoTime() + CAPS_RETRY_AFTER;
+                failed = true;
+            }
+            has.complete(value);
+        }
+    }
+
+    private final java.util.Map<URI, Caps> caps = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether the node at {@code base} has {@code txn.id} ({@code GET /v1/capabilities}, spec 4.15), null
+     * when it could not be learnt. One request for all the writes that run at once, a short one, never an
+     * error: the answer is kept until a request to the node fails on the way; a request without one, 30 s.
+     */
+    private java.util.concurrent.CompletableFuture<Boolean> nodeTxnIds(URI base) {
+        Caps asked = new Caps();
+        Caps kept = caps.compute(base, (k, old) -> old == null || old.expired() ? asked : old);
+        if (kept == asked) {
+            try {
+                HttpRequest r = req(base, "/v1/capabilities", null)
+                        .timeout(timeout.compareTo(CAPS_TIMEOUT) < 0 ? timeout : CAPS_TIMEOUT)
+                        .build();
+                http.sendAsync(r, HttpResponse.BodyHandlers.ofString()).whenComplete((resp, failure) -> {
+                    Boolean has = null;
+                    if (failure == null && resp.statusCode() == 200) {
+                        has = false;
+                        for (JsonNode f : parse(resp.body()).path("features")) {
+                            has |= TxnId.CAPABILITY.equals(f.asText());
+                        }
+                    } else if (failure == null && resp.statusCode() / 100 == 4 && resp.statusCode() != 429) {
+                        has = false;
+                    }
+                    asked.answer(has);
+                });
+            } catch (RuntimeException e) {
+                asked.answer(null);
+            }
+        }
+        return kept.has.copy();
+    }
+
+    /** The transaction handle of one call: the caller's, or one made when a node first takes it. */
+    /**
+     * The nodes whose connection failed in one call, and the failure that the same request would meet
+     * again (a certificate): after one, each other node is tried once (spec transport-errors.md 2.1).
+     * One attempt at a time uses it.
+     */
+    private static final class Failed {
+        final java.util.Set<URI> at = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        volatile String said;
+        volatile IOException cause;
+    }
+
+    private static final class Handle {
+        String value;
+        final boolean given;
+        /** The path below {@code /v1/aggregates/} of a write of one node, whose handle is a header. */
+        final String node;
+        /** The body of a transaction, which carries the handle. */
+        final ObjectNode txn;
+        /** Whether the last attempt carried it. */
+        volatile boolean sent;
+
+        Handle(String value, String node, ObjectNode txn) {
+            this.value = value;
+            this.given = value != null;
+            this.node = node;
+            this.txn = txn;
+        }
+    }
+
+    /**
+     * A write under an idempotency key (header {@code Idempotency-Key}, spec {@code schema.md} 6.4). The key
+     * is printable ASCII, as a header value is.
+     */
+    @Override
+    public JsonNode requestKeyed(String method, String path, Object body, String key) {
+        if (!key.chars().allMatch(c -> c >= 0x20 && c < 0x7f)) {
+            throw new IllegalArgumentException("idempotency key: printable ASCII over HTTP (it is sent as a header)");
+        }
+        return Async.await(requestAsync(method, path, body, key, null));
+    }
+
+    /** Whether a request writes nodes: {@code POST /v1/txn} (not a lookup) or a write of one node. */
+    private static boolean writes(String method, String path, Object body) {
+        String p = path.contains("?") ? path.substring(0, path.indexOf('?')) : path;
+        if ("GET".equals(method) || "HEAD".equals(method)) {
+            return false;
+        }
+        return p.startsWith("/v1/aggregates/") || "/v1/txn".equals(p) && !lookup(body);
+    }
+
+    private static boolean lookup(Object body) {
+        return body instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("lookup"))
+                || body instanceof ObjectNode o && o.path("lookup").asBoolean();
+    }
+
+    /**
+     * The handle a request takes: the caller's (also for a lookup), a fresh one for a write without an
+     * idempotency key, else none.
+     */
+    private static Handle handleOf(String method, String path, Object body, String key, String txnId) {
+        boolean write = writes(method, path, body);
+        String node = write && path.startsWith("/v1/aggregates/")
+                ? path.substring("/v1/aggregates/".length()).split("\\?", 2)[0]
+                : null;
+        ObjectNode txn = null;
+        if (node == null && body != null && "/v1/txn".equals(path) && "POST".equals(method)) {
+            txn = JSON.valueToTree(body) instanceof ObjectNode o ? o : null;
+        }
+        String given = txn == null ? txnId : txn.path("txn_id").textValue();
+        if (given == null && (!write || key != null || node == null && (txn == null || !TxnId.wants(txn)))) {
+            return null;
+        }
+        return new Handle(given, node, txn);
+    }
+
+    /** The write with its handle, whose unknown outcome carries it. */
+    private java.util.concurrent.CompletableFuture<JsonNode> requestAsync(
+            String method, String path, Object body, String key, String txnId) {
+        Handle handle;
+        try {
+            handle = handleOf(method, path, body, key, txnId);
+        } catch (RuntimeException e) {
+            return java.util.concurrent.CompletableFuture.failedFuture(e);
+        }
+        var answer = exchange(method, path, body, key, handle);
+        if (handle == null) {
+            return answer;
+        }
+        var result = new java.util.concurrent.CompletableFuture<JsonNode>();
+        Async.track(result, answer);
+        answer.whenComplete((v, failure) -> {
+            if (failure == null) {
+                result.complete(v);
+            } else {
+                result.completeExceptionally(TxnId.carry(Async.cause(failure), handle.sent ? handle.value : null));
+            }
+        });
+        return result;
+    }
+
+    private java.util.concurrent.CompletableFuture<JsonNode> exchange(
+            String method, String path, Object body, String key, Handle handle) {
         var result = new java.util.concurrent.CompletableFuture<JsonNode>();
         try {
-            boolean safe = retrySafe(method, path, body);
+            // A write under an idempotency key is safe to send again.
+            boolean safe = key != null || retrySafe(method, path, body);
             String encoded = body == null ? null : JSON.writeValueAsString(body);
             String tp = traceparent == null ? null : traceparentOf(traceparent);
-            sendAttempt(result, method, path, encoded, safe, 0, System.nanoTime() + retryFor.toNanos(), tp, false);
+            sendAttempt(
+                    result,
+                    method,
+                    path,
+                    encoded,
+                    safe,
+                    0,
+                    System.nanoTime() + retryFor.toNanos(),
+                    new Failed(),
+                    tp,
+                    false,
+                    key,
+                    handle);
         } catch (IOException e) {
             result.completeExceptionally(new UncheckedIOException(e));
         } catch (RuntimeException e) {
@@ -338,17 +565,117 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
             boolean safe,
             int attempt,
             long deadline,
+            Failed failed,
             String tp,
-            boolean sentBefore) {
+            boolean sentBefore,
+            String key,
+            Handle handle) {
         if (result.isDone()) {
             return;
         }
+        URI base = bases.get(cur);
+        if (handle == null) {
+            sendTo(
+                    base,
+                    result,
+                    method,
+                    path,
+                    encoded,
+                    safe,
+                    attempt,
+                    deadline,
+                    failed,
+                    tp,
+                    sentBefore,
+                    key,
+                    null,
+                    encoded,
+                    null);
+            return;
+        }
+        var asked = nodeTxnIds(base);
+        Async.track(result, asked);
+        asked.whenComplete((has, failure) -> {
+            if (result.isDone()) {
+                return;
+            }
+            String body = encoded;
+            String header = null;
+            try {
+                // Per node: a node without the capability never gets the handle (spec 4.15).
+                handle.sent = Boolean.TRUE.equals(has);
+                if (handle.sent) {
+                    if (handle.value == null) {
+                        handle.value = handle.node == null ? TxnId.forBody(handle.txn) : TxnId.create(handle.node);
+                    }
+                    if (handle.node != null) {
+                        header = handle.value;
+                    } else if (!handle.given) {
+                        body = JSON.writeValueAsString(handle.txn.deepCopy().put("txn_id", handle.value));
+                    }
+                } else if (handle.given && has != null) {
+                    throw TxnId.none();
+                } else if (handle.given) {
+                    throw OliviaDbException.unavailable(
+                            method + " " + RetryEvent.pathTemplate(path)
+                                    + ": not sent: the server's capabilities did not come",
+                            null);
+                }
+            } catch (IOException e) {
+                result.completeExceptionally(new UncheckedIOException(e));
+                return;
+            } catch (RuntimeException e) {
+                result.completeExceptionally(e);
+                return;
+            }
+            sendTo(
+                    base,
+                    result,
+                    method,
+                    path,
+                    encoded,
+                    safe,
+                    attempt,
+                    deadline,
+                    failed,
+                    tp,
+                    sentBefore,
+                    key,
+                    handle,
+                    body,
+                    header);
+        });
+    }
+
+    /** One attempt at the node {@code base}: {@code wire} and {@code txnHeader} are what this node gets. */
+    private void sendTo(
+            URI base,
+            java.util.concurrent.CompletableFuture<JsonNode> result,
+            String method,
+            String path,
+            String encoded,
+            boolean safe,
+            int attempt,
+            long deadline,
+            Failed failed,
+            String tp,
+            boolean sentBefore,
+            String key,
+            Handle handle,
+            String wire,
+            String txnHeader) {
         try {
             if (closed) {
                 throw new IllegalStateException("the client is closed");
             }
-            HttpRequest.Builder r = req(path, tp).timeout(timeout);
-            if (encoded == null) {
+            HttpRequest.Builder r = req(base, path, tp).timeout(timeout);
+            if (key != null) {
+                r.header("idempotency-key", key);
+            }
+            if (txnHeader != null) {
+                r.header(TxnId.HEADER, txnHeader);
+            }
+            if (wire == null) {
                 r.method(method, HttpRequest.BodyPublishers.noBody());
             } else {
                 // A large body waits for the server's go-ahead (RFC 9110, 10.1.1): a server that
@@ -357,11 +684,10 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                 // Over HTTP/2 the server sends no 100 (curl and the JDK wait for it: the JDK for seconds,
                 // under load until the request timeout, which then reads as "may have been applied"), so
                 // such a request is made over HTTP/1.1, where the server answers the Expect.
-                if (encoded.length() > EXPECT_CONTINUE_CHARS) {
+                if (wire.length() > EXPECT_CONTINUE_CHARS) {
                     r.version(HttpClient.Version.HTTP_1_1).expectContinue(true);
                 }
-                r.header("content-type", "application/json")
-                        .method(method, HttpRequest.BodyPublishers.ofString(encoded));
+                r.header("content-type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(wire));
             }
             HttpClient used = http;
             var exchange = used.sendAsync(r.build(), HttpResponse.BodyHandlers.ofString());
@@ -384,46 +710,58 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                             result.completeExceptionally(Async.cause(failure));
                             return;
                         }
-                        boolean neverSent = notSent(e);
+                        boolean isFinal = OliviaDbException.isFinalFailure(e);
+                        boolean neverSent = isFinal || notSent(e);
+                        caps.remove(base); // asked again on the next connection
                         // An earlier attempt of this call was sent and got no answer (another node, or the
                         // same one before it went away): the call may have been applied whatever the last
                         // attempt did (#659).
                         sentAny = sentBefore || !neverSent;
+                        String said = method + " " + RetryEvent.pathTemplate(path) + ": " + said(base, e);
                         if (!neverSent && !safe) {
                             throw OliviaDbException.outcomeUnknown(
-                                    method + " " + path + ": no answer (" + describe(e)
-                                            + "); the request may have been applied: read before you write again",
+                                    said + " (no answer); the request may have been applied: read before you write"
+                                            + " again",
                                     e);
                         }
-                        if (sentAny && (n == 1 || !mayRetry)) {
-                            // A write that is safe to send again (remember with a step id) was sent and got no
-                            // answer: it may have committed; only a read was surely not applied (#659).
-                            if ("POST".equals(method) && path.startsWith("/v1/memory/remember")) {
+                        // A certificate or TLS failure: each other node is tried once, then it is the answer.
+                        failed.at.add(base);
+                        if (isFinal) {
+                            failed.said = said;
+                            failed.cause = e;
+                        }
+                        if (failed.cause != null ? failed.at.size() >= n : !mayRetry) {
+                            // A write that was sent and got no answer may have committed; only a read was
+                            // surely not applied (#659).
+                            if (sentAny && !isRead(method, path, safe, key)) {
                                 throw OliviaDbException.outcomeUnknown(
-                                        method + " " + path + ": no answer (" + describe(e)
-                                                + "); the request may have been applied: send it again under its"
-                                                + " step_id or read before you write again",
+                                        said + " (no answer); the request may have been applied: send it again under"
+                                                + " its step_id or idempotency key, or read before you write again",
                                         e);
                             }
-                        }
-                        if (n == 1 || !mayRetry) {
+                            if (failed.cause != null) {
+                                throw OliviaDbException.unavailable(failed.said, failed.cause);
+                            }
                             throw OliviaDbException.unavailable(
-                                    method + " " + path + ": "
-                                            + (neverSent ? "" : "no answer (a read, nothing was applied): ")
-                                            + describe(e),
-                                    e);
+                                    neverSent ? said : said + " (no answer; a read, nothing was applied)", e);
                         }
                         next(null);
-                        delay = following % n == 0 ? 200L * following : 0;
+                        delay = failed.cause == null && following % n == 0 ? Math.min(1000L, 200L * following) : 0;
                     } else {
                         JsonNode v = parse(resp.body());
-                        if (resp.statusCode() < 400) {
+                        if (resp.statusCode() / 100 == 2) {
                             result.complete(v);
                             return;
                         }
-                        OliviaDbException ex = OliviaDbException.of(resp.statusCode(), v);
+                        OliviaDbException ex = refusal(resp, v);
                         leave(used, ex);
                         if (!ex.retryable() || !mayRetry) {
+                            if (ex.retryable() && sentBefore && !isRead(method, path, safe, key)) {
+                                throw OliviaDbException.outcomeUnknown(
+                                        method + " " + RetryEvent.pathTemplate(path) + ": " + ex.getMessage()
+                                                + "; an earlier attempt may have been applied",
+                                        ex);
+                            }
                             throw ex;
                         }
                         lastRefusal = ex;
@@ -437,7 +775,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                                             + " again. Set http_limits on the server for a benchmark or an"
                                             + " internal service.",
                                     method,
-                                    path);
+                                    RetryEvent.pathTemplate(path));
                         }
                         long exact = resp.headers()
                                 .firstValueAsLong("retry-after-ms")
@@ -450,28 +788,16 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                                                 1000L
                                                         * resp.headers()
                                                                 .firstValueAsLong("retry-after")
-                                                                .orElse(1)
-                                                        * Math.max(1, following / n))
+                                                                .orElse(1))
                                         : 0;
                     }
                     final boolean sentNext = sentAny;
-                    RetryEvent event = new RetryEvent(
-                            method,
-                            path,
-                            following,
-                            failure != null ? Async.cause(failure) : lastRefusal,
-                            Duration.ofMillis(delay));
-                    for (var hook : retryHooks) {
-                        try {
-                            hook.accept(event);
-                        } catch (RuntimeException ignored) {
-                            // a hook cannot fail a request
-                        }
-                    }
+                    retrying(method, path, following, failure != null ? Async.cause(failure) : lastRefusal, delay);
                     java.util.concurrent.CompletableFuture.delayedExecutor(
                                     delay, java.util.concurrent.TimeUnit.MILLISECONDS)
                             .execute(() -> sendAttempt(
-                                    result, method, path, encoded, safe, following, deadline, tp, sentNext));
+                                    result, method, path, encoded, safe, following, deadline, failed, tp, sentNext, key,
+                                    handle));
                 } catch (RuntimeException e) {
                     result.completeExceptionally(e);
                 }
@@ -483,6 +809,119 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
 
     /** Bodies above this length (in chars, at least this many bytes) are sent after {@code 100 Continue}. */
     private static final int EXPECT_CONTINUE_CHARS = 64 * 1024;
+
+    private void retrying(String method, String path, int attempt, Throwable cause, long delayMs) {
+        RetryEvent event = new RetryEvent(method, path, attempt, cause, Duration.ofMillis(delayMs));
+        for (var hook : retryHooks) {
+            try {
+                hook.accept(event);
+            } catch (RuntimeException ignored) {
+                // a hook cannot fail a request
+            }
+        }
+    }
+
+    private static boolean isRead(String method, String path, boolean safe, String key) {
+        return safe && key == null && !("POST".equals(method) && path.startsWith("/v1/memory/remember"));
+    }
+
+    /** The node asked, the step that failed, and what failed. */
+    private static String said(URI base, IOException e) {
+        int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+        String step = "";
+        if (e instanceof javax.net.ssl.SSLHandshakeException) {
+            step = "TLS handshake: ";
+        } else if (e instanceof javax.net.ssl.SSLException) {
+            step = "TLS: ";
+        } else if (e instanceof java.net.ConnectException && !unresolved(e)) {
+            step = "connection refused or not made: ";
+        }
+        return base.getHost() + ":" + port + ": " + step + describe(e);
+    }
+
+    private static boolean unresolved(Throwable e) {
+        for (Throwable c = e; c != null && c != c.getCause(); c = c.getCause()) {
+            if (c instanceof java.nio.channels.UnresolvedAddressException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Opens a server-sent event stream. Opening is a read: the same causes are tried again, on the
+     * next node first, as for any read.
+     */
+    private HttpResponse<Stream<String>> openStream(String path, String lastEventId) {
+        String shown = "GET " + RetryEvent.pathTemplate(path);
+        String tp = traceparent == null ? null : traceparentOf(traceparent);
+        long deadline = System.nanoTime() + retryFor.toNanos();
+        Failed seen = new Failed();
+        for (int attempt = 0; ; attempt++) {
+            if (closed) {
+                throw new IllegalStateException("the client is closed");
+            }
+            URI base = bases.get(cur);
+            HttpClient used = http;
+            HttpRequest.Builder r = req(base, path, tp)
+                    .setHeader("accept", "text/event-stream")
+                    .timeout(timeout)
+                    .GET();
+            if (lastEventId != null) {
+                r.header("last-event-id", lastEventId);
+            }
+            int n = bases.size();
+            boolean mayRetry = attempt < retries * n || System.nanoTime() - deadline < 0;
+            int following = attempt + 1;
+            long delay;
+            OliviaDbException failed;
+            try {
+                HttpResponse<Stream<String>> resp = used.send(r.build(), HttpResponse.BodyHandlers.ofLines());
+                if (resp.statusCode() / 100 == 2) {
+                    return resp;
+                }
+                try (Stream<String> lines = resp.body()) {
+                    failed = refusal(resp, parse(String.join("\n", lines.toList())));
+                }
+                leave(used, failed);
+                if (!failed.retryable() || !mayRetry) {
+                    throw failed;
+                }
+                next(resp.headers().firstValue("oliviadb-primary").orElse(null));
+                delay = following % n == 0
+                        ? Math.max(
+                                100L,
+                                1000L
+                                        * resp.headers()
+                                                .firstValueAsLong("retry-after")
+                                                .orElse(1))
+                        : 0;
+            } catch (IOException e) {
+                boolean isFinal = OliviaDbException.isFinalFailure(e);
+                failed = OliviaDbException.unavailable(shown + ": " + said(base, e), e);
+                seen.at.add(base);
+                if (isFinal) {
+                    seen.said = shown + ": " + said(base, e);
+                    seen.cause = e;
+                }
+                if (seen.cause != null ? seen.at.size() >= n : !mayRetry) {
+                    throw seen.cause != null ? OliviaDbException.unavailable(seen.said, seen.cause) : failed;
+                }
+                next(null);
+                delay = seen.cause == null && following % n == 0 ? Math.min(1000L, 200L * following) : 0;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            retrying("GET", path, following, failed, delay);
+            try {
+                Thread.sleep(delay);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+    }
 
     /** A failure before the request was sent: connect refused or timed out, TLS handshake. */
     private static boolean notSent(IOException e) {
@@ -515,7 +954,8 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
             return body instanceof Map<?, ?> m && m.get("step_id") != null
                     || body instanceof ObjectNode o && o.hasNonNull("step_id");
         }
-        return p.startsWith("/v1/search/")
+        return "/v1/txn".equals(p) && lookup(body)
+                || p.startsWith("/v1/search/")
                 || p.startsWith("/v1/vector-search/")
                 || switch (p) {
                     case "/v1/data/recall",
@@ -532,6 +972,11 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                             "/v1/state/list",
                             "/v1/state/namespaces",
                             "/v1/state/search",
+                            // The Mem0-compatible searches and listings (`POST /v1/memories/` adds: not one of them).
+                            "/v2/memories/",
+                            "/v2/memories/search/",
+                            "/v3/memories/",
+                            "/v3/memories/search/",
                             "/v1/aggregates:batch-get",
                             "/v1/aggregates:batchGet",
                             "/v1/admin/subjects/export" -> true;
@@ -539,10 +984,33 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                 };
     }
 
+    /** The error of an answer that is not 2xx. A redirect is not followed: the server did not answer. */
+    private static OliviaDbException refusal(HttpResponse<?> resp, JsonNode body) {
+        int status = resp.statusCode();
+        if (status / 100 != 3) {
+            return OliviaDbException.of(status, body);
+        }
+        String to = resp.headers().firstValue("location").map(l -> "to " + l).orElse("without a Location");
+        return OliviaDbException.of(
+                status,
+                JSON.createObjectNode()
+                        .put("type", "about:blank")
+                        .put("title", "redirect")
+                        .put(
+                                "detail",
+                                "HTTP " + status + ": a redirect " + to
+                                        + " is not followed; give the client the server's own address"));
+    }
+
     private void next(String primary) {
         if (primary != null) {
-            URI p = URI.create(primary.replaceAll("/+$", ""));
-            int i = bases.indexOf(p);
+            // A header that is no URL names no node: the next one is tried.
+            int i = -1;
+            try {
+                i = bases.indexOf(URI.create(primary.replaceAll("/+$", "")));
+            } catch (IllegalArgumentException ignored) {
+                // falls through to the next node
+            }
             if (i >= 0) {
                 cur = i;
                 return;
@@ -734,7 +1202,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
 
     /**
      * Irreversibly erase an aggregate subject (admin). It needs the confirmation of another principal
-     * with the admin profile: this call answers 202 with {@code input_required} and a {@code
+     * with the admin scope: this call answers 202 with {@code input_required} and a {@code
      * request_state}; after the other principal confirmed at the URL, call {@link #aggEraseSubject(String,
      * String, String)} with that state.
      */
@@ -778,6 +1246,17 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
     }
 
     // ---- agent state (namespaced documents) ------------------------------------------
+
+    /**
+     * Write a document with explicit options ({@link StatePut#ttlMs(long)},
+     * {@link StatePut#expectedRevision(long)}); returns its revision. Prefer this overload over
+     * {@link #statePut(List, String, Object, Long, Long)} so TTL and expected revision cannot be
+     * transposed.
+     */
+    public long statePut(List<String> namespace, String key, Object value, StatePut options) {
+        Objects.requireNonNull(options, "options");
+        return statePut(namespace, key, value, options.ttlMs(), options.expectedRevision());
+    }
 
     /**
      * Write a document; returns its revision (the document's counter; the answer carries it as {@code
@@ -1082,27 +1561,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
                     .append('&');
         }
         q.append("from=").append(URLEncoder.encode(from, StandardCharsets.UTF_8));
-        HttpRequest.Builder r = req(q.toString(), traceparent == null ? null : traceparentOf(traceparent))
-                .setHeader("accept", "text/event-stream")
-                .GET();
-        HttpResponse<Stream<String>> resp;
-        HttpClient used = http;
-        try {
-            resp = used.send(r.build(), HttpResponse.BodyHandlers.ofLines());
-        } catch (IOException e) {
-            throw OliviaDbException.unavailable("GET /v1/changes: " + describe(e), e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (resp.statusCode() >= 400) {
-            try (Stream<String> lines = resp.body()) {
-                OliviaDbException ex =
-                        OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
-                leave(used, ex);
-                throw ex;
-            }
-        }
+        HttpResponse<Stream<String>> resp = openStream(q.toString(), null);
         return new ChangeEvents(resp.body(), wait, OliviaDbClient::parse);
     }
 
@@ -1117,31 +1576,9 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
      * {@link OliviaDbException}, not delivered.
      */
     public void events(String id, String lastEventId, java.util.function.Predicate<WatchEvent> onEvent) {
-        HttpRequest.Builder r = req(
-                        "/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/events",
-                        traceparent == null ? null : traceparentOf(traceparent))
-                .setHeader("accept", "text/event-stream")
-                .GET();
-        if (lastEventId != null) {
-            r.header("last-event-id", lastEventId);
-        }
-        HttpResponse<Stream<String>> resp;
-        HttpClient used = http;
-        try {
-            resp = used.send(r.build(), HttpResponse.BodyHandlers.ofLines());
-        } catch (IOException e) {
-            throw OliviaDbException.unavailable("GET " + r.build().uri().getPath() + ": " + describe(e), e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
+        HttpResponse<Stream<String>> resp =
+                openStream("/v1/watches/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/events", lastEventId);
         try (Stream<String> lines = resp.body()) {
-            if (resp.statusCode() >= 400) {
-                OliviaDbException ex =
-                        OliviaDbException.of(resp.statusCode(), parse(String.join("\n", lines.toList())));
-                leave(used, ex);
-                throw ex;
-            }
             String eid = null;
             String event = "message";
             List<String> data = new ArrayList<>();

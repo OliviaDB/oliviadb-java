@@ -19,8 +19,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Issue 36: a watch that the transport cannot serve does not compile. The batch ({@code send}) is
- * an HTTP request and the stream is the native protocol's, so each is offered by one kind of typed
- * client only. The test compiles snippets with the compiler of the JDK and reads its errors.
+ * an HTTP request and is offered over HTTP only; the stream is on both (spec sdk-dsl.md 8). The test compiles snippets with the compiler of the JDK and reads its errors.
  */
 class WatchTransportTest {
     static final class Source extends SimpleJavaFileObject {
@@ -73,16 +72,11 @@ class WatchTransportTest {
     }
 
     @Test
-    void aStreamOverHttpDoesNotCompile() throws Exception {
-        List<String> e = errors("h.watch(w).from(\"start\").stream();");
-        assertEquals(1, e.size(), e.toString());
-        assertTrue(e.get(0).contains("stream"), e.get(0));
-    }
-
-    @Test
-    void theBatchOverHttpAndTheStreamOverNativeCompile() throws Exception {
+    void theBatchOverHttpAndTheStreamOverBothCompile() throws Exception {
         assertEquals(
-                List.of(), errors("h.watch(w).from(\"start\").limit(10).send(); n.watch(w).from(\"now\").stream();"));
+                List.of(),
+                errors("h.watch(w).from(\"start\").limit(10).send(); h.watch(w).from(\"start\").buffer(4).stream();"
+                        + " n.watch(w).from(\"now\").buffer(4).stream();"));
     }
 
     @Test

@@ -31,9 +31,24 @@ public interface ChildRepository<M, ID, P> extends Repository<M, ID> {
     boolean existsById(ID id);
 
     /**
-     * Inserts a new child (one with no stored state signal is new); an existing key is a {@code
-     * DuplicateKeyException}, and a stored one with a version is written as an update, which the
-     * mapping may refuse.
+     * Inserts a new child under {@code parent}: a model built in code has no server {@code path}
+     * for {@link #save(Object)} to read the parent from, so pass the parent here (as {@code
+     * AggregateTemplate.insert} does). An existing key under {@code parent} is a {@code
+     * DuplicateKeyException}; an unknown parent is a {@code DataRetrievalFailureException} (404).
+     * Joins an active {@code aggregateTransactionManager} transaction, or starts and commits one of
+     * its own.
+     */
+    <S extends M> S insert(P parent, S entity);
+
+    /** {@link #insert(Object, Object)} for several children of the same parent in one transaction. */
+    <S extends M> List<S> insertAll(P parent, Iterable<S> entities);
+
+    /**
+     * Inserts a new child whose parent can be read from the entity through the mapping's id
+     * function; a model built in code with no parent (for example, {@code path == null}) is refused
+     * with an {@link IllegalArgumentException} naming {@link #insert(Object, Object)}. An existing
+     * key is a {@code DuplicateKeyException}, and a stored one with a version is written as an
+     * update, which the mapping may refuse.
      */
     <S extends M> S save(S entity);
 

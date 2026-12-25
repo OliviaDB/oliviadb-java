@@ -30,7 +30,7 @@ classes, no Flyway database plugin.
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-flyway</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
 </dependency>
 <dependency>
   <groupId>org.flywaydb</groupId>
@@ -70,9 +70,9 @@ migration does. A migration that fails (a breaking plan, a refused backfill) sto
 nothing of the refused schema is recorded. Allowing a breaking change is a different, reviewed
 migration: `schema.allowingBreaking(version, description)`.
 
-The key needs the `memory` profile (agent state) plus the grants the backfills use. See
-[schema evolution](https://olivia-db.com/schema-language/) and [data
-migrations](https://olivia-db.com/migrations/) for what a breaking change is and how a backfill
+The key needs the `read` and `write` scopes (agent state) plus the grants the backfills use. See
+[schema evolution](https://docs.olivia-db.com/latest/schema-language/) and [data
+migrations](https://docs.olivia-db.com/latest/migrations/) for what a breaking change is and how a backfill
 is guarded.
 
 Tests: `OliviaDbFlywayTest` runs real Flyway on an in-memory H2 history with a deployer that

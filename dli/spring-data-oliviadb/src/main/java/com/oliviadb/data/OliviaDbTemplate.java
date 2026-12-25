@@ -366,7 +366,7 @@ public class OliviaDbTemplate {
             public boolean hasNext() {
                 try {
                     boolean h = it.hasNext();
-                    if (!h && end != null && !end.isEnded()) {
+                    if (!h && end != null) {
                         end.close();
                     }
                     return h;
@@ -390,9 +390,7 @@ public class OliviaDbTemplate {
         return end == null
                 ? st
                 : st.onClose(() -> {
-                    if (!end.isEnded()) {
-                        end.close();
-                    }
+                    end.close();
                 });
     }
 

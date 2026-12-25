@@ -34,6 +34,8 @@ public final class ModelType<M> {
     private final List<String> writable;
     /** The properties the update grant lets change; {@code null}: code generated before 0.6 does not say. */
     private final List<String> granted;
+    /** The last key part is {@code auto per_parent}: a new node does not give it, the insert goes to {@code .../+}. */
+    private final boolean autoKey;
 
     private final Function<Row, M> make;
 
@@ -48,7 +50,9 @@ public final class ModelType<M> {
             Map<String, F> decl,
             List<String> writable,
             List<String> granted,
+            boolean autoKey,
             Function<Row, M> make) {
+        this.autoKey = autoKey;
         this.tpath = tpath;
         this.layout = layout;
         this.numbered = numbered;
@@ -83,6 +87,14 @@ public final class ModelType<M> {
     /** The key parts. */
     public Map<String, F> key() {
         return key;
+    }
+
+    /**
+     * Whether the last key part is {@code auto per_parent} (spec/schema.md 4.11): the server assigns
+     * it, so a new node does not carry it and an insert goes to {@code .../+}.
+     */
+    public boolean autoKey() {
+        return autoKey;
     }
 
     /** Whether nodes are twins (an ordinal in their paths). */
@@ -221,7 +233,7 @@ public final class ModelType<M> {
      * #adapt}.
      */
     public static boolean compatible(String written, String model) {
-        if (written.equals(model)) {
+        if (written.equals(model) || widensToChars(written, model) || widensToChars(model, written)) {
             return true;
         }
         JsonNode w = json(written);
@@ -233,6 +245,23 @@ public final class ModelType<M> {
             return members(w.path("enum"), m.path("enum")) || members(m.path("enum"), w.path("enum"));
         }
         return w.has("ref") && m.has("ref");
+    }
+
+    private static final java.util.regex.Pattern STRING =
+            java.util.regex.Pattern.compile("string\\((\\d+)( chars)?(,.*)?\\)");
+
+    /**
+     * {@code string(n)} or {@code string(n chars)} to {@code string(m chars)} of the same collation, m at least n: the
+     * widening of spec schema.md 4.17, which reads either way (sdk-dsl.md 1).
+     */
+    private static boolean widensToChars(String from, String to) {
+        var a = STRING.matcher(from);
+        var b = STRING.matcher(to);
+        return a.matches()
+                && b.matches()
+                && b.group(2) != null
+                && java.util.Objects.equals(a.group(3), b.group(3))
+                && Integer.parseInt(b.group(1)) >= Integer.parseInt(a.group(1));
     }
 
     /** Whether every member (name and stored value) of {@code a} is in {@code b}. */
@@ -287,6 +316,24 @@ public final class ModelType<M> {
         if (written == null) {
             throw new SchemaMismatchException(tpath + ": the node was written with layout " + got
                     + ", whose fields the connection does not know (the generated code has " + layout + ")");
+        }
+        // A schema may be numbered in two places (spec/sdk-dsl.md 1): a name of the model under another
+        // number is read by number only when the server has had the model's layout.
+        for (Numbered n : numbered) {
+            Numbered there = written.stream()
+                    .filter(x -> x.name().equals(n.name()) && x.number() != n.number())
+                    .findFirst()
+                    .orElse(null);
+            if (there != null) {
+                if (layouts.apply(layout) == null) {
+                    throw new SchemaMismatchException(tpath + "." + n.name() + ": field " + n.number()
+                            + " in the generated code and field " + there.number() + " in layout " + got
+                            + " of the server, which does not have the generated code's layout " + layout
+                            + ": the numbers were given in two places; generate the code from the schema and its"
+                            + " lock file");
+                }
+                break;
+            }
         }
         JsonNode had = v.path("fields");
         ObjectNode out = JsonNodeFactory.instance.objectNode();
@@ -458,7 +505,13 @@ public final class ModelType<M> {
         }
         JsonNode at = v.path("path");
         Row r = row(out, at.asText(tpath));
-        return make.apply(at.isTextual() ? r.located(Path.of(at.textValue())) : r);
+        if (!at.isTextual()) {
+            return make.apply(r);
+        }
+        Path path = Path.of(at.textValue());
+        M model = make.apply(r.located(path));
+        path.readAs(model);
+        return model;
     }
 
     /** The decoded values as the decoder reads them: errors name the node and the field. */
@@ -751,6 +804,7 @@ public final class ModelType<M> {
         private final String layout;
         private boolean twin;
         private boolean readOnly;
+        private boolean autoKey;
         private final Map<String, F> key = new java.util.LinkedHashMap<>();
         private final Map<String, F> shown = new java.util.LinkedHashMap<>();
         private final Map<String, F> declared = new java.util.LinkedHashMap<>();
@@ -772,6 +826,12 @@ public final class ModelType<M> {
             last = ModelType.property(name);
             lastTable = key;
             key.put(last, F.of(name, type.conv(), true));
+            return this;
+        }
+
+        /** The last key part is {@code auto per_parent}: the server assigns it (an insert goes to {@code .../+}). */
+        public Builder<M> autoKey() {
+            autoKey = true;
             return this;
         }
 
@@ -917,6 +977,7 @@ public final class ModelType<M> {
                     new java.util.LinkedHashMap<>(decl),
                     List.copyOf(writable),
                     granted == null ? null : List.copyOf(granted),
+                    autoKey,
                     make);
         }
     }

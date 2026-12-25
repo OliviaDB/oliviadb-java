@@ -159,9 +159,11 @@ class QueryTest {
                         .toList());
         // The PCBs of the projections: field sensitivity, the key first.
         String src = catalog.source(false);
+        // "P": the next statement is a PCB, or PSBGEN when this PCB was planned last (the query methods are
+        // planned in the order the JVM gives them).
         assertTrue(
                 src.contains(
-                        "PROCOPT=G,KEYLEN=18\n         SENSEG NAME=CUST,PARENT=0\n         SENFLD NAME=CNO,START=1\n         SENFLD NAME=NAME,START=7\n         PCB"),
+                        "PROCOPT=G,KEYLEN=18\n         SENSEG NAME=CUST,PARENT=0\n         SENFLD NAME=CNO,START=1\n         SENFLD NAME=NAME,START=7\n         P"),
                 src);
         assertTrue(src.contains("SENFLD NAME=CNO,START=1\n         SENFLD NAME=CITY,START=7\n"), src);
         assertTrue(

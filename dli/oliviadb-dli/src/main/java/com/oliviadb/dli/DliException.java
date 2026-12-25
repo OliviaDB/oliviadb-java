@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.dli;
 
+import java.util.List;
+
 /** A DL/I call that did not succeed, with its status code. Subclasses for the common ones. */
 public class DliException extends RuntimeException {
     private final DliStatus status;
@@ -59,8 +61,31 @@ public class DliException extends RuntimeException {
 
     /** A call still waited for another program's lock after the configured retries. */
     public static class LockWaitException extends DliException {
+        private final transient List<Object> holders;
+        private final String unknown;
+
         public LockWaitException(String m) {
+            this(m, null, "who holds the lock is not known");
+        }
+
+        LockWaitException(String m, List<Object> holders, String unknown) {
             super(new DliStatus("  "), m);
+            this.holders = holders;
+            this.unknown = unknown;
+        }
+
+        /**
+         * Who blocked the call when it was given up: each the {@link DliProgram#owner} of a program,
+         * else the program. Empty: nothing blocks it any more, make the call again.
+         *
+         * @throws IllegalStateException when the holders are not known (client mode), never an empty
+         *     list for that
+         */
+        public List<Object> holders() {
+            if (holders == null) {
+                throw new IllegalStateException(unknown);
+            }
+            return holders;
         }
     }
 

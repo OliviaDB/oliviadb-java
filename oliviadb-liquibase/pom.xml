@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
   <name>OliviaDB for Liquibase</name>
   <description>Liquibase extension for OliviaDB: change types that deploy a schema (plan first) and run a guarded backfill, with the changelog lock and history kept in OliviaDB (built against Liquibase 4.33.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -23,8 +23,8 @@
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <!-- Built and tested with this version. Liquibase 5 is under FSL-1.1-ALv2 (README, "Dependency"). -->
-    <liquibase.version>5.0.5</liquibase.version>
+    <!-- The last Liquibase release under the Apache License 2.0 (5.x is under another license). -->
+    <liquibase.version>4.33.0</liquibase.version>
   </properties>
   <dependencyManagement>
     <dependencies>
@@ -33,15 +33,22 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.6.13</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.7.0</version></dependency>
     <!-- The user brings Liquibase (the CLI, the Maven plugin, Spring Boot): the extension is built against it. -->
     <dependency><groupId>org.liquibase</groupId><artifactId>liquibase-core</artifactId><version>${liquibase.version}</version><scope>provided</scope></dependency>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>0.6.13</version><scope>test</scope></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>0.7.0</version><scope>test</scope></dependency>
     <!-- Liquibase's command line (tools/liquibase-jar-test.sh runs the built jar with it); optional in liquibase-core. -->
     <dependency><groupId>info.picocli</groupId><artifactId>picocli</artifactId><version>4.7.7</version><scope>test</scope></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>6.1.3</version><scope>test</scope></dependency>
   </dependencies>
   <build>
+    <resources>
+      <!-- Every published jar carries the licence text and the NOTICE (OliviaDB/oliviadb#1081); the sources jar takes the resources too. -->
+      <resource><directory>${project.basedir}/..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></resource>
+      <resource><directory>src/main/resources</directory></resource>
+      <!-- version.properties: the version getDatabaseProductVersion() gives. -->
+      <resource><directory>src/main/filtered</directory><filtering>true</filtering></resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -49,7 +56,7 @@
         <version>3.5.1</version>
         <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.liquibase</Automatic-Module-Name></manifestEntries></archive></configuration>
       </plugin>
-      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version><configuration><includes><include>**/*Test.java</include></includes></configuration></plugin>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version><configuration><systemPropertyVariables><project.version>${project.version}</project.version></systemPropertyVariables><includes><include>**/*Test.java</include></includes></configuration></plugin>
     </plugins>
   </build>
   <profiles>
@@ -58,6 +65,16 @@
       <id>release</id>
       <build>
         <plugins>
+          <!-- The javadoc jar is the content of this directory: the licence text and the NOTICE go in too (OliviaDB/oliviadb#1081). -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions><execution><id>javadoc-licence</id><phase>prepare-package</phase><goals><goal>copy-resources</goal></goals><configuration>
+              <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
+              <resources><resource><directory>${project.basedir}/..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes></resource></resources>
+            </configuration></execution></executions>
+          </plugin>
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>

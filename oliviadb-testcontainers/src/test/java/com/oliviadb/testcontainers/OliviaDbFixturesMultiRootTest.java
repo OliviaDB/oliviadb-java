@@ -33,7 +33,10 @@ class OliviaDbFixturesMultiRootTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", x -> {
             String body = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            bodies.add(body);
+            // Writes only: the client also asks a node once for its capabilities, with no body.
+            if (!body.isEmpty()) {
+                bodies.add(body);
+            }
             var roots = new HashSet<String>();
             var m = Pattern.compile("\"path\":\"(Customer/[^/\"]+)").matcher(body);
             while (m.find()) {

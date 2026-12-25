@@ -19,6 +19,10 @@ for pair in x86_64-unknown-linux-gnu:linux-x86_64 aarch64-unknown-linux-gnu:linu
   archive=oliviadb-$tag-$target.tar.gz
   gh release download "$tag" --repo OliviaDB/oliviadb --dir "$work" --pattern "$archive"
   (cd "$work" && grep " \./$archive\$" SHA256SUMS | sha256sum -c -)
+  # What the core's release workflow built on that tag (GitHub artifact attestation), not only
+  # what SHA256SUMS of the same release says.
+  gh attestation verify "$work/$archive" --repo OliviaDB/oliviadb \
+    --signer-workflow OliviaDB/oliviadb/.github/workflows/release.yml --source-ref "refs/tags/$tag"
   tar -xzf "$work/$archive" -C "$work"
   case $plat in macos-*) ext=dylib ;; *) ext=so ;; esac
   lib=$work/oliviadb-$tag-$target/liboliviadb_dli_jni.$ext
@@ -28,9 +32,12 @@ for pair in x86_64-unknown-linux-gnu:linux-x86_64 aarch64-unknown-linux-gnu:linu
   case $plat in linux-*) if file -b "$lib" | grep -q 'with debug_info'; then echo "natives: $lib carries debug info" >&2; exit 1; fi ;; esac
   mkdir -p "dli/oliviadb-dli/natives/$plat"
   cp "$lib" "dli/oliviadb-dli/natives/$plat/"
-  # The notices of the crates linked into the libraries go into the same jars (OliviaDB/oliviadb#953).
-  cp "$work/oliviadb-$tag-$target/THIRD_PARTY.md" dli/oliviadb-dli/THIRD_PARTY-NATIVE.md
-  cp "$work/oliviadb-$tag-$target/THIRD_PARTY.md" oliviadb-embedded/THIRD_PARTY-NATIVE.md
+  # The licence texts and notices of what is linked into each library go into its jar
+  # (OliviaDB/oliviadb#953, #1010): the core's list for that library, the same in every archive.
+  for pair_ in dli-jni:dli/oliviadb-dli embedded-jni:oliviadb-embedded; do
+    cp "$work/oliviadb-$tag-$target/THIRD_PARTY_LICENSES-${pair_%%:*}.txt" "${pair_#*:}/THIRD_PARTY-NATIVE.md"
+    cp "$work/oliviadb-$tag-$target/COPYRIGHT-rust-std.html" "${pair_#*:}/COPYRIGHT-rust-std.html"
+  done
   # The embedded aggregates' JNI library (OliviaDB/oliviadb#212) goes into the oliviadb-embedded jar.
   elib=$work/oliviadb-$tag-$target/liboliviadb_embedded_jni.$ext
   [ -f "$elib" ] || { echo "natives: $archive has no liboliviadb_embedded_jni.$ext" >&2; exit 1; }

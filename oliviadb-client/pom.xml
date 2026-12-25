@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
   <name>OliviaDB client</name>
   <description>Client for OliviaDB's network API (agent memory, layer-1 reads) and its native protocol</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -63,6 +63,11 @@
     </dependency>
   </dependencies>
   <build>
+    <!-- Every published jar carries the licence text and the NOTICE (OliviaDB/oliviadb#1081); the sources jar takes the resources too. -->
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <resource><directory>${project.basedir}/..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -98,6 +103,16 @@
       <id>release</id>
       <build>
         <plugins>
+          <!-- The javadoc jar is the content of this directory: the licence text and the NOTICE go in too (OliviaDB/oliviadb#1081). -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions><execution><id>javadoc-licence</id><phase>prepare-package</phase><goals><goal>copy-resources</goal></goals><configuration>
+              <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
+              <resources><resource><directory>${project.basedir}/..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes></resource></resources>
+            </configuration></execution></executions>
+          </plugin>
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>

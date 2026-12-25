@@ -36,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -93,6 +94,11 @@ import javax.net.ssl.SSLSocketFactory;
  */
 public final class NativeClient implements NativeTransport {
     private static final int HEADER = 10;
+    /** The largest offset or length a descriptor gives (spec section 5, "What a client refuses"). */
+    private static final long MAX_SIZE = Integer.MAX_VALUE;
+    /** {@code max_frame} where READY has not said another (spec section 2). */
+    private static final long DEFAULT_MAX_FRAME = 1L << 20;
+
     private static final int MORE = 0x02;
 
     private static final int HELLO = 0x01;
@@ -109,12 +115,32 @@ public final class NativeClient implements NativeTransport {
     private static final int UNDESCRIBE = 0x17;
     private static final int STARTED = 0x18;
     private static final int CANCEL = 0x20;
+    private static final int CREDIT = 0x23;
+
+    /**
+     * The credit a change stream is opened with unless the caller says otherwise: the most records
+     * the server sends that the reader has not taken (spec {@code sdk-dsl.md} 8).
+     */
+    public static final int CHANGE_CREDIT = 256;
+
+    /** The client's bound against a server without credit (before 0.6). */
+    private static final int CHANGE_BUFFER_WITHOUT_CREDIT = 65_536;
+
+    /** A READY feature of the servers that do credit (0.6.0 and later). */
+    private static final String CREDIT_FEATURE = "watch.start-ack";
 
     private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
     /** A frame the server sent that this client cannot read (a protocol error). */
     public static final class NativeProtocolException extends RuntimeException {
         NativeProtocolException(String m) {
+            super(m);
+        }
+    }
+
+    /** {@code toJson(false)} of an answer that is not one node: the caller's mistake. */
+    private static final class ListingAnswer extends IllegalStateException {
+        ListingAnswer(String m) {
             super(m);
         }
     }
@@ -176,10 +202,19 @@ public final class NativeClient implements NativeTransport {
             throw new NativeProtocolException("a varint longer than 10 bytes");
         }
 
+        /** A varint that is an offset or a length in a descriptor. */
+        int size() {
+            long v = varint();
+            if (v < 0 || v > MAX_SIZE) {
+                throw new NativeProtocolException("an offset or a length of " + Long.toUnsignedString(v));
+            }
+            return (int) v;
+        }
+
         /** A length-prefixed field: its offset; its length is {@code p - offset} after. */
         int lp() {
             long n = varint();
-            if (n > Integer.MAX_VALUE) {
+            if (n < 0 || n > Integer.MAX_VALUE) {
                 throw new NativeProtocolException("a frame shorter than its fields");
             }
             return take((int) n);
@@ -295,15 +330,25 @@ public final class NativeClient implements NativeTransport {
         return new Type(x.kind, x.length, x.signed, x.scale, x.members, t);
     }
 
+    /** A type's whole number from 0 to {@code most}, in digits only. */
+    private static long typeNumber(String type, String s, long most) {
+        if (!s.matches("[0-9]{1,10}") || Long.parseLong(s) > most) {
+            throw new NativeProtocolException("type " + type);
+        }
+        return Long.parseLong(s);
+    }
+
     private static Type parseKind(String t) {
         try {
             if (t.startsWith("string(")) {
                 return Type.of(Kind.STRING);
             } else if (t.startsWith("bytes(") && t.endsWith(")")) {
-                return new Type(Kind.BYTES, Integer.parseInt(t.substring(6, t.length() - 1)), false, 0, List.of());
+                return new Type(
+                        Kind.BYTES, (int) typeNumber(t, t.substring(6, t.length() - 1), MAX_SIZE), false, 0, List.of());
             } else if (t.startsWith("decimal(") && t.endsWith(")")) {
                 String[] p = t.substring(8, t.length() - 1).split(",");
-                return new Type(Kind.DECIMAL, 0, true, p.length > 1 ? Integer.parseInt(p[1].trim()) : 0, List.of());
+                int s = p.length > 1 ? (int) typeNumber(t, p[1].trim(), 255) : 0;
+                return new Type(Kind.DECIMAL, 0, true, s, List.of());
             } else if (t.startsWith("int")) {
                 return new Type(Kind.INT, 0, true, 0, List.of());
             } else if (t.startsWith("uint")) {
@@ -494,8 +539,8 @@ public final class NativeClient implements NativeTransport {
         String name = r.str();
         Type t = parseType(r.str());
         boolean tail = r.u8() == 1;
-        int offset = (int) r.varint();
-        int length = (int) r.varint();
+        int offset = r.size();
+        int length = r.size();
         int scale = r.u8();
         int shown = r.u8();
         return new Field(number, name, t, tail, offset, length, scale, shown, null, null);
@@ -526,7 +571,7 @@ public final class NativeClient implements NativeTransport {
             }
             key.add(new KeyPart(n, t, desc));
         }
-        int fixed = (int) r.varint();
+        int fixed = r.size();
         List<Field> fields = new ArrayList<>();
         for (long i = r.varint(); i > 0; i--) {
             fields.add(readField(r));
@@ -556,8 +601,11 @@ public final class NativeClient implements NativeTransport {
         if (r.p < r.end) {
             for (long i = r.varint(); i > 0; i--) {
                 long number = r.varint();
-                int byteAt = (int) r.varint();
+                int byteAt = r.size();
                 int bit = r.u8();
+                if (bit > 7) {
+                    throw new NativeProtocolException("presence bit " + bit + " outside 0..8");
+                }
                 for (Field f : fields) {
                     if (f.number == number) {
                         f.presenceByte = byteAt;
@@ -588,7 +636,8 @@ public final class NativeClient implements NativeTransport {
             int x = b[off + i] & 0xFF;
             int hi = x >> 4;
             int lo = x & 15;
-            if (hi > 9) {
+            // More than a 128-bit integer holds: not a decimal.
+            if (hi > 9 || v.bitLength() > 127) {
                 return null;
             }
             v = v.multiply(BigInteger.TEN).add(BigInteger.valueOf(hi));
@@ -1146,14 +1195,21 @@ public final class NativeClient implements NativeTransport {
             case TIMESTAMP: {
                 int h = by.applyAsInt(p[0]);
                 int n = h >= 0x80 ? h - 0x80 : 0x80 - h;
+                if (n > 16) {
+                    throw new NativeProtocolException("an integer key part of " + n + " bytes (at most 16)");
+                }
                 byte[] m = new byte[n];
                 for (int i = 0; i < n; i++) {
                     int x = by.applyAsInt(p[0] + 1 + i);
                     m[i] = (byte) (h >= 0x80 ? x : ~x);
                 }
                 p[0] += 1 + n;
-                BigInteger v = new BigInteger(1, m);
-                return h >= 0x80 ? v : v.negate();
+                BigInteger v = h >= 0x80 ? new BigInteger(1, m) : new BigInteger(1, m).negate();
+                // A signed 128-bit integer; a date and a timestamp, 64 bits.
+                if (v.bitLength() > (t.kind == Kind.DATE || t.kind == Kind.TIMESTAMP ? 63 : 127)) {
+                    throw new NativeProtocolException("a key part out of range");
+                }
+                return v;
             }
             case FLOAT64: {
                 long k = 0;
@@ -1169,6 +1225,9 @@ public final class NativeClient implements NativeTransport {
                 return x != 0;
             }
             case BYTES: {
+                if (t.length > end - p[0]) {
+                    throw new NativeProtocolException("a key part shorter than its encoding");
+                }
                 byte[] v = new byte[t.length];
                 for (int i = 0; i < t.length; i++) {
                     v[i] = (byte) by.applyAsInt(p[0] + i);
@@ -1466,8 +1525,9 @@ public final class NativeClient implements NativeTransport {
                 o.set("version", ver);
                 return o;
             }
-            if (tops.isEmpty()) {
-                throw new NativeProtocolException("a node read without its node");
+            // A node read answers with one node and no next page (OliviaDB/oliviadb#952).
+            if (tops.size() != 1 || next != null) {
+                throw new ListingAnswer("this answer is a listing, not one node: pass true to toJson");
             }
             ObjectNode v = (ObjectNode) tops.get(tops.size() - 1);
             v.set("version", ver);
@@ -1528,6 +1588,10 @@ public final class NativeClient implements NativeTransport {
     private final int maxFrame;
     /** From READY: the server sends STARTED first on a change stream ({@code change_started=1}). */
     private final boolean changeStarted;
+    /** From READY {@code features}: the server holds a change stream to the credit it was given. */
+    private final boolean credit;
+    /** From READY {@code features}: the server has transaction handles. */
+    private final boolean txnIds;
     /** Free slots among the server's {@code max_streams} requests in flight. */
     private final java.util.concurrent.Semaphore slots;
     /** Why the connection ended, once it has. */
@@ -1550,11 +1614,17 @@ public final class NativeClient implements NativeTransport {
 
     private NativeClient(InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential)
             throws IOException {
+        this(in, out, conn, scheme, credential, null);
+    }
+
+    private NativeClient(
+            InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential, Long deadlineNanos)
+            throws IOException {
         this.out = out;
         this.conn = conn;
         long[] limits;
         try {
-            limits = handshake(in, out, scheme, credential);
+            limits = handshake(in, out, conn, scheme, credential, deadlineNanos);
             // The request reader must not inherit the handshake deadline. Disarm it
             // before starting the reader, which may immediately see EOF and close.
             if (conn instanceof Socket socket) {
@@ -1570,6 +1640,8 @@ public final class NativeClient implements NativeTransport {
         }
         this.maxFrame = (int) Math.min(limits[0], Integer.MAX_VALUE);
         this.changeStarted = limits[2] == 1;
+        this.credit = limits[3] == 1;
+        this.txnIds = limits[4] == 1;
         this.slots = new java.util.concurrent.Semaphore((int) Math.min(limits[1], Integer.MAX_VALUE));
         // The threads hold the connection's parts, not this object: a client that becomes
         // unreachable is closed by the cleaner.
@@ -1577,7 +1649,8 @@ public final class NativeClient implements NativeTransport {
         Map<String, List<String[]>> lay = layouts;
         AtomicReference<String> cl = closed;
         Object wk = wake;
-        Thread t = new Thread(() -> readLoop(in, st, lay, cl, conn, wk), "oliviadb-native-reader");
+        long frames = limits[0];
+        Thread t = new Thread(() -> readLoop(in, frames, st, lay, cl, conn, wk), "oliviadb-native-reader");
         t.setDaemon(true);
         t.start();
         AtomicLong ka = keepaliveMs;
@@ -1589,7 +1662,8 @@ public final class NativeClient implements NativeTransport {
     }
 
     /** The handshake; returns {@code {max_frame, max_streams}} of READY. */
-    private static long[] handshake(InputStream in, OutputStream out, String scheme, String credential)
+    private static long[] handshake(
+            InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential, Long deadlineNanos)
             throws IOException {
         // HELLO and AUTH together (spec section 3), then READY and AUTH_OK.
         java.io.ByteArrayOutputStream hello = new java.io.ByteArrayOutputStream();
@@ -1608,9 +1682,10 @@ public final class NativeClient implements NativeTransport {
         both.write(frame(AUTH, 1, auth.toByteArray()));
         out.write(both.toByteArray());
         out.flush();
-        long[] limits = {1L << 20, 1024, 0};
+        Socket socket = conn instanceof Socket s ? s : null;
+        long[] limits = {1L << 20, 1024, 0, 0, 0};
         for (int want : new int[] {READY, AUTH_OK}) {
-            byte[][] f = readFrame(in);
+            byte[][] f = readFrame(in, limits[0], socket, deadlineNanos);
             if (f == null) {
                 throw new IOException("closed during the handshake");
             }
@@ -1632,6 +1707,10 @@ public final class NativeClient implements NativeTransport {
                 for (long i = 0; i < n; i++) {
                     String k = r.str();
                     String v = r.str();
+                    if ("features".equals(k)) {
+                        limits[3] = java.util.Arrays.asList(v.split(",")).contains(CREDIT_FEATURE) ? 1 : 0;
+                        limits[4] = java.util.Arrays.asList(v.split(",")).contains(TxnId.CAPABILITY) ? 1 : 0;
+                    }
                     if ("change_started".equals(k)) {
                         limits[2] = "1".equals(v) ? 1 : 0;
                     }
@@ -1740,7 +1819,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.6.13" : v;
+        return v == null ? "0.7.0" : v;
     }
 
     /**
@@ -1753,7 +1832,7 @@ public final class NativeClient implements NativeTransport {
     }
 
     /**
-     * The default time the TCP connect and the handshake (TLS, HELLO to AUTH_OK) may take, each:
+     * The default time the TCP connect and the handshake (TLS, HELLO to AUTH_OK) may take together:
      * 30 s, the request timeout's default. A node that accepts the connection and then says
      * nothing fails the connect after this, so that a pool goes on to the next node.
      */
@@ -1763,7 +1842,16 @@ public final class NativeClient implements NativeTransport {
         return (int) Math.max(1, Math.min(d.toMillis(), Integer.MAX_VALUE));
     }
 
-    /** As {@link #connectTcp(String, int, String, String)}, with {@code timeout} for the connect and for the handshake. */
+    private static int remainingMillis(long deadlineNanos) throws java.net.SocketTimeoutException {
+        long leftNanos = deadlineNanos - System.nanoTime();
+        if (leftNanos <= 0) {
+            throw new java.net.SocketTimeoutException("Read timed out");
+        }
+        long ms = (leftNanos + 999_999L) / 1_000_000L;
+        return (int) Math.min(ms, Integer.MAX_VALUE);
+    }
+
+    /** As {@link #connectTcp(String, int, String, String)}, with {@code timeout} bounding the connect and handshake together. */
     public static NativeClient connectTcp(
             String host, int port, String scheme, String credential, java.time.Duration timeout) {
         return connected(() -> openTcp(host, port, scheme, credential, timeout));
@@ -1783,16 +1871,23 @@ public final class NativeClient implements NativeTransport {
 
     private static NativeClient openTcp(
             String host, int port, String scheme, String credential, java.time.Duration timeout) {
+        int timeoutMs = millis(timeout);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        ClearText.warn(host);
         Socket s = new Socket();
+        String step = "";
         try {
-            s.connect(new InetSocketAddress(host, port), millis(timeout));
+            s.connect(new InetSocketAddress(host, port), timeoutMs);
             s.setTcpNoDelay(true);
-            s.setSoTimeout(millis(timeout));
-            return new NativeClient(s.getInputStream(), s.getOutputStream(), s, scheme, credential);
+            step = "handshake: ";
+            s.setSoTimeout(remainingMillis(deadline));
+            var client = new NativeClient(s.getInputStream(), s.getOutputStream(), s, scheme, credential, deadline);
+            client.at = host + ":" + port + ": ";
+            return client;
         } catch (IOException | RuntimeException e) {
             closeAfterConnectFailure(s, e);
             if (e instanceof IOException io) {
-                throw new UncheckedIOException(host + ":" + port + ": " + io.getMessage(), io);
+                throw new UncheckedIOException(host + ":" + port + ": " + step + io.getMessage(), io);
             }
             throw (RuntimeException) e;
         }
@@ -1831,8 +1926,8 @@ public final class NativeClient implements NativeTransport {
         }
     }
 
-    /** A TLS context that trusts exactly the certificates of a PEM file. */
-    static javax.net.ssl.SSLContext trusting(java.nio.file.Path caFile)
+    /** A key store with exactly the certificates of a PEM file. */
+    static java.security.KeyStore trustStore(java.nio.file.Path caFile)
             throws java.security.GeneralSecurityException, IOException {
         java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
         ks.load(null, null);
@@ -1846,6 +1941,13 @@ public final class NativeClient implements NativeTransport {
         if (i == 0) {
             throw new IOException(caFile + ": no certificate");
         }
+        return ks;
+    }
+
+    /** A TLS context that trusts exactly the certificates of a PEM file. */
+    static javax.net.ssl.SSLContext trusting(java.nio.file.Path caFile)
+            throws java.security.GeneralSecurityException, IOException {
+        java.security.KeyStore ks = trustStore(caFile);
         javax.net.ssl.TrustManagerFactory tmf =
                 javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(ks);
@@ -1889,7 +1991,7 @@ public final class NativeClient implements NativeTransport {
         return connectTls(host, port, factory, serverName, scheme, credential, CONNECT_TIMEOUT);
     }
 
-    /** As the overload without a timeout, with {@code timeout} for the connect and for the handshakes. */
+    /** As the overload without a timeout, with {@code timeout} bounding the connect and handshakes together. */
     public static NativeClient connectTls(
             String host,
             int port,
@@ -1910,13 +2012,18 @@ public final class NativeClient implements NativeTransport {
             String credential,
             java.time.Duration timeout) {
         String name = serverName == null ? host : serverName;
+        int timeoutMs = millis(timeout);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         Socket plain = new Socket();
+        String step = "";
         try {
-            plain.connect(new InetSocketAddress(host, port), millis(timeout));
+            plain.connect(new InetSocketAddress(host, port), timeoutMs);
             plain.setTcpNoDelay(true);
-            plain.setSoTimeout(millis(timeout));
+            step = "handshake: ";
+            int left = remainingMillis(deadline);
+            plain.setSoTimeout(left);
             javax.net.ssl.SSLSocket s = (javax.net.ssl.SSLSocket) factory.createSocket(plain, name, port, true);
-            s.setSoTimeout(millis(timeout));
+            s.setSoTimeout(left);
             javax.net.ssl.SSLParameters p = s.getSSLParameters();
             p.setEndpointIdentificationAlgorithm("HTTPS");
             p.setApplicationProtocols(new String[] {"oliviadb/1"});
@@ -1932,11 +2039,14 @@ public final class NativeClient implements NativeTransport {
                 throw new UncheckedIOException(new IOException(host + ":" + port + ": the server selected ALPN "
                         + (got == null || got.isEmpty() ? "none" : got) + ", not oliviadb/1"));
             }
-            return new NativeClient(s.getInputStream(), s.getOutputStream(), s, scheme, credential);
+            s.setSoTimeout(remainingMillis(deadline));
+            var client = new NativeClient(s.getInputStream(), s.getOutputStream(), s, scheme, credential, deadline);
+            client.at = host + ":" + port + ": ";
+            return client;
         } catch (IOException | RuntimeException e) {
             closeAfterConnectFailure(plain, e);
             if (e instanceof IOException io) {
-                throw new UncheckedIOException(host + ":" + port + ": " + io.getMessage(), io);
+                throw new UncheckedIOException(host + ":" + port + ": " + step + io.getMessage(), io);
             }
             throw (RuntimeException) e;
         }
@@ -1957,8 +2067,17 @@ public final class NativeClient implements NativeTransport {
         }
     }
 
-    /** One frame: {{opcode, flags}, stream id followed by the body}; null at the end. */
-    private static byte[][] readFrame(InputStream in) throws IOException {
+    /**
+     * One frame: {{opcode, flags}, stream id followed by the body}; null at the end. A frame longer
+     * than the connection accepts is refused at its header (spec section 2, "The length a client
+     * accepts"): READY may carry a smaller {@code max_frame} than the default. A CHANGE (two nodes)
+     * and the last ROWS frame of a result (a tree read's cut listings) may be four times as long.
+     */
+    private static byte[][] readFrame(InputStream in, long maxFrame, Socket socket, Long deadlineNanos)
+            throws IOException {
+        if (socket != null && deadlineNanos != null) {
+            socket.setSoTimeout(remainingMillis(deadlineNanos));
+        }
         byte[] h = in.readNBytes(4);
         if (h.length == 0) {
             return null;
@@ -1966,22 +2085,44 @@ public final class NativeClient implements NativeTransport {
         if (h.length < 4) {
             throw new IOException("the connection ended inside a frame");
         }
-        int len = ByteBuffer.wrap(h).getInt();
+        // A TLS alert where a frame's length belongs: the server speaks TLS.
+        if (h[0] == 0x15 && h[1] == 0x03) {
+            throw new javax.net.ssl.SSLException("the server answered with a TLS alert: it wants TLS");
+        }
+        long len = ByteBuffer.wrap(h).getInt() & 0xFFFFFFFFL;
         if (len < 6) {
             throw new IOException("a frame shorter than its header");
         }
-        byte[] f = in.readNBytes(len);
-        if (f.length < len) {
+        int opcode = in.read();
+        if (opcode < 0) {
             throw new IOException("the connection ended inside a frame");
         }
-        byte[] rest = new byte[len - 2];
-        System.arraycopy(f, 2, rest, 0, rest.length);
-        return new byte[][] {{f[0], f[1]}, rest};
+        int flags = in.read();
+        if (flags < 0) {
+            throw new IOException("the connection ended inside a frame");
+        }
+        boolean longer = opcode == CHANGE || (opcode == ROWS && (flags & MORE) == 0);
+        long most = Math.max(maxFrame, DEFAULT_MAX_FRAME) * (longer ? 4 : 1);
+        if (len + 4 > Math.min(most, Integer.MAX_VALUE)) {
+            throw new NativeProtocolException(
+                    "a frame of " + (len + 4) + " bytes, above max_frame (at most " + most + " here)");
+        }
+        if (socket != null && deadlineNanos != null) {
+            socket.setSoTimeout(remainingMillis(deadlineNanos));
+        }
+        byte[] f = in.readNBytes((int) len - 2);
+        if (f.length < len - 2) {
+            throw new IOException("the connection ended inside a frame");
+        }
+        byte[] rest = new byte[(int) len - 2];
+        System.arraycopy(f, 0, rest, 0, rest.length);
+        return new byte[][] {{(byte) opcode, (byte) flags}, rest};
     }
 
     /** The reader: frames to their streams, descriptors kept in arrival order. */
     private static void readLoop(
             InputStream in,
+            long maxFrame,
             Map<Integer, Consumer<Received>> streams,
             Map<String, List<String[]>> layouts,
             AtomicReference<String> closed,
@@ -1991,7 +2132,7 @@ public final class NativeClient implements NativeTransport {
         String why;
         try {
             while (true) {
-                byte[][] f = readFrame(in);
+                byte[][] f = readFrame(in, maxFrame, null, null);
                 if (f == null) {
                     why = "the server closed the connection";
                     break;
@@ -2118,7 +2259,7 @@ public final class NativeClient implements NativeTransport {
         } catch (IOException e) {
             // Part of the frame may have reached the server.
             endStream(s);
-            throw lost("the request could not be sent: " + e.getMessage(), mutating(route, params), e);
+            throw lost(at + "the request could not be sent: " + e.getMessage(), mutating(route, params), e);
         }
     }
 
@@ -2134,7 +2275,7 @@ public final class NativeClient implements NativeTransport {
     /** Whether a request on this route can change data (and so may have been applied when no answer came). */
     private static boolean mutating(int route, Map<String, String> params) {
         return switch (route) {
-            case 0x01, 0x02, 0x03, 0x06, 0x0a, 0x0b, 0x0d, 0x0e, 0x12, 0x15 -> false;
+            case 0x01, 0x02, 0x03, 0x06, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x12, 0x15 -> false;
             case 0x08 -> !"GET".equals(params.get("method"));
             default -> true;
         };
@@ -2154,13 +2295,30 @@ public final class NativeClient implements NativeTransport {
 
     /** What a request that never left (closed connection) fails with: nothing was applied. */
     private static OliviaDbException neverSent(String why) {
-        return OliviaDbException.unavailable("the connection is closed: " + why, null);
+        return OliviaDbException.unavailableClosed(
+                "the connection is closed: " + why + "; connect again (or use NativePool)", null);
     }
 
     /** The default time a request waits for its answer; see {@link #timeout(java.time.Duration)}. */
     public static final java.time.Duration TIMEOUT = java.time.Duration.ofSeconds(30);
 
     private volatile long timeoutMs = TIMEOUT.toMillis();
+
+    /** {@code host:port: } of a TCP connection, the start of the text of a request's failure. */
+    private volatile String at = "";
+
+    /** The node's place in the pool's list, so that the pool can go on to the one after it. */
+    volatile int node;
+
+    /** Closes the connection once no request is on it: the pool has moved to another node. */
+    void closeWhenIdle() {
+        if (streams.isEmpty()) {
+            close();
+        } else if (!isClosed()) {
+            CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS).execute(this::closeWhenIdle);
+        }
+    }
+
     private static final ThreadLocal<java.time.Duration> CALL_TIMEOUT = new ThreadLocal<>();
 
     /**
@@ -2207,13 +2365,13 @@ public final class NativeClient implements NativeTransport {
         }
         if (r == null) {
             cancel(stream);
-            throw lost("no answer within " + ms + " ms", mutating, null);
+            throw lost(at + "timed out: no answer within " + ms + " ms", mutating, null);
         }
         if (r.op == -2) {
-            throw neverSent(r.closed);
+            throw neverSent(at + r.closed);
         }
         if (r.op == -1) {
-            throw lost("the connection ended: " + r.closed, mutating, null);
+            throw lost(at + "the connection ended: " + r.closed, mutating, null);
         }
         return r;
     }
@@ -2258,7 +2416,8 @@ public final class NativeClient implements NativeTransport {
                 }
             }
             try {
-                Thread.sleep(pause);
+                // From the upper half of the pause: callers refused together do not come back together.
+                Thread.sleep(java.util.concurrent.ThreadLocalRandom.current().nextLong(pause / 2, pause + 1));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("interrupted while waiting to retry a busy server", interrupted);
@@ -2331,7 +2490,9 @@ public final class NativeClient implements NativeTransport {
             }
         });
         timer.whenCompleteAsync((v, failure) -> {
-            if (failure != null && answer.completeExceptionally(lost("no answer within " + ms + " ms", write, null))) {
+            if (failure != null
+                    && answer.completeExceptionally(
+                            lost(at + "timed out: no answer within " + ms + " ms", write, null))) {
                 stop.run();
             }
         });
@@ -2360,10 +2521,10 @@ public final class NativeClient implements NativeTransport {
                         }
                         try {
                             if (r.op == -2) {
-                                throw neverSent(r.closed);
+                                throw neverSent(at + r.closed);
                             }
                             if (r.op == -1) {
-                                throw lost("the connection ended: " + r.closed, write, null);
+                                throw lost(at + "the connection ended: " + r.closed, write, null);
                             }
                             if (r.op == ERROR) {
                                 throw problem(r.body, 0);
@@ -2423,7 +2584,24 @@ public final class NativeClient implements NativeTransport {
 
     @Override
     public CompletableFuture<Ack> txnAsync(JsonNode body) {
-        return exchange(0x04, "", Map.of(), bytes(body), false, frames -> ack(frames.get(0)));
+        JsonNode sent;
+        try {
+            sent = handled(body);
+        } catch (OliviaDbException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        String handle = sent == null ? null : sent.path("txn_id").textValue();
+        CompletableFuture<Ack> answer = exchange(0x04, "", Map.of(), bytes(sent), false, frames -> ack(frames.get(0)));
+        CompletableFuture<Ack> result = new CompletableFuture<>();
+        Async.track(result, answer);
+        answer.whenComplete((v, failure) -> {
+            if (failure == null) {
+                result.complete(v);
+            } else {
+                result.completeExceptionally(TxnId.carry(Async.cause(failure), handle));
+            }
+        });
+        return result;
     }
 
     /** {@code GET /v1/aggregates/{path}} (a node, {@code tree=true} with {@code each}, or a listing page). */
@@ -2511,7 +2689,38 @@ public final class NativeClient implements NativeTransport {
      * {@link OliviaDbException} carrying the status and the problem document, not returned.
      */
     public Ack txn(JsonNode body) {
-        return json(0x04, "", Map.of(), body);
+        JsonNode sent = handled(body);
+        String handle = sent == null ? null : sent.path("txn_id").textValue();
+        try {
+            return json(0x04, "", Map.of(), sent);
+        } catch (OliviaDbException e) {
+            throw (OliviaDbException) TxnId.carry(e, handle);
+        }
+    }
+
+    /** The body with a fresh handle when it takes one; a handle given to a server without them is refused. */
+    private JsonNode handled(JsonNode body) {
+        if (body == null) {
+            return body;
+        }
+        if (body.has("txn_id") && !txnIds) {
+            throw TxnId.none();
+        }
+        if (!txnIds || !TxnId.wants(body)) {
+            return body;
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode sent = body.deepCopy();
+        return sent.put("txn_id", TxnId.forBody(body));
+    }
+
+    /**
+     * What became of the write with this handle (spec native-protocol.md 4.15): {@code state} {@code
+     * committed}, {@code refused} or {@code never}. {@code never} closes the handle: a first request still on
+     * its way is then refused. A retryable conflict ({@code in-progress}), a 503 or a 504 is no outcome: ask
+     * again.
+     */
+    public JsonNode outcome(String txnId) {
+        return txn(OliviaDbClient.JSON.createObjectNode().put("lookup", true).put("txn_id", txnId)).body;
     }
 
     /**
@@ -2522,9 +2731,36 @@ public final class NativeClient implements NativeTransport {
         return json(0x12, "", Map.of(), body);
     }
 
+    /** {@code POST /v1/vector-search/{index}} (route {@code 0x09 VECTOR_SEARCH}, spec native-protocol.md 4.1). */
+    public Ack vectorSearch(String index, JsonNode body) {
+        return json(0x09, index, Map.of(), body);
+    }
+
     /** {@code POST}, {@code PATCH} or {@code DELETE /v1/aggregates/{path}}. */
     public Ack write(String method, String path, JsonNode body) {
-        return json(0x05, path, Map.of("method", method), body);
+        return writeHandled(method, path, body, txnIds ? TxnId.create(path) : null);
+    }
+
+    /** A {@link #write} under a transaction handle the caller made (parameter {@code txn-id}). */
+    @Override
+    public Ack writeHandled(String method, String path, JsonNode body, String txnId) {
+        if (txnId == null) {
+            return json(0x05, path, Map.of("method", method), body);
+        }
+        if (!txnIds) {
+            throw TxnId.none();
+        }
+        try {
+            return json(0x05, path, Map.of("method", method, "txn-id", txnId), body);
+        } catch (OliviaDbException e) {
+            throw (OliviaDbException) TxnId.carry(e, txnId);
+        }
+    }
+
+    /** A {@link #write} under an idempotency key (parameter {@code idempotency-key}). */
+    @Override
+    public Ack write(String method, String path, JsonNode body, String key) {
+        return json(0x05, path, Map.of("method", method, "idempotency-key", key), body);
     }
 
     /**
@@ -2650,7 +2886,7 @@ public final class NativeClient implements NativeTransport {
 
     /**
      * Irreversibly erase an aggregate subject (admin). It needs the confirmation of another principal
-     * with the admin profile: this call answers status 202 with {@code input_required} and a {@code
+     * with the admin scope: this call answers status 202 with {@code input_required} and a {@code
      * request_state}; after the other principal confirmed at the URL, call {@link #aggEraseSubject(String,
      * String, String)} with that state.
      */
@@ -2705,8 +2941,41 @@ public final class NativeClient implements NativeTransport {
      * log, so a write made right after may fall before it.
      */
     public Changes changes(List<String> paths, String from) {
+        return changes(paths, from, CHANGE_CREDIT);
+    }
+
+    /**
+     * As {@link #changes(List, String)}, holding at most {@code buffer} records that have not been
+     * taken: the server is given that credit and sends no more until records are taken (spec {@code
+     * sdk-dsl.md} 8), ending a stream that takes nothing for its {@code credit_timeout_ms} with 503
+     * {@code stream-paused}. A server older than 0.6 does no credit: the client then keeps at most
+     * 65,536 frames and fails with 503 {@code change-buffer-full}. This stream is not resumed; the
+     * typed one ({@code watch(...).stream()}) is.
+     */
+    @Override
+    public Changes changes(List<String> paths, String from, int buffer) {
+        if (buffer < 1) {
+            throw new IllegalArgumentException("change buffer must be positive");
+        }
         BlockingQueue<Received> q = new LinkedBlockingQueue<>();
-        int s = send(0x06, "", Map.of("path", String.join(" ", paths), "from", from), new byte[0], q);
+        var params = new java.util.HashMap<>(Map.of("path", String.join(" ", paths), "from", from));
+        if (credit) {
+            params.put("credit", Integer.toString(buffer));
+        }
+        int s = nextStream.getAndAdd(2);
+        AtomicBoolean overflowed = new AtomicBoolean();
+        sendFrame(s, 0x06, "", traced(params), new byte[0], frame -> {
+            if (overflowed.get()) {
+                return;
+            }
+            if (!credit && frame.closed == null && q.size() >= CHANGE_BUFFER_WITHOUT_CREDIT) {
+                overflowed.set(true);
+                q.add(bufferFull());
+                writer.execute(() -> cancel(s));
+                return;
+            }
+            q.add(frame);
+        });
         String start = null;
         if (changeStarted) {
             // The server fixes the start before it answers: a write made after this returns is on
@@ -2725,7 +2994,30 @@ public final class NativeClient implements NativeTransport {
             }
             start = new Rd(r.body, 0, r.body.length).str();
         }
-        return new Changes(this, s, q, start);
+        return new Changes(this, s, q, start, credit ? buffer : 0);
+    }
+
+    /** The ERROR frame of a stream that outran the client's bound. */
+    private static Received bufferFull() {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        b.write(503 >> 8);
+        b.write(503 & 0xFF);
+        String problem = "{\"type\":\"https://olivia-db.com/problems/change-buffer-full\",\"status\":503,"
+                + "\"retryable\":false,\"detail\":\"change buffer full (" + CHANGE_BUFFER_WITHOUT_CREDIT
+                + " frames not taken): open the stream again from the position of the last change taken\"}";
+        putLp(b, problem.getBytes(StandardCharsets.UTF_8));
+        return new Received(ERROR, 0, b.toByteArray(), Map.of(), null);
+    }
+
+    /** CREDIT: the server may send {@code n} more records on change stream {@code stream}. */
+    private void grant(int stream, int n) {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        putVarint(b, n);
+        try {
+            writeFrame(out, writeLock, frame(CREDIT, stream, b.toByteArray()));
+        } catch (IOException e) {
+            // the connection is gone; the reader of the stream is told
+        }
     }
 
     /** Default maximum number of queued change frames per Flow subscription. */
@@ -2751,7 +3043,7 @@ public final class NativeClient implements NativeTransport {
         if (capacity < 1) {
             throw new IllegalArgumentException("change buffer capacity must be positive");
         }
-        var params = Map.of("path", String.join(" ", paths), "from", from);
+        var params = Map.of("path", String.join(" ", paths), "from", from, "credit", Integer.toString(capacity));
         java.util.Objects.requireNonNull(decode);
         return subscriber -> {
             java.util.Objects.requireNonNull(subscriber);
@@ -2774,12 +3066,19 @@ public final class NativeClient implements NativeTransport {
         };
     }
 
-    private void openWatch(Map<String, String> params, WatchSubscription<?> watch) {
+    private void openWatch(Map<String, String> wanted, WatchSubscription<?> watch) {
+        var params = new java.util.HashMap<>(wanted);
+        if (!credit) {
+            params.remove("credit");
+        }
         writer.execute(() -> {
             if (watch.stopped()) {
                 return;
             }
             int stream = nextStream.getAndAdd(2);
+            if (credit) {
+                watch.grantWith(n -> writer.execute(() -> grant(stream, n)));
+            }
             try {
                 sendFrame(stream, 0x06, "", params, new byte[0], frame -> {
                     if (frame.op == CHANGE) {
@@ -2814,6 +3113,21 @@ public final class NativeClient implements NativeTransport {
         private Received terminal;
         private Throwable error;
         private Runnable close;
+        /** Gives the server credit for records delivered; null without credit. */
+        private java.util.function.IntConsumer grant;
+
+        private int delivered;
+
+        synchronized void grantWith(java.util.function.IntConsumer grant) {
+            this.grant = grant;
+        }
+
+        private synchronized void delivered() {
+            if (grant != null && !stopped() && ++delivered >= Math.max(1, capacity / 2)) {
+                grant.accept(delivered);
+                delivered = 0;
+            }
+        }
 
         WatchSubscription(
                 java.util.concurrent.Flow.Subscriber<? super T> subscriber, Function<Change, T> decode, int capacity) {
@@ -2958,6 +3272,7 @@ public final class NativeClient implements NativeTransport {
                     cancel();
                     return;
                 }
+                delivered();
             }
         }
 
@@ -2988,12 +3303,17 @@ public final class NativeClient implements NativeTransport {
         private Change pending;
         private boolean ended;
         private final String start;
+        /** The credit the stream was opened with (0: the server does none). */
+        private final int window;
 
-        Changes(NativeClient conn, int stream, BlockingQueue<Received> q, String start) {
+        private int taken;
+
+        Changes(NativeClient conn, int stream, BlockingQueue<Received> q, String start, int window) {
             this.conn = conn;
             this.stream = stream;
             this.q = q;
             this.start = start;
+            this.window = window;
         }
 
         /** The position the stream starts after, as the server fixed it; empty when it did not say. */
@@ -3023,6 +3343,10 @@ public final class NativeClient implements NativeTransport {
                 throw new UncheckedIOException(new IOException(r.closed));
             } else if (r.op == CHANGE) {
                 pending = new Change(r.body, r.descs);
+                if (window > 0 && ++taken >= Math.max(1, window / 2)) {
+                    conn.grant(stream, taken);
+                    taken = 0;
+                }
                 return true;
             } else if (r.op == END) {
                 ended = true;
@@ -3058,8 +3382,11 @@ public final class NativeClient implements NativeTransport {
 
         @Override
         public void close() {
-            conn.cancel(stream);
-            conn.endStream(stream);
+            if (conn.endStream(stream)) {
+                conn.cancel(stream);
+            }
+            // Wakes a thread that waits for the next record: the stream then has ended.
+            q.add(new Received(END, 0, new byte[0], Map.of(), null));
         }
     }
 
@@ -3255,7 +3582,7 @@ public final class NativeClient implements NativeTransport {
             for (boolean listing : new boolean[] {false, true}) {
                 try {
                     rows.toJson(listing);
-                } catch (NativeProtocolException e) {
+                } catch (NativeProtocolException | ListingAnswer e) {
                     // refused
                 }
             }

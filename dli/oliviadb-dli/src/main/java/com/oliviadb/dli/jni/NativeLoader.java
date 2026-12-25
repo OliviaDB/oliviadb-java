@@ -62,7 +62,11 @@ public final class NativeLoader {
                 Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
                 file.toFile().deleteOnExit();
                 dir.toFile().deleteOnExit();
-                System.load(file.toAbsolutePath().toString());
+                try {
+                    System.load(file.toAbsolutePath().toString());
+                } catch (UnsatisfiedLinkError e) {
+                    throw explained(e);
+                }
                 source = "jar";
                 return;
             }
@@ -76,5 +80,17 @@ public final class NativeLoader {
             throw new UnsatisfiedLinkError("oliviadb_dli_jni: this jar has no copy for " + platform()
                     + " and none is on the library path; set OLIVIADB_JNI_LIB to the file (" + e.getMessage() + ")");
         }
+    }
+    /** What musl's loader says about a glibc library is answered with where to go (OliviaDB/oliviadb#943). */
+    static UnsatisfiedLinkError explained(UnsatisfiedLinkError e) {
+        String why = String.valueOf(e.getMessage());
+        if (!why.contains("Error loading shared library ld-linux") && !why.contains("Error relocating ")) {
+            return e;
+        }
+        UnsatisfiedLinkError explained = new UnsatisfiedLinkError(
+                "com.oliviadb:oliviadb-dli carries no library for this C library (musl, as on Alpine). It has libraries for Linux x86_64 and aarch64 with glibc 2.28 or later and for macOS arm64 and x86_64. On musl, use a glibc-based image (Debian, Ubuntu, UBI), or run the OliviaDB server (container image ghcr.io/oliviadb/oliviadb) and reach it with a network client. "
+                        + why);
+        explained.initCause(e);
+        return explained;
     }
 }

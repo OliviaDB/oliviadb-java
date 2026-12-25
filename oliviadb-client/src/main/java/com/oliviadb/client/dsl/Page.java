@@ -17,10 +17,16 @@ import java.util.function.Supplier;
  * @param next give it to {@code afterNext} for the next page; null after the last
  * @param version the version read
  * @param more reads the following page; null for a page that was not read by a listing
+ * @param oneState whether everything the listing read up to and including this page came from one state: false
+ *     once a page was read without the version of the first (OliviaDB/oliviadb#324)
  */
-public record Page<T>(List<T> nodes, String next, long version, Supplier<Page<T>> more) {
+public record Page<T>(List<T> nodes, String next, long version, Supplier<Page<T>> more, boolean oneState) {
     public Page(List<T> nodes, String next, long version) {
-        this(nodes, next, version, null);
+        this(nodes, next, version, null, true);
+    }
+
+    public Page(List<T> nodes, String next, long version, Supplier<Page<T>> more) {
+        this(nodes, next, version, more, true);
     }
 
     /** The continuation as a value for {@code after(Cursor)}; empty after the last page. */

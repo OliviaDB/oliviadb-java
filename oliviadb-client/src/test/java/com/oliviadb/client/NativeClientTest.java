@@ -266,6 +266,94 @@ class NativeClientTest {
         }
     }
 
+    /**
+     * OliviaDB/oliviadb#296: a server that accepts and never answers fails {@code connectTls} near
+     * the caller's 2 s timeout (not after a fixed 10 s).
+     */
+    @Test
+    void tlsConnectTwoSecondTimeoutFailsNearTwoSeconds() throws Exception {
+        try (var silent = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            var accepted = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var server = new Thread(
+                    () -> {
+                        try (var peer = silent.accept()) {
+                            accepted.countDown();
+                            release.await(15, TimeUnit.SECONDS);
+                        } catch (Exception ignored) {
+                            // the test ended
+                        }
+                    },
+                    "silent-tls-peer");
+            server.setDaemon(true);
+            server.start();
+            try {
+                long start = System.nanoTime();
+                OliviaDbException.UnavailableException e = assertThrows(
+                        OliviaDbException.UnavailableException.class,
+                        () -> NativeClient.connectTls(
+                                "127.0.0.1",
+                                silent.getLocalPort(),
+                                new NativeClient.TlsOptions(),
+                                "token",
+                                "k",
+                                java.time.Duration.ofSeconds(2)));
+                long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+                assertTrue(accepted.await(1, TimeUnit.SECONDS), "server accepted the connection");
+                assertTrue(e.getMessage().contains("TLS handshake"), e.getMessage());
+                assertTrue(
+                        elapsedMs >= 1800 && elapsedMs < 3500,
+                        "expected ~2000 ms for a 2 s timeout, took " + elapsedMs + " ms");
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    /**
+     * OliviaDB/oliviadb#296: the connect timeout bounds the connect and handshake stages together
+     * under one deadline, rather than giving each read a fresh timeout.
+     */
+    @Test
+    void connectAndHandshakeShareOneTimeout() throws Exception {
+        try (var slow = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var server = new Thread(
+                    () -> {
+                        try (var peer = slow.accept()) {
+                            var in = new DataInputStream(peer.getInputStream());
+                            in.readNBytes(in.readInt()); // HELLO
+                            in.readNBytes(in.readInt()); // AUTH
+                            // Spend 600 ms before READY, then never send AUTH_OK.
+                            release.await(600, TimeUnit.MILLISECONDS);
+                            peer.getOutputStream()
+                                    .write(NativeClient.frame(
+                                            2, 1, new byte[] {0, 1, 4, 't', 'e', 's', 't', 0, 16, 0, 0, 0}));
+                            peer.getOutputStream().flush();
+                            release.await(15, TimeUnit.SECONDS);
+                        } catch (Exception ignored) {
+                            // the test ended
+                        }
+                    },
+                    "slow-handshake-peer");
+            server.setDaemon(true);
+            server.start();
+            try {
+                long start = System.nanoTime();
+                assertThrows(
+                        OliviaDbException.UnavailableException.class,
+                        () -> NativeClient.connectTcp(
+                                "127.0.0.1", slow.getLocalPort(), "token", "k", java.time.Duration.ofMillis(1000)));
+                long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+                assertTrue(
+                        elapsedMs >= 900 && elapsedMs < 1350,
+                        "connect and handshake took " + elapsedMs + " ms for a combined timeout of 1000 ms");
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
     /** The client offers ALPN oliviadb/1 and refuses a server that selects none (spec section 1). */
     @Test
     @EnabledIfEnvironmentVariable(named = "OLIVIADB_WRONG_KEY_FILE", matches = ".+")

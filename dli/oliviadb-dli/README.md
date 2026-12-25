@@ -54,6 +54,32 @@ try (OliviaDbSystem sys = OliviaDbSystem.connect("dli.example.com:7655", o)) {  
 `OliviaDbSystem.open` binds to a server too when `OLIVIADB_DLI_SERVER` is set. See
 <https://docs.olivia-db.com/> ("DL/I programs").
 
+## Who holds the lock
+
+A call that needs a lock another program holds is retried (`lockWait`) and then throws
+`DliException.LockWaitException`. A host with locks of its own needs to know who holds it, to see
+a deadlock that goes through both kinds of lock (C ABI 23):
+
+```java
+DliProgram a = system.schedule("CUSTPSB", Runtime.ASCII_BE).owner("A");
+DliProgram b = system.schedule("CUSTPSB", Runtime.ASCII_BE).owner("B").lockWait(0, 0);
+// ... a changes customer 0001 ...
+try {
+    b.pcb(1).call("GHU", io, "CUSTOMER(CUSTNO   =0001)");
+} catch (DliException.LockWaitException e) {
+    e.holders();   // ["A"]: owners, or DliProgram objects when none was given
+}
+b.waitingFor();    // the same question at any later time: the holder can change
+```
+
+It names the programs that hold a lock the call needs and the programs queued before it (as
+PostgreSQL's `pg_blocking_pids` does); both keep the call waiting. An empty list: nothing blocks
+it any more, make the call again. A program that makes another call instead of repeating the
+refused one gives up its place in the queue; one that neither calls again nor ends keeps it and
+is named. Cycles among DL/I programs alone need none of this: the call that would close one ends
+with `U0777`. In client mode a call waits in the server and never throws `LockWaitException`, so
+the host cannot see such a cycle there; the server's lock wait limit is the way out.
+
 ## Release notes
 
 What DL/I does is the native library's, so the notes of the OliviaDB core releases

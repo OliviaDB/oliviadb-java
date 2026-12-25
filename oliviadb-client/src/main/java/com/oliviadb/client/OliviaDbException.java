@@ -17,6 +17,7 @@ import java.util.OptionalLong;
  *       #existing()});
  *   <li>{@link PreconditionFailedException} (412): a precondition ({@code expected_version}, {@code
  *       check}) did not hold;
+ *   <li>{@link AuthenticationException} (401): the credential does not authenticate.</li>
  *   <li>{@link ForbiddenException} (403): the access profile refuses ({@link #grant()}, {@link
  *       #limit()}; for a transaction that crossed the profile's {@code txn scope}, {@link #scope()}
  *       and {@link #records()});
@@ -62,11 +63,41 @@ public class OliviaDbException extends RuntimeException {
         if ("outcome-unknown".equals(problem.path("type").asText("")) || status == 504) {
             return new OutcomeUnknownException(status, problem, null);
         }
+        String type = problem.path("type").asText("");
+        String kind = type.substring(type.lastIndexOf('/') + 1);
+        String reason = problem.path("reason").asText("");
         return switch (status) {
             case 404 -> new NotFoundException(status, problem);
-            case 409 -> new ConflictException(status, problem);
-            case 412 -> new PreconditionFailedException(status, problem);
+            case 409 -> {
+                if ("idempotency-conflict".equals(kind)) {
+                    yield new IdempotencyConflictException(status, problem);
+                }
+                yield switch (reason) {
+                    case "exists" -> new DuplicateKeyException(status, problem);
+                    case "unique-index" -> new UniqueViolationException(status, problem);
+                    case "referenced" -> new ReferencedException(status, problem);
+                    default -> new ConflictException(status, problem);
+                };
+            }
+            case 412 -> {
+                if ("condition-failed".equals(kind)) {
+                    yield new ConditionFailedException(status, problem);
+                }
+                if ("not-yet-visible".equals(kind)) {
+                    yield new NotYetVisibleException(status, problem);
+                }
+                yield "changed".equals(reason)
+                        ? new StaleRecordException(status, problem)
+                        : new PreconditionFailedException(status, problem);
+            }
+            case 401 -> new AuthenticationException(status, problem);
             case 403 -> new ForbiddenException(status, problem);
+            case 410 ->
+                "position-expired".equals(reason)
+                        ? new PositionExpiredException(status, problem)
+                        : new GoneException(status, problem);
+            case 413 -> new TooLargeException(status, problem);
+            case 429 -> new RateLimitedException(status, problem);
             case 400, 422 -> new InvalidRequestException(status, problem);
             case 503 -> new UnavailableException(status, problem, null, true);
             default -> new OliviaDbException(status, problem);
@@ -179,6 +210,21 @@ public class OliviaDbException extends RuntimeException {
         return text("reason");
     }
 
+    /** The node the problem is about (a missing node, a node that exists, the node a condition or version guard refused). */
+    public Optional<String> path() {
+        return text("path");
+    }
+
+    /** The name the caller gave the condition that failed ({@link ConditionFailedException}). */
+    public Optional<String> conditionName() {
+        return text("condition_name");
+    }
+
+    /** {@code where} or {@code after}: which condition list of the operation failed. */
+    public Optional<String> phase() {
+        return text("phase");
+    }
+
     private Optional<String> text(String member) {
         JsonNode n = problem.path(member);
         return n.isTextual() ? Optional.of(n.asText()) : Optional.empty();
@@ -196,6 +242,205 @@ public class OliviaDbException extends RuntimeException {
         ConflictException(int status, JsonNode problem) {
             super(status, problem);
         }
+
+        /**
+         * Every {@code exists} and {@code unique-index} conflict of the refused transaction, in the order of its
+         * operations, at most 32; empty when the server does not send them (capability {@code errors.conflicts}).
+         * The problem's own {@link #index()} and {@link #existing()} are those of the first.
+         *
+         * @return the conflicts
+         */
+        public java.util.List<Conflict> conflicts() {
+            java.util.List<Conflict> out = new java.util.ArrayList<>();
+            for (JsonNode c : problem().path("conflicts")) {
+                out.add(new Conflict(
+                        c.path("op_index").asInt(),
+                        c.path("reason").asText(),
+                        c.path("path").asText(),
+                        c.path("existing").asText(),
+                        c.hasNonNull("index")
+                                ? java.util.Optional.of(c.get("index").asText())
+                                : java.util.Optional.empty()));
+            }
+            return out;
+        }
+
+        /**
+         * On a version conflict of a state write: the revision the write named.
+         *
+         * @return the revision, empty for another conflict
+         */
+        public OptionalLong expectedRevision() {
+            return revision("expected_revision");
+        }
+
+        /**
+         * On a version conflict of a state write: the revision the document has.
+         *
+         * @return the revision, empty for another conflict
+         */
+        public OptionalLong actualRevision() {
+            return revision("actual_revision");
+        }
+
+        // The server writes it as a decimal string, like every 64-bit member of a problem.
+        private OptionalLong revision(String member) {
+            String v = problem().path(member).asText("");
+            return v.matches("[0-9]{1,18}") ? OptionalLong.of(Long.parseLong(v)) : OptionalLong.empty();
+        }
+    }
+
+    /**
+     * One conflict of a refused transaction (spec {@code native-protocol.md} 4.11).
+     *
+     * @param opIndex the place of the operation in the transaction
+     * @param reason {@code exists} or {@code unique-index}
+     * @param path the node the operation writes
+     * @param existing the node that holds the key
+     * @param index the unique index, for {@code unique-index}
+     */
+    public record Conflict(
+            int opIndex, String reason, String path, String existing, java.util.Optional<String> index) {}
+
+    /** 409 {@code exists}: the node to insert is already there ({@link #existing()}). */
+    public static class DuplicateKeyException extends ConflictException {
+        DuplicateKeyException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 409 {@code unique-index}: another node holds the key of a unique index ({@link #index()}, {@link #existing()}). */
+    public static class UniqueViolationException extends ConflictException {
+        UniqueViolationException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 409 {@code referenced}: a {@code restrict} rule keeps the node ({@link #target()}, {@link #field()}). */
+    public static class ReferencedException extends ConflictException {
+        ReferencedException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 409 {@code idempotency-conflict}: the idempotency key was used for another request. */
+    public static class IdempotencyConflictException extends ConflictException {
+        IdempotencyConflictException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 412 {@code condition-failed}: a {@code where} or {@code after} condition did not hold ({@link #conditionName()}, {@link #phase()}, {@link #path()}). */
+    public static class ConditionFailedException extends PreconditionFailedException {
+        private transient JsonNode failedCondition;
+
+        ConditionFailedException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+
+        /**
+         * The condition of the type {@code type} that was refused: one the schema declares, asked for with
+         * {@code Guards.require}. Empty for an ad-hoc condition, a condition of another node type, and a name
+         * this code does not know.
+         *
+         * @param type a generated condition enum ({@code Account.Condition.class})
+         * @param <C> the enum
+         * @return the constant
+         */
+        public <C extends Enum<C> & DeclaredCondition> java.util.Optional<C> condition(Class<C> type) {
+            if (!problem().path("declared").asBoolean() || path().isEmpty()) {
+                return java.util.Optional.empty();
+            }
+            String[] levels = path().get().split("/");
+            StringBuilder node = new StringBuilder(levels[0]);
+            for (int i = 2; i < levels.length; i += 2) {
+                node.append('/').append(levels[i]);
+            }
+            String name = conditionName().orElse("");
+            return java.util.Arrays.stream(type.getEnumConstants())
+                    .filter(c -> c.nodeType().contentEquals(node)
+                            && c.conditionName().equals(name))
+                    .findFirst();
+        }
+
+        /**
+         * Keeps the condition of the request that did not hold, as sent (the version 2 handle does).
+         *
+         * @param sent the condition on the wire
+         */
+        public void failedCondition(JsonNode sent) {
+            this.failedCondition = sent;
+        }
+
+        /**
+         * Whether {@code c} is the condition of the version 2 write that did not hold: matched by what it says, so
+         * the application keeps a condition as a value and writes no name (OliviaDB/oliviadb#321).
+         *
+         * @param c a condition
+         * @return whether it is the one that failed
+         */
+        public boolean failed(com.oliviadb.client.v2.Condition c) {
+            return failedCondition != null && failedCondition.equals(c.wire());
+        }
+    }
+
+    /** 412 {@code changed}: the node changed since the version the request guarded ({@link #path()}). */
+    public static class StaleRecordException extends PreconditionFailedException {
+        StaleRecordException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 412 {@code not-yet-visible}: a version or time that this transaction cannot read yet. */
+    public static class NotYetVisibleException extends PreconditionFailedException {
+        NotYetVisibleException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 410: the version asked for is older than the versions kept. */
+    public static class GoneException extends OliviaDbException {
+        GoneException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /**
+     * 410 {@code position-expired}: the changes after a stream's position are no longer kept (spec
+     * {@code sdk-dsl.md} 8). Read the data again and open a new stream; it is never retried.
+     */
+    public static class PositionExpiredException extends GoneException {
+        PositionExpiredException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+
+        /** The position that was refused. */
+        public java.util.Optional<String> position() {
+            return member("position");
+        }
+
+        /** The oldest position the server accepts; empty from a server older than 0.7. */
+        public java.util.Optional<String> oldestPosition() {
+            return member("oldest_position");
+        }
+
+        private java.util.Optional<String> member(String name) {
+            return java.util.Optional.ofNullable(problem().path(name).asText(null));
+        }
+    }
+
+    /** 413: the request is over a limit of the server ({@link #limit()}); split it. */
+    public static class TooLargeException extends OliviaDbException {
+        TooLargeException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 429: too many requests; the request was not applied, wait and send it again. */
+    public static class RateLimitedException extends OliviaDbException {
+        RateLimitedException(int status, JsonNode problem) {
+            super(status, problem);
+        }
     }
 
     /** 412: a precondition of the request did not hold. */
@@ -205,7 +450,14 @@ public class OliviaDbException extends RuntimeException {
         }
     }
 
-    /** 403: the access profile refuses the request. */
+    /** 401: the credential does not authenticate. Sending it again fails again. */
+    public static class AuthenticationException extends OliviaDbException {
+        AuthenticationException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** 403: no grant covers the request. */
     public static class ForbiddenException extends OliviaDbException {
         ForbiddenException(int status, JsonNode problem) {
             super(status, problem);
@@ -215,6 +467,13 @@ public class OliviaDbException extends RuntimeException {
     /** 400 or 422: the request is wrong. */
     public static class InvalidRequestException extends OliviaDbException {
         InvalidRequestException(int status, JsonNode problem) {
+            super(status, problem);
+        }
+    }
+
+    /** The server is older than the call needs; nothing was written. */
+    public static class NotSupportedException extends InvalidRequestException {
+        public NotSupportedException(int status, JsonNode problem) {
             super(status, problem);
         }
     }
@@ -229,10 +488,29 @@ public class OliviaDbException extends RuntimeException {
             super(status, problem, cause);
         }
 
+        /**
+         * The write's transaction handle (capability {@code txn.id}): {@code outcome(txnId)} says what became
+         * of it.
+         */
+        public java.util.Optional<String> txnId() {
+            return java.util.Optional.ofNullable(problem().path("txn_id").textValue());
+        }
+
         /** The version the write is in, when the server said (it committed on one node). */
         public OptionalLong version() {
             JsonNode n = problem().path("version");
             return n.canConvertToLong() ? OptionalLong.of(n.asLong()) : OptionalLong.empty();
+        }
+    }
+
+    /**
+     * This client or connection is closed: no later request on it can succeed, so {@link
+     * #retryable()} is false. The request was not done. Connect again, or use {@link NativePool},
+     * which does that itself.
+     */
+    public static class ConnectionClosedException extends UnavailableException {
+        ConnectionClosedException(int status, JsonNode problem, Throwable cause) {
+            super(status, problem, cause);
         }
     }
 
@@ -283,6 +561,16 @@ public class OliviaDbException extends RuntimeException {
         // A certificate the client does not trust: the handshake failed, no request reached the
         // server, and sending it again cannot help (OliviaDB/oliviadb#400).
         for (Throwable c = cause; c != null; c = c.getCause()) {
+            if (isTlsMismatch(c)) {
+                return new UnavailableException(
+                        503,
+                        synthetic(
+                                "unavailable",
+                                detail + " (the request did not reach the server: TLS on one side of the"
+                                        + " connection only)",
+                                false),
+                        cause);
+            }
             if (isCertificateFailure(c)) {
                 return new UnavailableException(
                         503,
@@ -298,6 +586,35 @@ public class OliviaDbException extends RuntimeException {
             }
         }
         return new UnavailableException(503, synthetic("unavailable", detail, true), cause);
+    }
+
+    /** A failure of the connection that trying again cannot mend: a certificate, or TLS on one side only. */
+    static boolean isFinalFailure(Throwable cause) {
+        for (Throwable c = cause; c != null; c = c.getCause()) {
+            if (isTlsMismatch(c) || isCertificateFailure(c)) {
+                return true;
+            }
+            if (c.getCause() == c) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTlsMismatch(Throwable c) {
+        if (!(c instanceof javax.net.ssl.SSLException) || c.getMessage() == null) {
+            return false;
+        }
+        String l = c.getMessage().toLowerCase(java.util.Locale.ROOT);
+        return l.contains("unrecognized ssl message") || l.contains("plaintext") || l.contains("tls alert");
+    }
+
+    /**
+     * 503 for a connection or client that is closed for good: retrying on this same instance can
+     * never succeed ({@code retryable} is {@code false}; OliviaDB/oliviadb#957).
+     */
+    static OliviaDbException unavailableClosed(String detail, Throwable cause) {
+        return new ConnectionClosedException(503, synthetic("unavailable", detail, false), cause);
     }
 
     /**

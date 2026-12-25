@@ -11,6 +11,8 @@ import java.util.List;
  */
 public final class Path {
     private final String text;
+    /** The model the decoder made with this path (#557); not part of the path's value. */
+    private volatile java.lang.ref.WeakReference<Object> readAs;
 
     private Path(String text) {
         this.text = text;
@@ -106,6 +108,29 @@ public final class Path {
         if (!last.equals(want) && !last.startsWith(want + "~")) {
             throw new IllegalArgumentException(
                     text + ": not the path of the node the model holds (its key is " + want + ")");
+        }
+        return this;
+    }
+
+    /** Called once by the decoder with the model it made with this path. */
+    void readAs(Object model) {
+        readAs = new java.lang.ref.WeakReference<>(model);
+    }
+
+    /**
+     * What a generated {@code node()} calls first: refuses a path that is not the one {@code model}
+     * itself was read with, so a model built or copied by the program (the path of another record in
+     * it) is not written to that record (OliviaDB/oliviadb#557). {@code handle} names the typed path
+     * to use instead.
+     *
+     * @throws IllegalStateException with the path, the type and the handle
+     */
+    public Path requireReadAs(Object model, String typeName, String handle) {
+        java.lang.ref.WeakReference<Object> r = readAs;
+        if (r == null || r.get() != model) {
+            throw new IllegalStateException(text + ": not the path this " + typeName
+                    + " model was read with (the program built or copied the model); read the node again, or name it by "
+                    + handle);
         }
         return this;
     }

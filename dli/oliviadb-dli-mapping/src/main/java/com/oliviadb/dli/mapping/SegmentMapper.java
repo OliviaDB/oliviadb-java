@@ -30,6 +30,9 @@ public final class SegmentMapper<T extends Record> {
             FieldType type,
             int scale,
             boolean signed,
+            boolean signLeading,
+            boolean signSeparate,
+            boolean nativeOrder,
             Class<?> jtype,
             When when,
             Key key) {}
@@ -77,6 +80,9 @@ public final class SegmentMapper<T extends Record> {
                     f.type(),
                     f.scale(),
                     f.signed(),
+                    f.signLeading(),
+                    f.signSeparate(),
+                    f.nativeOrder(),
                     c.getType(),
                     c.getAnnotation(When.class),
                     c.getAnnotation(Key.class)));
@@ -197,8 +203,8 @@ public final class SegmentMapper<T extends Record> {
             case CHAR -> Codecs.decodeChar(b, off, c.length, cs);
             case HEX -> Arrays.copyOfRange(b, off, off + c.length);
             case PACKED -> number(c, Codecs.decodePacked(b, off, c.length, c.scale));
-            case ZONED -> number(c, Codecs.decodeZoned(b, off, c.length, c.scale, rt));
-            case BINARY -> number(c, Codecs.decodeBinary(b, off, c.length, c.scale, c.signed, rt));
+            case ZONED -> number(c, Codecs.decodeZoned(b, off, c.length, c.scale, rt, c.signLeading, c.signSeparate));
+            case BINARY -> number(c, Codecs.decodeBinary(b, off, c.length, c.scale, c.signed, rt, c.nativeOrder));
         };
     }
 
@@ -322,8 +328,11 @@ public final class SegmentMapper<T extends Record> {
                 case CHAR -> Codecs.encodeChar((String) v, b, c.offset, c.length, cs);
                 case HEX -> throw new CodecException(c.field + ": HEX needs byte[]");
                 case PACKED -> Codecs.encodePacked(decimal(v), b, c.offset, c.length, c.scale, c.signed);
-                case ZONED -> Codecs.encodeZoned(decimal(v), b, c.offset, c.length, c.scale, c.signed, rt);
-                case BINARY -> Codecs.encodeBinary(decimal(v), b, c.offset, c.length, c.scale, c.signed, rt);
+                case ZONED ->
+                    Codecs.encodeZoned(
+                            decimal(v), b, c.offset, c.length, c.scale, c.signed, rt, c.signLeading, c.signSeparate);
+                case BINARY ->
+                    Codecs.encodeBinary(decimal(v), b, c.offset, c.length, c.scale, c.signed, rt, c.nativeOrder);
                 default -> throw new CodecException(c.field + ": field type " + c.type + " not handled");
             }
         } catch (CodecException e) {

@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-java-parent</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
   <packaging>pom</packaging>
   <name>OliviaDB Java (enterprise): DL/I API, mapping, Spring Boot starter</name>
   <description>OliviaDB for Java: the DL/I mapping, the Spring Boot starter (DL/I and the typed client), Spring Data and the code generator</description>
@@ -51,6 +51,11 @@
     </dependencies>
   </dependencyManagement>
   <build>
+    <!-- Every published jar carries the licence text and the NOTICE (OliviaDB/oliviadb#1081); the sources jar takes the resources too. -->
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <resource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes><targetPath>META-INF</targetPath></resource>
+    </resources>
     <pluginManagement>
       <plugins>
         <!-- The Boot 3 modules compile the sources of their Boot 4 twin, with the packages that Spring
@@ -141,6 +146,16 @@
       <id>release</id>
       <build>
         <plugins>
+          <!-- The javadoc jar is the content of this directory: the licence text and the NOTICE go in too (OliviaDB/oliviadb#1081). -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions><execution><id>javadoc-licence</id><phase>prepare-package</phase><goals><goal>copy-resources</goal></goals><configuration>
+              <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
+              <resources><resource><directory>${project.basedir}/../..</directory><includes><include>LICENSE</include><include>NOTICE</include></includes></resource></resources>
+            </configuration></execution></executions>
+          </plugin>
           <!-- The published POMs stand alone: the parent's settings resolved into each, the parent
                itself not published (Central needs every POM a published one names). -->
           <plugin>

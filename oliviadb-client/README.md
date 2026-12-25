@@ -12,7 +12,7 @@ requests from several threads, rows decoded only when a field is read). Java 17 
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.6.13</version>
+  <version>0.7.0</version>
 </dependency>
 ```
 
@@ -184,8 +184,8 @@ still sets a separate, replaceable observer. Observers must not throw.
 
 An empty transaction returns a `Written` with no results and version zero without
 contacting the server. Use `txnValue(f, retries)` to change the number of retries
-after a failed unchanged precondition (zero disables them). Retries add a small
-random delay. A patch cannot both set and add to the same field.
+after a failed unchanged precondition (zero disables them). Before the k-th retry the call waits a random
+time of 1 ms to min(20 * 2^(k-1), 200) ms. A patch cannot both set and add to the same field.
 
 `Db.txn(Consumer<Txn>)` collects operations and sends them as one transaction (it runs the
 function again after a 412). `txnValue` takes a function that returns something, and gives it back
@@ -233,6 +233,7 @@ Every failure is an `OliviaDbException`; its subtype says what to do, so code ne
 | `NotFoundException` | 404 | the node, index or route does not exist | no |
 | `ConflictException` | 409 | a version conflict, or a unique index that has the key: `index()`, `existing()` | after reading |
 | `PreconditionFailedException` | 412 | an `expected_version` or `check` did not hold | after reading |
+| `AuthenticationException` | 401 | the credential does not authenticate | no |
 | `ForbiddenException` | 403 | the access profile refuses: `grant()`, `limit()`, `scope()`, `records()` | no |
 | `InvalidRequestException` | 400, 422 | the request is wrong: `field()`, `target()` | no |
 | `UnavailableException` | 503 | **not applied**: not ready, or no connection could be made | yes |
@@ -274,7 +275,8 @@ A request that fails **after** it was sent (a timeout, a connection reset) may h
 
 * a read (`GET`, the `POST` routes that only read) and `remember` with a `step_id` (the server
   replays the first answer) are sent to the next node;
-* any other write (`PATCH`, `POST /v1/txn`, an insert, `state_put` ...) is **never** sent again;
+* any other write without an idempotency key (`PATCH`, `POST /v1/txn`, an insert, `state_put` ...) is
+  **never** sent again;
   the call throws `OutcomeUnknownException` (504) with the transport failure as its cause.
   Read the data to find out whether it was applied before you write again.
 
@@ -286,9 +288,9 @@ try {
 }
 ```
 
-(`HttpRetryTest` runs this against stub nodes.) Only `remember` is idempotent on the server; the
-`Idempotency-Key` header is honoured for that route alone, so the client does not treat any other
-request as repeatable because of a key.
+(`HttpRetryTest` runs this against stub nodes.) A write of aggregates under an idempotency key
+(`db.idempotent("key")`; the profile must say `idempotency keep <duration>`) is sent again under that
+key, and the server answers a repeat with the stored result instead of writing twice.
 
 ### The native client
 
@@ -300,13 +302,32 @@ A request on a connection that had already ended never left, so it is an `Unavai
 too. A route that fails throws `OliviaDbException`; an `Ack` is always a success, `ack.status` is
 2xx. (`NativeFailuresTest`.)
 
-## Change streams: where the stream starts
+## Change streams
 
-The typed `Db.ChangeStream` of `NativeDb.watch(..).stream()` has `startPosition()` (an `Optional<String>`, empty
-against a server older than 0.6) and `startConfirmed()`: the server fixed the start before the call returned, so a
-write made after it is on the stream. `NativeClient.changes` returns after `STARTED` with the same two methods,
-and `OliviaDbClient.changeStream` after the event stream's `started` event, waiting `STARTED_WAIT` (3 s) for a
-server that sends none and then going on unconfirmed.
+`watch(..).stream()` of the generated `HttpDb` and `NativeDb` (and `V2Db.changes(..).stream()`) is one stream, the
+same over both transports. It returns once the server has fixed its start, so a write made after it is on the
+stream. The reader's pace is the flow control: at most `buffer(n)` changes (default 256) are held, a slow reader
+slows the stream and nothing is dropped. `position()` is where to open it again with `from(..)`. The stream resumes
+by itself after the server's `stream-paused`, a lost connection (over a pool) and a busy or stopping server;
+`PositionExpiredException` says the changes after the position are gone (read the data again, then open from
+`now`). `close()` ends it, also while another thread waits in `hasNext()`.
+
+```java
+try (var changes = db.watch(Customer.any().accounts()).from(stored).stream()) {
+    for (var change : changes) {
+        publish(change);
+        store(changes.position().orElseThrow());
+    }
+}
+```
+
+Over HTTP it is a paged pull of `GET /v1/changes` (`poll(..)`, 500 ms, is the wait after an empty answer); the
+server holds nothing for it. The typed `publisher()` is the same stream for a `Flow.Subscriber` (over HTTP the
+generated `HttpDb.watch(..).publisher()` is a catch-up that completes at the first empty batch, and asks a failed
+batch again). `NativeClient.changes`, `NativeClient.changesPublisher` and `OliviaDbClient.changeStream` are the raw
+streams, not resumed. A server older than 0.6 does no credit: a native stream then keeps at most 65,536 frames
+and fails with `change-buffer-full`. `startPosition()` and `startConfirmed()` say what the server fixed (empty
+over the native protocol against a server older than 0.6).
 
 ## Busy servers
 
@@ -317,7 +338,7 @@ zero: not at all).
 
 ## Links
 
-* Moving to 0.6 (what to change, the typed API): <https://docs.olivia-db.com/upgrade-0.6/#client-libraries>, <https://docs.olivia-db.com/migration-0.6/>
+* Moving to 0.6 (what to change, the typed API): <https://docs.olivia-db.com/latest/upgrade-0.6/#client-libraries>, <https://docs.olivia-db.com/latest/migration-0.6/>
 * Documentation: <https://docs.olivia-db.com/>
 * Repository: <https://github.com/OliviaDB/oliviadb-java>
 * Changelog of this module: <https://github.com/OliviaDB/oliviadb-java/blob/main/CHANGELOG.md>

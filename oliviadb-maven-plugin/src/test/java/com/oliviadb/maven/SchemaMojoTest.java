@@ -76,7 +76,8 @@ class SchemaMojoTest {
                 "schema sample version 1\n\naggregate Sample {\n  key id: string(20)\n  1 name: string(40)\n}\n");
         SchemaMojo m = mojo(dir, 2);
         m.deployed = deployed.toFile();
-        assertThrows(MojoFailureException.class, m::execute);
+        MojoFailureException ex = assertThrows(MojoFailureException.class, m::execute);
+        assertTrue(ex.getMessage().contains("REFUSED"), ex.getMessage());
         m.schemaVersion = 2;
         Files.writeString(
                 deployed,

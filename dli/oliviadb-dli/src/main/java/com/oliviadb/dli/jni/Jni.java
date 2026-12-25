@@ -93,6 +93,18 @@ public final class Jni {
         return Native.mapDatabase(raw(sys), dbd, path);
     }
 
+    public static int setDd(Sys sys, String dd, String dataset) {
+        return Native.setDd(raw(sys), dd, dataset);
+    }
+
+    public static int datasetWriteV(Sys sys, String name, byte[] data) {
+        return Native.datasetWriteV(raw(sys), name, data);
+    }
+
+    public static long datasetReadV(Sys sys, String name, byte[] buf) {
+        return Native.datasetReadV(raw(sys), name, buf);
+    }
+
     public static int definePartitions(Sys sys, String text, int runtime) {
         return Native.definePartitions(raw(sys), text, runtime);
     }
@@ -118,6 +130,14 @@ public final class Jni {
 
     public static int maskLen(Prog prog, int pcb) {
         return Native.maskLen(raw(prog), pcb);
+    }
+
+    public static long programId(Prog prog) {
+        return Native.programId(raw(prog));
+    }
+
+    public static int waitingFor(Prog prog, long[] ids) {
+        return Native.waitingFor(raw(prog), ids);
     }
 
     public static int ioSize(Prog prog, int pcb) {

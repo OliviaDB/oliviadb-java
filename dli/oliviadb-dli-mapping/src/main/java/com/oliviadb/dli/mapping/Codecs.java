@@ -13,7 +13,8 @@ import java.util.Arrays;
  * "Decimal Instructions", "Decimal-Number Formats": packed decimal holds two digits per
  * byte (codes 0000-1001) and a sign in the rightmost four bits (1010, 1100, 1110, 1111
  * plus; 1011, 1101 minus; C and D preferred, F unsigned); zoned decimal holds one digit
- * per byte in the low four bits with the sign in the zone of the rightmost byte; binary
+ * per byte in the low four bits with the sign in the zone of the rightmost byte (of the first
+ * byte with SIGN IS LEADING, Enterprise COBOL Language Reference, "SIGN clause"); binary
  * integers are big-endian two's complement (chapter 7, "Binary-Integer Representation").
  * Bytes that are no valid value raise {@link CodecException}, as the machine's data
  * exception would; a value that does not fit its field is refused, never cut.
@@ -92,7 +93,7 @@ public final class Codecs {
         }
     }
 
-    /** Zoned decimal in EBCDIC. */
+    /** Zoned decimal in EBCDIC. Data of an ASCII runtime needs the overload that takes the {@link Runtime}. */
     public static BigDecimal decodeZoned(byte[] b, int off, int len, int scale) {
         return decodeZoned(b, off, len, scale, Runtime.EBCDIC);
     }
@@ -101,23 +102,36 @@ public final class Codecs {
      * Zoned decimal as the runtime stores it: in EBCDIC the digits have zone F and the last byte
      * holds the sign; in ASCII (as GnuCOBOL stores it) the digits have zone 3 and a negative
      * number has zone 7 in the last byte. In ASCII the EBCDIC form is read too: releases up to
-     * 0.6.6 of this library wrote it.
+     * 0.6.6 of this library wrote it. The zone is read digit by digit, so a field that mixes the
+     * two forms is read too.
      */
     public static BigDecimal decodeZoned(byte[] b, int off, int len, int scale, Runtime rt) {
+        return decodeZoned(b, off, len, scale, rt, false);
+    }
+
+    /**
+     * Zoned decimal whose sign is in the zone of the first byte when {@code signLeading} (SIGN IS LEADING without
+     * SEPARATE), else of the last.
+     */
+    public static BigDecimal decodeZoned(byte[] b, int off, int len, int scale, Runtime rt, boolean signLeading) {
+        int at = signLeading ? 0 : len - 1;
         boolean ascii = rt != Runtime.EBCDIC;
         String what = "zoned X'" + hex(b, off, len) + "'";
         BigInteger v = BigInteger.ZERO;
         for (int i = 0; i < len; i++) {
             int x = b[off + i] & 0xFF;
-            // Zones other than the last byte's: the digit's zone.
-            if (i < len - 1 && x >> 4 != 0xF && !(ascii && x >> 4 == 0x3)) {
+            // Zones other than the sign's: the digit's zone.
+            if (i != at && x >> 4 != 0xF && !(ascii && x >> 4 == 0x3)) {
                 boolean sign = x >> 4 == 0xC || x >> 4 == 0xD || (ascii && x >> 4 == 0x7);
                 throw new CodecException(what + ": invalid zone in byte " + (i + 1)
-                        + (i == 0 && sign ? ": a sign in the first byte, SIGN IS LEADING is not supported" : ""));
+                        + (i == 0 && sign
+                                ? ": a sign in the first byte, a SIGN IS LEADING field needs signLeading = true (generate"
+                                        + " the mapping code again)"
+                                : ""));
             }
             v = v.multiply(BigInteger.TEN).add(BigInteger.valueOf(digit(x & 0xF, what)));
         }
-        int last = b[off + len - 1] >> 4 & 0xF;
+        int last = b[off + at] >> 4 & 0xF;
         boolean negative = ascii && last == 0x7;
         if (!negative && !(ascii && last == 0x3)) {
             negative = sign(last, what) < 0;
@@ -128,13 +142,78 @@ public final class Codecs {
         return new BigDecimal(v, scale);
     }
 
-    /** Zoned decimal in EBCDIC. */
+    /**
+     * Zoned decimal as {@link #decodeZoned(byte[], int, int, int, Runtime, boolean)} reads it, or, when
+     * {@code signSeparate} (SIGN ... SEPARATE), digits and a {@code +} or {@code -} of its own.
+     */
+    public static BigDecimal decodeZoned(
+            byte[] b, int off, int len, int scale, Runtime rt, boolean signLeading, boolean signSeparate) {
+        if (!signSeparate) {
+            return decodeZoned(b, off, len, scale, rt, signLeading);
+        }
+        boolean ascii = rt != Runtime.EBCDIC;
+        String what = "zoned X'" + hex(b, off, len) + "'";
+        int sign = b[off + (signLeading ? 0 : len - 1)] & 0xFF;
+        boolean negative = sign == (ascii ? '-' : 0x60);
+        if (!negative && sign != (ascii ? '+' : 0x4E)) {
+            throw new CodecException(what + ": no + or - where the separate sign is");
+        }
+        BigInteger v = BigInteger.ZERO;
+        int first = off + (signLeading ? 1 : 0);
+        for (int i = first; i < first + len - 1; i++) {
+            int x = b[i] & 0xFF;
+            if (x >> 4 != (ascii ? 0x3 : 0xF)) {
+                throw new CodecException(what + ": invalid zone in byte " + (i - off + 1));
+            }
+            v = v.multiply(BigInteger.TEN).add(BigInteger.valueOf(digit(x & 0xF, what)));
+        }
+        return new BigDecimal(negative ? v.negate() : v, scale);
+    }
+
+    /** Zoned decimal as {@link #decodeZoned(byte[], int, int, int, Runtime, boolean, boolean)} reads it. */
+    public static void encodeZoned(
+            BigDecimal v,
+            byte[] b,
+            int off,
+            int len,
+            int scale,
+            boolean signed,
+            Runtime rt,
+            boolean signLeading,
+            boolean signSeparate) {
+        if (!signSeparate) {
+            encodeZoned(v, b, off, len, scale, signed, rt, signLeading);
+            return;
+        }
+        boolean ascii = rt != Runtime.EBCDIC;
+        String what = "zoned(" + len + ")";
+        BigInteger u = unscaled(v, scale, what);
+        String digits = u.abs().toString();
+        if (digits.length() > len - 1) {
+            throw new CodecException(what + ": " + v + " has more than " + (len - 1) + " digits");
+        }
+        digits = "0".repeat(len - 1 - digits.length()) + digits;
+        int first = off + (signLeading ? 1 : 0);
+        for (int i = 0; i < len - 1; i++) {
+            b[first + i] = (byte) ((ascii ? 0x30 : 0xF0) | (digits.charAt(i) - '0'));
+        }
+        int sign = u.signum() < 0 ? (ascii ? '-' : 0x60) : (ascii ? '+' : 0x4E);
+        b[off + (signLeading ? 0 : len - 1)] = (byte) sign;
+    }
+
+    /** Zoned decimal in EBCDIC. Data of an ASCII runtime needs the overload that takes the {@link Runtime}. */
     public static void encodeZoned(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed) {
         encodeZoned(v, b, off, len, scale, signed, Runtime.EBCDIC);
     }
 
     /** Zoned decimal as the runtime stores it ({@link #decodeZoned}). */
     public static void encodeZoned(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed, Runtime rt) {
+        encodeZoned(v, b, off, len, scale, signed, rt, false);
+    }
+
+    /** Zoned decimal with the sign where {@link #decodeZoned(byte[], int, int, int, Runtime, boolean)} reads it. */
+    public static void encodeZoned(
+            BigDecimal v, byte[] b, int off, int len, int scale, boolean signed, Runtime rt, boolean signLeading) {
         boolean ascii = rt != Runtime.EBCDIC;
         String what = "zoned(" + len + ")";
         BigInteger u = unscaled(v, scale, what);
@@ -153,10 +232,11 @@ public final class Codecs {
         if (ascii) {
             zone = u.signum() < 0 ? 0x7 : 0x3;
         }
-        b[off + len - 1] = (byte) (zone << 4 | (b[off + len - 1] & 0xF));
+        int at = off + (signLeading ? 0 : len - 1);
+        b[at] = (byte) (zone << 4 | (b[at] & 0xF));
     }
 
-    /** A big-endian binary number. */
+    /** A big-endian binary number. Data of {@link Runtime#ASCII_LE} needs the overload that takes the runtime. */
     public static BigDecimal decodeBinary(byte[] b, int off, int len, int scale, boolean signed) {
         return decodeBinary(b, off, len, scale, signed, Runtime.EBCDIC);
     }
@@ -171,7 +251,26 @@ public final class Codecs {
         return new BigDecimal(v, scale);
     }
 
-    /** A big-endian binary number. */
+    /**
+     * A binary number; with {@code nativeOrder} (COMP-5) in the machine's byte order: little-endian in every ASCII
+     * runtime, whatever the runtime says for COMP.
+     */
+    public static BigDecimal decodeBinary(
+            byte[] b, int off, int len, int scale, boolean signed, Runtime rt, boolean nativeOrder) {
+        return decodeBinary(b, off, len, scale, signed, order(rt, nativeOrder));
+    }
+
+    /** A binary number as {@link #decodeBinary(byte[], int, int, int, boolean, Runtime, boolean)} reads it. */
+    public static void encodeBinary(
+            BigDecimal v, byte[] b, int off, int len, int scale, boolean signed, Runtime rt, boolean nativeOrder) {
+        encodeBinary(v, b, off, len, scale, signed, order(rt, nativeOrder));
+    }
+
+    private static Runtime order(Runtime rt, boolean nativeOrder) {
+        return nativeOrder && rt != Runtime.EBCDIC ? Runtime.ASCII_LE : rt;
+    }
+
+    /** A big-endian binary number. Data of {@link Runtime#ASCII_LE} needs the overload that takes the runtime. */
     public static void encodeBinary(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed) {
         encodeBinary(v, b, off, len, scale, signed, Runtime.EBCDIC);
     }

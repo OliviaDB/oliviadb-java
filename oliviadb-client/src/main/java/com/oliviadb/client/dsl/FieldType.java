@@ -43,6 +43,16 @@ public final class FieldType<T> {
         return new FieldType<>("string(" + length + ")", Values.STR);
     }
 
+    /** {@code string(n chars)}: at most {@code length} Unicode code points (spec schema.md 4.17). */
+    public static FieldType<String> stringChars(int length) {
+        return new FieldType<>("string(" + length + " chars)", Values.STR);
+    }
+
+    /** {@code string(n chars,collation)}. */
+    public static FieldType<String> stringChars(int length, String collation) {
+        return new FieldType<>("string(" + length + " chars," + collation + ")", Values.STR);
+    }
+
     /** A string with the collation of an EBCDIC code page or another ({@code string(n,collation)}). */
     public static FieldType<String> string(int length, String collation) {
         return new FieldType<>("string(" + length + "," + collation + ")", Values.STR);

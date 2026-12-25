@@ -12,9 +12,11 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.data.mapping.MappingException;
 
 /** The {@link SegmentLayout} of a mapped segment type in a runtime (character set, byte order). */
@@ -28,6 +30,10 @@ public final class EntityLayout implements SegmentLayout {
     private final String sourceText;
     private final Charset charset;
     private final Runtime rt;
+    // The numbers of the fields with @Field(signLeading), @Field(signSeparate) and @Field(nativeOrder).
+    private final Set<Integer> signLeading;
+    private final Set<Integer> signSeparate;
+    private final Set<Integer> nativeOrder;
 
     private EntityLayout(
             String database,
@@ -37,7 +43,13 @@ public final class EntityLayout implements SegmentLayout {
             List<LayoutVariant> variants,
             String sourceName,
             String sourceText,
-            Runtime rt) {
+            Runtime rt,
+            Set<Integer> signLeading,
+            Set<Integer> signSeparate,
+            Set<Integer> nativeOrder) {
+        this.signLeading = Set.copyOf(signLeading);
+        this.signSeparate = Set.copyOf(signSeparate);
+        this.nativeOrder = Set.copyOf(nativeOrder);
         this.database = database;
         this.nodeType = nodeType;
         this.length = length;
@@ -58,8 +70,20 @@ public final class EntityLayout implements SegmentLayout {
         };
     }
 
-    private static String encoding(FieldType t, Runtime rt) {
-        return switch (t) {
+    private static String encoding(Field f, Runtime rt) {
+        // The layout encodings (spec schema.md 4.1) have none for a leading sign: the server is told bytes, which
+        // it shows as they are, never as another number. COMP-5 in an ASCII runtime is little-endian binary.
+        // A separate sign has none either: the server is told the characters.
+        if (f.type() == FieldType.ZONED && f.signSeparate()) {
+            return "char(" + ccsid(rt) + ")";
+        }
+        if (f.type() == FieldType.ZONED && f.signLeading()) {
+            return "bytes";
+        }
+        if (f.type() == FieldType.BINARY && f.nativeOrder() && rt != Runtime.EBCDIC) {
+            return "binary-le";
+        }
+        return switch (f.type()) {
             case CHAR -> "char(" + ccsid(rt) + ")";
             case ZONED -> "zoned";
             case PACKED -> "packed";
@@ -94,15 +118,27 @@ public final class EntityLayout implements SegmentLayout {
         for (int i = 0; i < fs.size(); i++) {
             numbers.putIfAbsent(fs.get(i).p.fieldName(), i + 1);
         }
+        Set<Integer> leading = new HashSet<>();
+        Set<Integer> separate = new HashSet<>();
+        Set<Integer> natives = new HashSet<>();
         for (int i = 0; i < fs.size(); i++) {
             F x = fs.get(i);
+            if (x.f.signLeading()) {
+                leading.add(i + 1);
+            }
+            if (x.f.signSeparate()) {
+                separate.add(i + 1);
+            }
+            if (x.f.nativeOrder()) {
+                natives.add(i + 1);
+            }
             LayoutField lf = new LayoutField(
                     i + 1,
                     x.p.fieldName(),
                     x.f.offset(),
                     x.f.length(),
                     x.f.type(),
-                    encoding(x.f.type(), rt),
+                    encoding(x.f, rt),
                     x.f.scale(),
                     x.f.signed());
             When w = x.p.when();
@@ -137,7 +173,17 @@ public final class EntityLayout implements SegmentLayout {
             throw new MappingException(type + ": fields end at " + end + ", the segment has " + len + " bytes");
         }
         return new EntityLayout(
-                e.database(), e.segmentName(), len, common, vs, type, mappingText(e, type, len, lines), rt);
+                e.database(),
+                e.segmentName(),
+                len,
+                common,
+                vs,
+                type,
+                mappingText(e, type, len, lines),
+                rt,
+                leading,
+                separate,
+                natives);
     }
 
     /**
@@ -181,6 +227,15 @@ public final class EntityLayout implements SegmentLayout {
                 .append(f.type());
         if (f.type() == FieldType.ZONED || f.type() == FieldType.PACKED || f.type() == FieldType.BINARY) {
             b.append(", scale = ").append(f.scale()).append(", signed = ").append(f.signed());
+        }
+        if (f.signLeading()) {
+            b.append(", signLeading = true");
+        }
+        if (f.signSeparate()) {
+            b.append(", signSeparate = true");
+        }
+        if (f.nativeOrder()) {
+            b.append(", nativeOrder = true");
         }
         return b.append(") ").append(p.getName()).toString();
     }
@@ -254,9 +309,24 @@ public final class EntityLayout implements SegmentLayout {
                 case PACKED ->
                     Codecs.decodePacked(b, d.offset(), d.length(), d.scale()).toPlainString();
                 case ZONED ->
-                    Codecs.decodeZoned(b, d.offset(), d.length(), d.scale(), rt).toPlainString();
+                    Codecs.decodeZoned(
+                                    b,
+                                    d.offset(),
+                                    d.length(),
+                                    d.scale(),
+                                    rt,
+                                    signLeading.contains(d.number()),
+                                    signSeparate.contains(d.number()))
+                            .toPlainString();
                 case BINARY ->
-                    Codecs.decodeBinary(b, d.offset(), d.length(), d.scale(), d.signed(), rt)
+                    Codecs.decodeBinary(
+                                    b,
+                                    d.offset(),
+                                    d.length(),
+                                    d.scale(),
+                                    d.signed(),
+                                    rt,
+                                    nativeOrder.contains(d.number()))
                             .toPlainString();
                 case HEX -> java.util.HexFormat.of().formatHex(b, d.offset(), d.offset() + d.length());
             };
@@ -319,7 +389,7 @@ public final class EntityLayout implements SegmentLayout {
             b.append(",\"name\":").append(str(f.name()));
             b.append(",\"number\":").append(f.number());
             b.append(",\"offset\":").append(f.offset());
-            if (f.numeric()) {
+            if (f.numeric() && !f.encoding().equals("bytes") && !f.encoding().startsWith("char(")) {
                 b.append(",\"scale\":").append(f.scale()).append(",\"signed\":").append(f.signed());
             }
             b.append('}');

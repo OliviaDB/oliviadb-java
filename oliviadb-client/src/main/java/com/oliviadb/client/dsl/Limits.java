@@ -11,7 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The constraints of the schema's types, checked before a value is sent: a string's UTF-8 bytes,
+ * The constraints of the schema's types, checked before a value is sent: a string's UTF-8 bytes or characters,
  * a decimal's digits and fraction digits, an integer's range, a byte string's length. The server
  * checks the same on every write (422 {@code invalid-request}); this check gives the same answer
  * ({@link OliviaDbException.InvalidRequestException}, with {@link OliviaDbException#field()}) without the
@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  */
 final class Limits {
     private static final Pattern TYPE =
-            Pattern.compile("(string|bytes)\\((\\d+)(?:,[^)]*)?\\)|decimal\\((\\d+),(\\d+)\\)|(u?)int(\\d+)");
+            Pattern.compile("(string|bytes)\\((\\d+)( chars)?(?:,.*)?\\)|decimal\\((\\d+),(\\d+)\\)|(u?)int(\\d+)");
 
     private Limits() {}
 
@@ -39,19 +39,20 @@ final class Limits {
         }
         String why = null;
         if ("string".equals(m.group(1)) && value instanceof String s) {
-            int bytes = s.getBytes(StandardCharsets.UTF_8).length;
-            int max = Integer.parseInt(m.group(2));
-            if (bytes > max) {
-                why = bytes + " bytes of UTF-8, at most " + max;
+            // a chars limit counts code points, not UTF-16 units (spec schema.md 4.17)
+            boolean chars = m.group(3) != null;
+            int size = chars ? s.codePointCount(0, s.length()) : s.getBytes(StandardCharsets.UTF_8).length;
+            if (size > Integer.parseInt(m.group(2))) {
+                why = size + (chars ? " characters" : " bytes of UTF-8") + ", at most " + m.group(2);
             }
         } else if ("bytes".equals(m.group(1)) && value instanceof byte[] b) {
             int n = Integer.parseInt(m.group(2));
             if (b.length != n) {
                 why = b.length + " bytes, bytes(" + n + ") wants " + n;
             }
-        } else if (m.group(3) != null && value instanceof BigDecimal d) {
-            int precision = Integer.parseInt(m.group(3));
-            int scale = Integer.parseInt(m.group(4));
+        } else if (m.group(4) != null && value instanceof BigDecimal d) {
+            int precision = Integer.parseInt(m.group(4));
+            int scale = Integer.parseInt(m.group(5));
             if (d.scale() > scale) {
                 why = "\"" + d.toPlainString() + "\" has more than " + scale + " fraction digits";
             } else {
@@ -61,9 +62,9 @@ final class Limits {
                     why = "\"" + d.toPlainString() + "\" has more than " + precision + " digits";
                 }
             }
-        } else if (m.group(6) != null && value instanceof Number n && !(value instanceof BigDecimal)) {
-            boolean unsigned = !m.group(5).isEmpty();
-            int bits = Integer.parseInt(m.group(6));
+        } else if (m.group(7) != null && value instanceof Number n && !(value instanceof BigDecimal)) {
+            boolean unsigned = !m.group(6).isEmpty();
+            int bits = Integer.parseInt(m.group(7));
             BigInteger v = n instanceof BigInteger bi ? bi : BigInteger.valueOf(n.longValue());
             if (unsigned && bits == 64 && n instanceof Long) {
                 return; // a Long carries an unsigned 64-bit value in its bit pattern
@@ -85,6 +86,9 @@ final class Limits {
             p.put("status", 422);
             p.put("detail", field + ": " + why);
             p.put("field", field);
+            if ("string".equals(m.group(1))) {
+                p.put("limit", Integer.parseInt(m.group(2)));
+            }
             p.put("retryable", false);
             throw OliviaDbException.of(422, p);
         }

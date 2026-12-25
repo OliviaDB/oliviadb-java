@@ -186,7 +186,12 @@ public class OliviaDbClientAutoConfiguration {
         } else if (StringUtils.hasText(d.getApiKey())) {
             b.apiKey(d.getApiKey());
         }
-        if (d.getCaFile() != null) {
+        if (StringUtils.hasText(d.getServerName())) {
+            b.serverName(d.getServerName());
+            if (d.getCaFile() != null) {
+                b.caFile(d.getCaFile());
+            }
+        } else if (d.getCaFile() != null) {
             b.sslContext(trusting(d.getCaFile()));
         }
         return b.build();

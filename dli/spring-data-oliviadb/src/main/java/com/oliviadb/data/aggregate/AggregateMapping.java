@@ -55,12 +55,18 @@ public final class AggregateMapping<M, ID> {
     boolean readVersionConfigured;
     BiConsumer<AggregateTemplate<?>, M> children;
     BiFunction<Db, ID, Db.TreeGet<M>> treeGet;
-    /** Only for a child mapping ({@link #child}): the parent's id type, the id's parent part, and the listing under a parent. */
+    /** Only for a child mapping ({@link #child}): the parent's id type, the id's parent part, and the listing and insert under a parent. */
     Class<?> parentType;
 
     Function<ID, ?> parentOf;
     BiFunction<AggregateTemplate<?>, Object, Db.ListReq<M>> listUnder;
     Function<Object, java.util.OptionalInt> grantUnder;
+    InsertUnder<M> insertUnder;
+
+    @FunctionalInterface
+    interface InsertUnder<M> {
+        void accept(AggregateTemplate<?> template, Object parent, M model);
+    }
 
     private <N, P extends CanGet & CanUpdate<?> & CanDelete & NodePath<M>, C extends CanList & CanPut & CollPath<M, N>>
             AggregateMapping(
@@ -145,12 +151,17 @@ public final class AggregateMapping<M, ID> {
         this.get = (db, value) -> db.get(key.apply(value));
         this.findMany = (t, values) -> t.getAll(values.stream().map(key).toList());
         this.list = t -> t.listing(all);
+        // A read-only mapping of a profile that shows a field only masked names the field and what
+        // to do instead: the stored value cannot be sent back, whatever the grants are.
+        List<String> masked = newNode == null ? maskedFields(all.type()) : List.of();
         this.put = (t, model) -> {
-            throw refused(modelType, "save of an existing entity", missing);
+            throw masked.isEmpty()
+                    ? refused(modelType, "save of an existing entity", missing)
+                    : refusedMasked(modelType, "save of an existing entity", masked);
         };
         if (newNode == null || !(all instanceof com.oliviadb.client.dsl.CanInsert)) {
             this.insert = (t, model) -> {
-                throw refused(modelType, "save", missing);
+                throw masked.isEmpty() ? refused(modelType, "save", missing) : refusedMasked(modelType, "save", masked);
             };
         } else {
             this.insert = (t, model) -> {
@@ -164,7 +175,13 @@ public final class AggregateMapping<M, ID> {
             };
         }
         this.delete = (t, value) -> {
-            throw refused(modelType, "delete", "the profile's delete grant");
+            throw masked.isEmpty()
+                    ? refused(modelType, "delete", "the profile's delete grant")
+                    : new UnsupportedOperationException(modelType.getSimpleName()
+                            + ": delete is not available: this repository is read-only, because the profile shows "
+                            + String.join(", ", masked)
+                            + " only masked. Delete with AggregateTemplate.delete(path), under the profile's delete"
+                            + " grant");
         };
         this.maxPageSize = all.grantLimit().isEmpty()
                 ? 1000
@@ -221,16 +238,17 @@ public final class AggregateMapping<M, ID> {
         this.put = (t, model) -> {
             throw refused(modelType, "save of an existing entity", "the profile's update grant");
         };
-        this.insert = (t, model) -> {
+        this.insertUnder = (t, parent, model) -> {
+            Assert.notNull(parent, "parent must not be null");
             if (children == null) {
                 refuseUnwrittenChildren(modelType, model);
             }
-            ID modelId = id.apply(model);
-            insertInto(t, collection.apply(parentOf.apply(modelId)), newNode.apply(model));
+            insertInto(t, collection.apply(parentType.cast(parent)), newNode.apply(model));
             if (children != null) {
                 children.accept(t, model);
             }
         };
+        this.insert = (t, model) -> insertUnder.accept(t, extractParent(model, id, parentOf), model);
         this.delete = (t, value) -> {
             throw refused(modelType, "delete", "the profile's delete grant");
         };
@@ -275,10 +293,49 @@ public final class AggregateMapping<M, ID> {
         return this;
     }
 
+    private <PID> PID extractParent(M model, Function<M, ID> idFn, Function<ID, PID> parentFn) {
+        ID modelId;
+        PID parent;
+        try {
+            modelId = idFn.apply(model);
+            parent = modelId == null ? null : parentFn.apply(modelId);
+        } catch (NullPointerException e) {
+            throw noParent(modelType, e);
+        }
+        if (parent == null) {
+            throw noParent(modelType, null);
+        }
+        return parent;
+    }
+
+    private static IllegalArgumentException noParent(Class<?> type, NullPointerException cause) {
+        return new IllegalArgumentException(
+                type.getSimpleName()
+                        + " has no parent (a model built in code has no path); pass the parent with"
+                        + " insert(parent, entity) or insertAll(parent, entities)",
+                cause);
+    }
+
+    /** The fields a read shows that a write cannot send back: those the profile masks. */
+    private static List<String> maskedFields(com.oliviadb.client.dsl.ModelType<?> type) {
+        return type.fields().keySet().stream()
+                .filter(f -> !type.writable().contains(f))
+                .toList();
+    }
+
+    private static UnsupportedOperationException refusedMasked(Class<?> type, String operation, List<String> masked) {
+        return new UnsupportedOperationException(type.getSimpleName() + ": " + operation
+                + " is not available: the profile shows " + String.join(", ", masked)
+                + " only masked, and a masked value cannot be saved back, so this repository is read-only. To change"
+                + " the other fields, update them with AggregateTemplate.update(path, patch), under the profile's"
+                + " update grant");
+    }
+
     private static UnsupportedOperationException refused(Class<?> type, String operation, String grant) {
         return new UnsupportedOperationException(type.getSimpleName() + ": " + operation
                 + " is not available: this repository was bound without " + grant
-                + " (a read-only or append-only mapping), so it is refused here instead of failing with 403");
+                + " (a read-only or append-only mapping; generated code is one where codegen --spring said why:"
+                + " a grant the profile lacks, or reads and inserts that differ), so it is refused here");
     }
 
     /**

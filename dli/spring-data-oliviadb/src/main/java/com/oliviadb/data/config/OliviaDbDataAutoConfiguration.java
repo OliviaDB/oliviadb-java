@@ -12,6 +12,7 @@ import com.oliviadb.spring.OliviaDbAutoConfiguration;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -22,6 +23,7 @@ import org.springframework.context.annotation.Bean;
  * the {@link OliviaDbTemplate}. Repositories come from {@code @EnableOliviaDbRepositories}.
  */
 @AutoConfiguration(after = OliviaDbAutoConfiguration.class)
+@ConditionalOnClass(name = "com.oliviadb.dli.OliviaDbSystem")
 @ConditionalOnBean(DliTemplate.class)
 @EnableConfigurationProperties(OliviaDbDataProperties.class)
 public class OliviaDbDataAutoConfiguration {

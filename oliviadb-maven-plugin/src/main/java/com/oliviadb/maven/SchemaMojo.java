@@ -103,12 +103,24 @@ public class SchemaMojo extends AbstractMojo {
             getLog().info("oliviadb schema: wrote " + outputFile);
             if (deployed != null) {
                 SchemaTools.Plan p = SchemaTools.plan(olv, deployed.toPath(), oliviadb);
+                List<String> refused = new ArrayList<>();
                 for (String l : p.text().split("\n")) {
-                    getLog().info("oliviadb schema plan: " + l);
+                    if (l.isEmpty()) {
+                        continue;
+                    }
+                    if (l.startsWith("REFUSED") || l.startsWith("plan refused")) {
+                        getLog().error("oliviadb schema plan: " + l);
+                        refused.add(l);
+                    } else if (l.startsWith("warn") || l.startsWith("warning")) {
+                        getLog().warn("oliviadb schema plan: " + l);
+                    } else {
+                        getLog().info("oliviadb schema plan: " + l);
+                    }
                 }
                 if (p.code() != 0) {
+                    String detail = refused.isEmpty() ? "" : ": " + String.join("; ", refused);
                     throw new MojoFailureException(
-                            "oliviadb schema plan refused the change (exit code " + p.code() + ")");
+                            "oliviadb schema plan refused the change (exit code " + p.code() + ")" + detail);
                 }
             }
             if (devDeployTarget != null) {

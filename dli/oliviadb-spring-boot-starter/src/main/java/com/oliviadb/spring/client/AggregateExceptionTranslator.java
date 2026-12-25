@@ -25,8 +25,8 @@ import org.springframework.dao.support.PersistenceExceptionTranslator;
  *   <li>404: {@link DataRetrievalFailureException};
  *   <li>409: {@link DuplicateKeyException}; one that a unique index refused is a {@link
  *       DuplicateIndexKeyException} with the index and the existing node's path;
- *   <li>412: {@link ConditionFailedException} for a failed {@code check}, else {@link
- *       OptimisticLockingFailureException} (a node changed since it was read);
+ *   <li>412: {@link ConditionFailedException} for a failed {@code check} or a {@code where} or {@code after}
+ *       condition, else {@link OptimisticLockingFailureException} (a node changed since it was read);
  *   <li>410 (a version older than the history kept): {@link OptimisticLockingFailureException}, the
  *       caller's copy is stale either way;
  *   <li>400, 413, 422: {@link InvalidDataAccessApiUsageException} (the request is wrong or too
@@ -74,7 +74,7 @@ public final class AggregateExceptionTranslator implements PersistenceExceptionT
                         ? new DuplicateIndexKeyException(message, e)
                         : new DuplicateKeyException(message, e);
             case 412 ->
-                failedCheck(e)
+                failedCheck(e) || e instanceof OliviaDbException.ConditionFailedException
                         ? new ConditionFailedException(
                                 what == null ? "a check of the transaction failed: " + e.getMessage() : message, e)
                         : new OptimisticLockingFailureException(

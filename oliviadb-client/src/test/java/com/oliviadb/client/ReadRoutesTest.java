@@ -4,9 +4,19 @@ package com.oliviadb.client;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.oliviadb.client.dsl.V2Db;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -18,6 +28,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 class ReadRoutesTest {
     /** The {@code POST} routes of the API description that change something. */
     static final List<String> WRITES = List.of(
+            "/mcp",
             "/v1/admin/aggregates/erase",
             "/v1/admin/aggregates:erase",
             "/v1/admin/bulk/load",
@@ -48,7 +59,10 @@ class ReadRoutesTest {
             "/v1/swarm/heartbeat",
             "/v1/swarm/release",
             "/v1/txn",
-            "/v1/watches");
+            "/v1/watches",
+            "/v1/feedback/",
+            "/v1/memories/",
+            "/v3/memories/add/");
 
     static final List<String> READS = List.of(
             "/v1/admin/subjects/export",
@@ -69,7 +83,11 @@ class ReadRoutesTest {
             "/v1/state/list",
             "/v1/state/namespaces",
             "/v1/state/search",
-            "/v1/vector-search/doc_vec");
+            "/v1/vector-search/doc_vec",
+            "/v2/memories/",
+            "/v2/memories/search/",
+            "/v3/memories/",
+            "/v3/memories/search/");
 
     /** A route template with its {@code {name}} segments filled in. */
     private static String concrete(String template) {
@@ -107,6 +125,96 @@ class ReadRoutesTest {
                             template + ": a read in retrySafe or a write here, never both");
                 }
             });
+        }
+    }
+
+    /** OliviaDB/oliviadb#969 for the typed reads of API 2: one node drops the request, the other answers. */
+    @Test
+    void theReadsOfApi2AreSentAgain() throws Exception {
+        com.oliviadb.client.v2.NodeKey key = new com.oliviadb.client.v2.NodeKey() {
+            @Override
+            public String tpath() {
+                return "Customer";
+            }
+
+            @Override
+            public com.fasterxml.jackson.databind.node.ObjectNode toWire() {
+                return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                        .objectNode()
+                        .put("id", "1");
+            }
+        };
+        Function<JsonNode, JsonNode> read = v -> v;
+        Map<String, Consumer<V2Db>> calls = Map.of(
+                "get", db -> db.get(read, key),
+                "getVersioned", db -> db.getVersioned(read, key),
+                "getMany", db -> db.getMany(read, List.of(List.of(key))),
+                "lookup", db -> db.lookup(read, "by_id", "1"),
+                "outcome", db -> db.outcome("h"));
+        for (var call : calls.entrySet()) {
+            var down = new AtomicInteger();
+            var up = new AtomicInteger();
+            try (var a = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+                var drop = new Thread(() -> drop(a, down));
+                drop.setDaemon(true);
+                drop.start();
+                HttpServer b = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+                b.createContext("/", x -> {
+                    x.getRequestBody().readAllBytes();
+                    boolean caps = x.getRequestURI().getPath().equals("/v1/capabilities");
+                    if (!caps) {
+                        up.incrementAndGet();
+                    }
+                    byte[] body = "{\"features\":[\"txn.id\"]}".getBytes(StandardCharsets.UTF_8);
+                    x.sendResponseHeaders(200, body.length);
+                    x.getResponseBody().write(body);
+                    x.close();
+                });
+                b.start();
+                try (var c = OliviaDbClient.builder(List.of(
+                                URI.create("http://127.0.0.1:" + a.getLocalPort()),
+                                URI.create("http://127.0.0.1:" + b.getAddress().getPort())))
+                        .apiKey("k")
+                        .build()) {
+                    try {
+                        call.getValue().accept(new V2Db(c));
+                    } catch (OliviaDbException e) {
+                        assertFalse(e.type().contains("outcome-unknown"), call.getKey());
+                    } catch (RuntimeException e) {
+                        // The stand-in answer has no members of the real one.
+                    }
+                    assertEquals(1, up.get(), call.getKey());
+                } finally {
+                    b.stop(0);
+                }
+            }
+        }
+    }
+
+    /** A node that takes each request and ends the connection without an answer; capabilities it answers. */
+    private static void drop(ServerSocket server, AtomicInteger seen) {
+        while (true) {
+            try (var s = server.accept()) {
+                var in = s.getInputStream();
+                var head = new StringBuilder();
+                for (int ch = in.read(); ch >= 0 && !head.toString().endsWith("\r\n\r\n"); ) {
+                    head.append((char) ch);
+                    if (!head.toString().endsWith("\r\n\r\n")) {
+                        ch = in.read();
+                    }
+                }
+                if (head.toString().contains("/v1/capabilities")) {
+                    var body = "{\"features\":[\"txn.id\"]}";
+                    s.getOutputStream()
+                            .write(("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: " + body.length()
+                                            + "\r\n\r\n" + body)
+                                    .getBytes(StandardCharsets.UTF_8));
+                } else {
+                    seen.incrementAndGet();
+                }
+            } catch (IOException e) {
+                return;
+            }
         }
     }
 }

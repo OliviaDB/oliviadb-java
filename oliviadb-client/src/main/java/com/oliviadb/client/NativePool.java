@@ -11,6 +11,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Consumer;
@@ -50,7 +51,12 @@ public final class NativePool implements NativeTransport {
     private final AtomicInteger next = new AtomicInteger();
     private volatile boolean closed;
     private volatile long backoffInitialNanos = Duration.ofMillis(50).toNanos();
-    private volatile long backoffMaxNanos = Duration.ofSeconds(2).toNanos();
+    private volatile long backoffMaxNanos = Duration.ofSeconds(1).toNanos();
+    private volatile long retryForNanos = Duration.ofSeconds(15).toNanos();
+    private volatile int retries = 3;
+    private volatile Duration requestTimeout;
+    private volatile int nodes = 1;
+    private volatile java.util.function.IntConsumer advance = node -> {};
     private final List<Consumer<ReconnectEvent>> reconnectHooks = new CopyOnWriteArrayList<>();
     private final List<Consumer<RetryEvent>> retryHooks = new CopyOnWriteArrayList<>();
     /** Consecutive failed connects; 0 after a success. */
@@ -97,6 +103,26 @@ public final class NativePool implements NativeTransport {
     }
 
     /** The wait before a connect that follows {@code failed} failed ones. */
+    /**
+     * How long and how often a request that did not reach the server (or a read, or a keyed write,
+     * that got no answer) is tried again: until both {@code retryFor} (default 15 s) and
+     * {@code retries} rounds over the nodes (default 3) are used up.
+     */
+    public NativePool retry(Duration retryFor, int retries) {
+        if (retryFor.isNegative() || retries < 0) {
+            throw new IllegalArgumentException("retryFor and retries are not negative");
+        }
+        this.retryForNanos = retryFor.toNanos();
+        this.retries = retries;
+        return this;
+    }
+
+    /** The timeout of each request ({@link NativeClient#timeout}), for the connections made from now on. */
+    public NativePool timeout(Duration d) {
+        this.requestTimeout = d;
+        return this;
+    }
+
     private Duration delayAfter(int failed) {
         if (failed == 0) {
             return Duration.ZERO;
@@ -153,9 +179,8 @@ public final class NativePool implements NativeTransport {
      */
     public static NativePool tcp(
             List<String> nodes, String scheme, String credential, int size, java.time.Duration connectTimeout) {
-        return of(
-                inOrder(nodes, hp -> NativeClient.connectTcp(host(hp), port(hp), scheme, credential, connectTimeout)),
-                size);
+        return ofNodes(
+                nodes, hp -> NativeClient.connectTcp(host(hp), port(hp), scheme, credential, connectTimeout), size);
     }
 
     /** As {@link #tcp}, over TLS ({@link NativeClient#connectTls(String, int, NativeClient.TlsOptions, String, String)}). */
@@ -172,10 +197,17 @@ public final class NativePool implements NativeTransport {
             String credential,
             int size,
             java.time.Duration connectTimeout) {
-        return of(
-                inOrder(
-                        nodes,
-                        hp -> NativeClient.connectTls(host(hp), port(hp), tls, scheme, credential, connectTimeout)),
+        try {
+            // A CA file that is not there is a configuration error: said now, and read again at each connect.
+            tls.factory();
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalArgumentException("TLS: " + e.getMessage(), e);
+        } catch (java.io.IOException e) {
+            throw new UncheckedIOException(e.getMessage(), e);
+        }
+        return ofNodes(
+                nodes,
+                hp -> NativeClient.connectTls(host(hp), port(hp), tls, scheme, credential, connectTimeout),
                 size);
     }
 
@@ -193,30 +225,38 @@ public final class NativePool implements NativeTransport {
     }
 
     /** A connector that tries the nodes in order, starting with the one that worked last. */
-    private static Supplier<NativeClient> inOrder(List<String> nodes, Function<String, NativeClient> connect) {
+    private static NativePool ofNodes(List<String> nodes, Function<String, NativeClient> connect, int size) {
         if (nodes.isEmpty()) {
             throw new IllegalArgumentException("no nodes");
         }
         List<String> ns = List.copyOf(nodes);
         AtomicInteger good = new AtomicInteger();
-        return () -> {
+        Supplier<NativeClient> inOrder = () -> {
             RuntimeException last = null;
+            RuntimeException settled = null; // spec 2.1: stays the answer after one pass
             int start = good.get();
             for (int k = 0; k < ns.size(); k++) {
-                int i = (start + k) % ns.size();
+                int i = Math.floorMod(start + k, ns.size());
                 try {
                     NativeClient c = connect.apply(ns.get(i));
+                    c.node = i;
                     good.set(i);
                     return c;
                 } catch (UncheckedIOException | OliviaDbException e) {
                     last = e;
+                    if (e instanceof OliviaDbException x && !x.retryable()) {
+                        settled = e;
+                    }
                 }
             }
-            throw last;
+            throw settled != null ? settled : last;
         };
+        var pool = new NativePool(inOrder, size);
+        pool.nodes = ns.size();
+        pool.advance = node -> good.set((node + 1) % ns.size());
+        return pool;
     }
 
-    /** How long a retry waits for the connection of a refusal to end, see {@link #call}. */
     private static final long REFUSAL_GRACE_MS = 100;
 
     /**
@@ -266,7 +306,7 @@ public final class NativePool implements NativeTransport {
     }
 
     private static OliviaDbException poolClosed() {
-        return OliviaDbException.unavailable("the pool is closed", null);
+        return OliviaDbException.unavailableClosed("the pool is closed", null);
     }
 
     private void connect(CompletableFuture<NativeClient> attempt, int slot) {
@@ -290,6 +330,9 @@ public final class NativePool implements NativeTransport {
             NativeClient client;
             try {
                 client = Objects.requireNonNull(connector.get(), "connector returned no connection");
+                if (requestTimeout != null) {
+                    client.timeout(requestTimeout);
+                }
             } catch (RuntimeException e) {
                 if (!closed) {
                     failures.incrementAndGet();
@@ -317,7 +360,12 @@ public final class NativePool implements NativeTransport {
         } catch (OliviaDbException.UnavailableException e) {
             Throwable io = e.getCause();
             attempt.completeExceptionally(
-                    io == null ? e : OliviaDbException.unavailable("no connection: " + io.getMessage(), io));
+                    io == null || !e.retryable()
+                            ? e
+                            : OliviaDbException.unavailable(
+                                    "no connection: "
+                                            + e.problem().path("detail").asText(),
+                                    io));
         } catch (RuntimeException | Error e) {
             attempt.completeExceptionally(e);
         }
@@ -347,50 +395,49 @@ public final class NativePool implements NativeTransport {
 
     /** One request, sent again once on a new connection when the failure says it could not have been applied. */
     private <T> T call(Function<NativeClient, T> request) {
+        return call(request, false);
+    }
+
+    /** One call with its retries; {@code keyed}: a write under an idempotency key. */
+    private <T> T call(Function<NativeClient, T> request, boolean keyed) {
+        var tries = new Tries(keyed);
         int i = Math.floorMod(next.getAndIncrement(), slots.length());
-        NativeClient c = connection(i);
-        try {
-            return request.apply(c);
-        } catch (OliviaDbException.UnavailableException e) {
-            // Unavailable: a write never left, or a read got no answer (the client's own errors,
-            // marked retryable), or a refusal the server marked retryable. A refusal without that
-            // mark (503, retryable false) was answered: it is thrown even when the server then
-            // closed the connection. A refusal the server marked retryable goes again at once (the
-            // reader may not have seen the connection end yet); an error of the client's own goes
-            // again on a new connection only when the connection ended; a timeout on a live
-            // connection is not retried.
-            if (!e.retryable() || !(e.answered() || c.isClosed())) {
-                throw e;
+        while (true) {
+            NativeClient c = null;
+            try {
+                c = connection(i);
+                return request.apply(c);
+            } catch (OliviaDbException e) {
+                long delay = tries.failed(e, c, i);
+                try {
+                    TimeUnit.MILLISECONDS.sleep(delay);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
             }
-            if (!retryHooks.isEmpty()) {
-                tell(retryHooks, new RetryEvent(e));
-            }
-            if (e.answered()) {
-                // The server may close the connection right after its refusal and the reader may
-                // not have seen that yet: sending the request again on it would be lost with the
-                // connection (outcome unknown). Give the end a moment to show; a connection that
-                // stays open is used again.
-                c.awaitClosed(REFUSAL_GRACE_MS);
-            }
-            return request.apply(connection(i));
         }
     }
 
     private <T> CompletableFuture<T> callAsync(Function<NativeClient, CompletableFuture<T>> request) {
+        return callAsync(request, false);
+    }
+
+    private <T> CompletableFuture<T> callAsync(Function<NativeClient, CompletableFuture<T>> request, boolean keyed) {
         var result = new CompletableFuture<T>();
         int i = Math.floorMod(next.getAndIncrement(), slots.length());
-        callAsync(result, i, request, true);
+        callAsync(result, i, request, new Tries(keyed));
         return result;
     }
 
     private <T> void callAsync(
-            CompletableFuture<T> result, int i, Function<NativeClient, CompletableFuture<T>> request, boolean retry) {
+            CompletableFuture<T> result, int i, Function<NativeClient, CompletableFuture<T>> request, Tries tries) {
         connectionAsync(i).whenCompleteAsync((client, connectFailure) -> {
             if (result.isDone()) {
                 return;
             }
             if (connectFailure != null) {
-                result.completeExceptionally(com.oliviadb.client.internal.Async.cause(connectFailure));
+                again(result, i, request, tries, null, com.oliviadb.client.internal.Async.cause(connectFailure));
                 return;
             }
             try {
@@ -400,32 +447,99 @@ public final class NativePool implements NativeTransport {
                     if (result.isDone()) {
                         return;
                     }
-                    var cause = com.oliviadb.client.internal.Async.cause(failure);
-                    if (retry
-                            && cause instanceof OliviaDbException.UnavailableException e
-                            && e.retryable()
-                            && (e.answered() || client.isClosed())) {
-                        if (!retryHooks.isEmpty()) {
-                            tell(retryHooks, new RetryEvent(e));
-                        }
-                        if (e.answered() && !client.isClosed()) {
-                            com.oliviadb.client.internal.Async.SOCKET_IO.execute(() -> {
-                                client.awaitClosed(REFUSAL_GRACE_MS);
-                                callAsync(result, i, request, false);
-                            });
-                        } else {
-                            callAsync(result, i, request, false);
-                        }
-                    } else if (failure != null) {
-                        result.completeExceptionally(cause);
+                    if (failure != null) {
+                        again(result, i, request, tries, client, com.oliviadb.client.internal.Async.cause(failure));
                     } else {
                         result.complete(v);
                     }
                 });
             } catch (RuntimeException e) {
-                result.completeExceptionally(e);
+                again(result, i, request, tries, client, e);
             }
         });
+    }
+
+    private <T> void again(
+            CompletableFuture<T> result,
+            int i,
+            Function<NativeClient, CompletableFuture<T>> request,
+            Tries tries,
+            NativeClient client,
+            Throwable failure) {
+        if (!(failure instanceof OliviaDbException e)) {
+            result.completeExceptionally(failure);
+            return;
+        }
+        // Off the connection's reader thread: what follows may wait.
+        com.oliviadb.client.internal.Async.SOCKET_IO.execute(() -> {
+            try {
+                long delay = tries.failed(e, client, i);
+                CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS)
+                        .execute(() -> callAsync(result, i, request, tries));
+            } catch (RuntimeException last) {
+                result.completeExceptionally(last);
+            }
+        });
+    }
+
+    /** The retries of one call. */
+    private final class Tries {
+        private final boolean keyed;
+        private final long deadline = System.nanoTime() + retryForNanos;
+        private int attempt;
+        /** A keyed write whose answer was lost: what the call ends with if no later attempt is answered. */
+        private OliviaDbException unknown;
+
+        Tries(boolean keyed) {
+            this.keyed = keyed;
+        }
+
+        /** The pause before the next attempt; throws what the call ends with when there is none. */
+        long failed(OliviaDbException e, NativeClient c, int slot) {
+            boolean lost = keyed && e instanceof OliviaDbException.OutcomeUnknownException;
+            // A connection that ended takes a new one; a refusal is sent again only where the server
+            // marked it retryable.
+            boolean refused = e instanceof OliviaDbException.UnavailableException
+                    && (e.retryable() || e instanceof OliviaDbException.ConnectionClosedException);
+            if (!(lost || refused) || closed) {
+                throw unknown != null && e instanceof OliviaDbException.UnavailableException ? unknown : e;
+            }
+            if (lost) {
+                unknown = e;
+            }
+            attempt++;
+            if (attempt > retries * nodes && System.nanoTime() - deadline >= 0) {
+                throw unknown != null ? unknown : e;
+            }
+            if (!retryHooks.isEmpty() && e instanceof OliviaDbException.UnavailableException u) {
+                tell(retryHooks, new RetryEvent(u));
+            }
+            if (c != null) {
+                if (e instanceof OliviaDbException.UnavailableException u && u.answered()) {
+                    // The server may close the connection right after its refusal and the reader may
+                    // not have seen that yet: sending the request again on it would be lost with the
+                    // connection (outcome unknown). Give the end a moment to show.
+                    c.awaitClosed(REFUSAL_GRACE_MS);
+                }
+                if (nodes > 1) {
+                    leave(slot, c);
+                }
+            }
+            return attempt % nodes == 0 ? Math.min(1000L, 200L * attempt) : 0;
+        }
+    }
+
+    /** Takes a connection to a node that refuses or says nothing out of the pool: the next node's turn. */
+    private void leave(int slot, NativeClient c) {
+        var held = slots.get(slot);
+        advance.accept(c.node);
+        if (held != null && connected(held) == c && slots.compareAndSet(slot, held, null)) {
+            c.closeWhenIdle();
+        }
+    }
+
+    private static boolean keyed(JsonNode body) {
+        return body != null && !body.path("idempotency_key").asText("").isEmpty();
     }
 
     @Override
@@ -449,7 +563,7 @@ public final class NativePool implements NativeTransport {
     @Override
     public CompletableFuture<NativeClient.Ack> txnAsync(JsonNode body) {
         JsonNode snapshot = body == null ? null : body.deepCopy();
-        return callAsync(c -> c.txnAsync(snapshot));
+        return callAsync(c -> c.txnAsync(snapshot), keyed(snapshot));
     }
 
     @Override
@@ -470,6 +584,21 @@ public final class NativePool implements NativeTransport {
     @Override
     public NativeClient.Ack write(String method, String path, JsonNode body) {
         return call(c -> c.write(method, path, body));
+    }
+
+    @Override
+    public NativeClient.Ack write(String method, String path, JsonNode body, String key) {
+        return call(c -> c.write(method, path, body, key), key != null && !key.isEmpty());
+    }
+
+    @Override
+    public NativeClient.Ack writeHandled(String method, String path, JsonNode body, String txnId) {
+        return call(c -> c.writeHandled(method, path, body, txnId));
+    }
+
+    /** As {@link NativeClient#outcome}. */
+    public JsonNode outcome(String txnId) {
+        return call(c -> c.outcome(txnId));
     }
 
     @Override
@@ -502,8 +631,13 @@ public final class NativePool implements NativeTransport {
     }
 
     @Override
+    public NativeClient.Ack vectorSearch(String index, JsonNode body) {
+        return call(c -> c.vectorSearch(index, body));
+    }
+
+    @Override
     public NativeClient.Ack txn(JsonNode body) {
-        return call(c -> c.txn(body));
+        return call(c -> c.txn(body), keyed(body));
     }
 
     @Override
@@ -533,6 +667,11 @@ public final class NativePool implements NativeTransport {
     @Override
     public NativeClient.Changes changes(List<String> paths, String from) {
         return call(c -> c.changes(paths, from));
+    }
+
+    @Override
+    public NativeClient.Changes changes(List<String> paths, String from, int buffer) {
+        return call(c -> c.changes(paths, from, buffer));
     }
 
     @Override

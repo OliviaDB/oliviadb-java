@@ -51,11 +51,26 @@ public interface NativeTransport extends AutoCloseable {
     /** A write ({@code POST}, {@code PUT}, {@code PATCH}, {@code DELETE}). */
     NativeClient.Ack write(String method, String path, JsonNode body);
 
+    /** A write under an idempotency key (parameter {@code idempotency-key}). */
+    default NativeClient.Ack write(String method, String path, JsonNode body, String key) {
+        throw new UnsupportedOperationException("this transport cannot send an idempotency key");
+    }
+
+    /** A write under a transaction handle (parameter {@code txn-id}, capability {@code txn.id}). */
+    default NativeClient.Ack writeHandled(String method, String path, JsonNode body, String txnId) {
+        throw new UnsupportedOperationException("this transport cannot send a transaction handle");
+    }
+
     /** A transaction. */
     NativeClient.Ack txn(JsonNode body);
 
     /** {@code POST /v1/aggregates:batchGet}: several nodes in one snapshot (a read). */
     NativeClient.Ack batchGet(JsonNode body);
+
+    /** {@code POST /v1/vector-search/{index}} (a read). A transport written before it has none. */
+    default NativeClient.Ack vectorSearch(String index, JsonNode body) {
+        throw new UnsupportedOperationException("vectorSearch");
+    }
 
     /**
      * Asynchronous requests. The built-in transports use native multiplexing; implementations
@@ -91,6 +106,15 @@ public interface NativeTransport extends AutoCloseable {
 
     /** The change stream's records as they come, until the returned stream is closed. */
     NativeClient.Changes changes(List<String> paths, String from);
+
+    /**
+     * As {@link #changes(List, String)}, holding at most {@code buffer} records that have not been
+     * taken (spec {@code sdk-dsl.md} 8). An implementation that does not override it keeps its own
+     * bound.
+     */
+    default NativeClient.Changes changes(List<String> paths, String from, int buffer) {
+        return changes(paths, from);
+    }
 
     /**
      * A cold change publisher with a bounded buffer (frames per subscription). Built-in clients

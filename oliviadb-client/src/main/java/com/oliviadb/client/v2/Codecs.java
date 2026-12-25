@@ -7,7 +7,6 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
@@ -98,14 +97,12 @@ public final class Codecs {
     public static final Codec<Instant> TIMESTAMP = new Fn<>(
             "timestamp",
             v -> {
-                try {
-                    if (v.isTextual()) {
-                        return OffsetDateTime.parse(
-                                        v.textValue().replace('t', 'T').replace('z', 'Z'))
-                                .toInstant();
+                // The one parser of the client: RFC 3339 5.6, with seconds; OffsetDateTime.parse took a time without.
+                if (v.isTextual()) {
+                    var t = com.oliviadb.client.dsl.Values.instant(v.textValue());
+                    if (t != null) {
+                        return t;
                     }
-                } catch (DateTimeParseException e) {
-                    // falls through to the refusal
                 }
                 throw bad("timestamp (RFC 3339 with an offset)", v);
             },

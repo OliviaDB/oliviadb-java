@@ -57,6 +57,8 @@ public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
         }
     }
 
+    private volatile boolean closed;
+
     private void read() {
         String id = "";
         String event = "message";
@@ -80,7 +82,15 @@ public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
                 }
             }
         } catch (RuntimeException e) {
-            // a closed or dropped connection ends the stream
+            if (!closed) {
+                // Not the end the server or the caller chose: open again from the last position.
+                queue.add(
+                        new Item(
+                                "",
+                                "error",
+                                "{\"type\":\"unavailable\",\"status\":503,\"retryable\":true,"
+                                        + "\"detail\":\"the change stream was dropped: open it again from the last position\"}"));
+            }
         }
         queue.add(END);
     }
@@ -141,6 +151,7 @@ public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
     /** Ends the stream. */
     @Override
     public void close() {
+        closed = true;
         lines.close();
     }
 }

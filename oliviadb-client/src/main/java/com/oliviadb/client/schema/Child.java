@@ -26,4 +26,7 @@ public @interface Child {
 
     /** No key: the children keep the order they were inserted in. */
     boolean ordered() default false;
+
+    /** {@code removed NAME}: fields gone on purpose (needed when the same change adds a field). */
+    String[] removed() default {};
 }

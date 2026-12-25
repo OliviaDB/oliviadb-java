@@ -30,8 +30,49 @@ class ProblemTest {
         assertInstanceOf(OliviaDbException.InvalidRequestException.class, OliviaDbException.of(422, json("{}")));
         assertInstanceOf(OliviaDbException.InvalidRequestException.class, OliviaDbException.of(400, json("{}")));
         assertInstanceOf(OliviaDbException.UnavailableException.class, OliviaDbException.of(503, json("{}")));
+        assertInstanceOf(OliviaDbException.RateLimitedException.class, OliviaDbException.of(429, json("{}")));
+        assertInstanceOf(OliviaDbException.TooLargeException.class, OliviaDbException.of(413, json("{}")));
+        assertInstanceOf(OliviaDbException.GoneException.class, OliviaDbException.of(410, json("{}")));
         assertEquals(
-                OliviaDbException.class, OliviaDbException.of(429, json("{}")).getClass());
+                OliviaDbException.class, OliviaDbException.of(500, json("{}")).getClass());
+    }
+
+    /** OliviaDB/oliviadb#326: a class per refusal, picked by the problem type and reason (spec native-protocol.md 4.11). */
+    @Test
+    void reasonAndTypePickTheRefusalClass() {
+        var base = "{\"type\":\"https://olivia-db.com/problems/";
+        assertInstanceOf(
+                OliviaDbException.DuplicateKeyException.class,
+                OliviaDbException.of(409, json(base + "conflict\",\"reason\":\"exists\"}")));
+        var u = OliviaDbException.of(
+                409,
+                json(
+                        base
+                                + "conflict\",\"reason\":\"unique-index\",\"index\":\"ix\",\"path\":\"A/2\",\"existing\":\"A/1\"}"));
+        assertInstanceOf(OliviaDbException.UniqueViolationException.class, u);
+        assertEquals("A/2", u.path().orElseThrow());
+        assertEquals("A/1", u.existing().orElseThrow());
+        assertInstanceOf(
+                OliviaDbException.ReferencedException.class,
+                OliviaDbException.of(409, json(base + "conflict\",\"reason\":\"referenced\"}")));
+        assertInstanceOf(
+                OliviaDbException.IdempotencyConflictException.class,
+                OliviaDbException.of(409, json(base + "idempotency-conflict\"}")));
+        var c = OliviaDbException.of(
+                412,
+                json(base + "condition-failed\",\"condition_name\":\"open\",\"phase\":\"where\",\"path\":\"A/1\"}"));
+        assertInstanceOf(OliviaDbException.ConditionFailedException.class, c);
+        assertEquals("open", c.conditionName().orElseThrow());
+        assertEquals("where", c.phase().orElseThrow());
+        assertInstanceOf(
+                OliviaDbException.StaleRecordException.class,
+                OliviaDbException.of(412, json(base + "precondition-failed\",\"reason\":\"changed\"}")));
+        assertInstanceOf(
+                OliviaDbException.NotYetVisibleException.class,
+                OliviaDbException.of(412, json(base + "not-yet-visible\"}")));
+        assertEquals(
+                OliviaDbException.PreconditionFailedException.class,
+                OliviaDbException.of(412, json(base + "precondition-failed\"}")).getClass());
     }
 
     @Test
@@ -98,5 +139,18 @@ class ProblemTest {
         assertEquals("customer", e.field().orElseThrow());
         assertEquals("Customer/NOPE", e.target().orElseThrow());
         assertTrue(e.index().isEmpty());
+    }
+
+    /** Spec sdk-dsl.md 8: a 410 of a change stream that names {@code position-expired}. */
+    @org.junit.jupiter.api.Test
+    void aPositionThatExpiredNamesBothPositions() throws Exception {
+        var e = OliviaDbException.of(
+                410,
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree("{\"status\":410,\"reason\":\"position-expired\",\"position\":\"agg_1\","
+                                + "\"oldest_position\":\"agg_9\"}"));
+        var x = org.junit.jupiter.api.Assertions.assertInstanceOf(OliviaDbException.PositionExpiredException.class, e);
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Optional.of("agg_1"), x.position());
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Optional.of("agg_9"), x.oldestPosition());
     }
 }

@@ -25,6 +25,28 @@ public final class Position {
         return new Position("after", ordinal);
     }
 
+    /**
+     * Before the twin {@code id} names by its ordinal (its stable identity, as {@code twinId()} of a
+     * node read or of an insert gives it).
+     *
+     * @throws IllegalArgumentException for {@link Twin#at}, which names no one twin
+     */
+    public static Position before(Twin id) {
+        return new Position("before", ordinalOf(id));
+    }
+
+    /** As {@link #before(Twin)}, after it. */
+    public static Position after(Twin id) {
+        return new Position("after", ordinalOf(id));
+    }
+
+    private static String ordinalOf(Twin id) {
+        if (!id.suffix().startsWith("~")) {
+            throw new IllegalArgumentException("a position is given by a twin's ordinal, not by " + id);
+        }
+        return id.suffix().substring(1);
+    }
+
     /** The request's {@code position} for a new twin whose level is {@code level}; null for last. */
     JsonNode json(String level) {
         JsonNodeFactory f = JsonNodeFactory.instance;

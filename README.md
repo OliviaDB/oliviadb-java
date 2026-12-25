@@ -27,11 +27,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.6.13` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.7.0` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.6.13
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.7.0
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -57,7 +57,7 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.6.13.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.7.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
@@ -122,10 +122,9 @@ normally; `Bound.value()` then throws `OliviaDbException.OutcomeUnknownException
 to be sent again). A typed path must name its type, and a write cannot address an ordered child by
 position (`Twin.at(n)`): both are refused with `IllegalArgumentException`; give `Twin.ord(...)`.
 
-A watch is a batch of changes over HTTP and a stream over the native protocol, and the generated
-classes keep them apart: `BankHttpDb.watch(..).send()` and `BankNativeDb.watch(..).stream()` (both
-generated for a profile that grants a watch). `watch(..).send()` over a native connection does not
-compile.
+`watch(..).stream()` is the change stream, the same on `BankHttpDb` and `BankNativeDb` (both
+generated for a profile that grants a watch); over HTTP `watch(..).send()` also reads one batch,
+which does not compile over a native connection.
 
 Over the native protocol, a service that outlives server restarts takes a pool instead of one
 connection: it opens connections when requests need them, replaces one that ended, tries the
@@ -162,7 +161,7 @@ model read back, so `@RequestBody Customer` works. The module is found by `findA
 Typed listings support lazy snapshot iteration (`all()` and `stream()`). An open native
 watch supports for-each and a stream view. See [listing and watching](oliviadb-client/README.md#listing-and-watching).
 
-A change stream waits for the server's acknowledgement: `NativeClient.changes` and `OliviaDbClient.changeStream` return after it, and the typed `NativeDb.watch(..).stream()` has `startPosition()` and `startConfirmed()`. Against a server older than 0.6.1 the start is unconfirmed (no position, `start_confirmed` false) and the stream behaves as before; the [typed clients page](https://docs.olivia-db.com/latest/typed-clients/) has the same for the four clients.
+A change stream waits for the server's acknowledgement: `NativeClient.changes` and `OliviaDbClient.changeStream` return after it, and the typed `watch(..).stream()` has `startPosition()` and `startConfirmed()`. Against a server older than 0.6 the start is unconfirmed (no position, `start_confirmed` false) and the stream behaves as before; the [typed clients page](https://docs.olivia-db.com/latest/typed-clients/) has the same for the four clients.
 
 A listing takes `ListReq.descending()` (reverse key order), `ListReq.from(parts)` (inclusive start key) and `ListReq.after(Cursor)` with `Page.cursor()`. A server certificate the client does not trust is an `UnavailableException`: the request did not reach the server, not retryable.
 
@@ -171,12 +170,16 @@ A listing takes `ListReq.descending()` (reverse key order), `ListReq.from(parts)
 | Directory | What | Licence |
 |---|---|---|
 | `oliviadb-client/` | `com.olivia-db:oliviadb-client`, the client of OliviaDB's network API (memory, paths, agent state, native aggregates, change streams; failover over a list of nodes) | Apache-2.0 (`LICENSE`) |
+| `oliviadb-embedded/` | `com.olivia-db:oliviadb-embedded`, the aggregate engine in the JVM (`Embedded`, `EmbeddedClient`) for tests and tools with no server process ([its README](oliviadb-embedded/README.md)) | Apache-2.0 (`LICENSE`) |
+| `oliviadb-testcontainers/` | `com.olivia-db:oliviadb-testcontainers`, `OliviaDbContainer` (Testcontainers 2) and `OliviaDbServer` (ephemeral server process, no Docker) | Apache-2.0 (`LICENSE`) |
+| `oliviadb-maven-plugin/` | `com.olivia-db:oliviadb-maven-plugin`, Maven code-generation plugin for `.olv` schemas (`oliviadb:generate`) | Apache-2.0 (`LICENSE`) |
+| `oliviadb-otel/` | `com.olivia-db:oliviadb-otel`, OpenTelemetry tracing and metrics integration for `OliviaDbClient` and `NativeClient` | Apache-2.0 (`LICENSE`) |
 | `oliviadb-liquibase/` | `com.olivia-db:oliviadb-liquibase`, [Liquibase extension](oliviadb-liquibase/README.md) for `.olv` schema versioning (`deploySchema`), guarded backfills (`backfillField`), and changelog lock/history in OliviaDB agent state | Apache-2.0 (`LICENSE`) |
 | `oliviadb-flyway/` | `com.olivia-db:oliviadb-flyway`, [Flyway migrations](oliviadb-flyway/README.md): `DeploySchemaMigration` (plan first, breaking changes refused) and `BackfillMigration` (guarded, resumable); Flyway's history stays in its JDBC database | Apache-2.0 (`LICENSE`) |
-| `oliviadb-kafka-connect/` | `com.olivia-db:oliviadb-kafka-connect`, a [Kafka Connect sink connector](oliviadb-kafka-connect/README.md) that writes the records of topics into aggregates (whole-node `PUT`, delete on tombstone or marker field) | Apache-2.0 (`LICENSE`) |
+| `oliviadb-kafka-connect/` | `com.olivia-db:oliviadb-kafka-connect`, [Kafka Connect sink and source connectors](oliviadb-kafka-connect/README.md): `OliviaDbSinkConnector` writes topic records into aggregates (`PUT`, delete on tombstone or marker) and `OliviaDbSourceConnector` publishes the change stream to Kafka topics | Apache-2.0 (`LICENSE`) |
 | `adapters/langchain4j/`, `adapters/spring-ai/` | LangChain4j and Spring AI memory backed by OliviaDB | Apache-2.0 |
-| `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, the Spring Boot starter and its test support, [Spring Data for typed aggregates and DL/I](dli/spring-data-oliviadb/README.md), the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
-| `docs/` | `java.md` (DL/I API, starter, mapping), `spring-data.md` | as the part they describe |
+| `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, `oliviadb-cobol4j`, the Spring Boot starter and its test support, [Spring Data for typed aggregates and DL/I](dli/spring-data-oliviadb/README.md), the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
+| `docs/` | `java.md` (DL/I API, starter, mapping), `spring-data.md`, `spring-aggregates.md`, `spring-boot-versions.md` | as the part they describe |
 
 Everything in this repository is Apache-2.0 (`LICENSE`); `dli/` binds to the DL/I native library of the OliviaDB core, which is Apache-2.0 too. The published jar `com.olivia-db:oliviadb-dli` contains that native library and is `Apache-2.0` as a whole ([its README](dli/oliviadb-dli/README.md)). OliviaDB Enterprise is a separate commercial product; the name "OliviaDB" is not licensed by Apache-2.0 (the core's `TRADEMARKS.md`).
 
@@ -190,17 +193,17 @@ native library (`oliviadb_dli.h`, ABI version checked at load). `COMPATIBILITY.m
 `com.olivia-db:oliviadb-testcontainers` has `OliviaDbContainer`, a Testcontainers 2 module: the server with your
 schema and keys, a client of each protocol per principal, `restartWith`, `cli`, restart-free `freshTenant`,
 NDJSON fixtures and a Spring Boot `@ServiceConnection`. Three ways to a server in a test (the core's
-[testing page](https://olivia-db.com/testing/) has the details):
+[testing page](https://docs.olivia-db.com/latest/testing/) has the details):
 
 ```java
 // 1. A container: data survives restartWith(...), for tests of a schema's evolution.
-@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.13")
+@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.0")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of());
 
 // 2. An ephemeral container (server 0.5.0 or newer): the same, with the store in a temporary directory,
 //    no syncs, thrown away when the server ends. restartWith is refused.
-@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.6.13")
+@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.0")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of())
         .ephemeral();
@@ -211,10 +214,11 @@ ports or names gives them: `.withPorts(21100, 21101)` (HTTP, native; on 127.0.0.
 to pick both from a range, and `.withName("ledger-it-1")` (`docker create --name`). Call them before the container
 starts.
 
-3. **In process:** Java has no embedded mode for aggregates (the aggregates' engine is the server's, in Rust; only
-   the DL/I engine is embedded, through `oliviadb-dli`). The in-process mode is the Rust crate
-   `oliviadb-embedded`; for Java use the ephemeral container, or run the release's `oliviadb-server --config
-   FILE --ephemeral` (`"dir": ":memory:"`) from the test's setup, which needs no Docker.
+3. **In process (no server, no Docker):** `com.olivia-db:oliviadb-embedded` runs the aggregate engine
+   directly in the JVM (`Embedded.open(schema)`, `store.freshTenant("teller")`, passed to generated
+   `new LedgerDb(embeddedClient)`; see [oliviadb-embedded/README.md](oliviadb-embedded/README.md)).
+   When a change stream or agent memory/state is also needed without Docker, use `OliviaDbServer`
+   from `oliviadb-testcontainers` against the release `oliviadb-server` binary.
 
 ## Checks
 

@@ -40,6 +40,7 @@ class TypedRequestsTest {
 
     private HttpDb db(Function<String, String> answer) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
         server.createContext("/", x -> {
             asked.set(x.getRequestURI().toString());
             method.set(x.getRequestMethod());
@@ -663,17 +664,14 @@ class TypedRequestsTest {
 
     @Test
     void aTransactionReturnsItsValueAndEveryOperationsPath() throws Exception {
-        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
         server.createContext("/", x -> {
             x.getRequestBody().readAllBytes();
-            boolean first = calls.incrementAndGet() == 1;
-            byte[] b = (first
-                            ? "{\"type\":\"https://olivia-db.com/problems/precondition-failed\",\"detail\":\"changed\"}"
-                            : "{\"version\":12,\"results\":[{\"op\":\"insert\",\"path\":\"Customer/C1/Note/~02\"},"
-                                    + "{\"op\":\"update\",\"path\":\"Customer/C1\"}]}")
+            byte[] b = ("{\"version\":12,\"results\":[{\"op\":\"insert\",\"path\":\"Customer/C1/Note/~02\"},"
+                            + "{\"op\":\"update\",\"path\":\"Customer/C1\"}]}")
                     .getBytes(StandardCharsets.UTF_8);
-            x.sendResponseHeaders(first ? 412 : 200, b.length);
+            x.sendResponseHeaders(200, b.length);
             x.getResponseBody().write(b);
             x.close();
         });
@@ -685,12 +683,11 @@ class TypedRequestsTest {
         java.util.concurrent.atomic.AtomicInteger runs = new java.util.concurrent.atomic.AtomicInteger();
         Written.Done<String> done = db.txnValueAsync(t -> {
                     int run = runs.incrementAndGet();
-                    // A version read afresh by each run (the same request again is not sent, #262).
                     t.unchangedSince(new AccountPath(Path.root("Account").key("A-1")), 9 + run);
                     return "run " + run;
                 })
                 .get(5, java.util.concurrent.TimeUnit.SECONDS);
-        assertEquals("run 2", done.value(), "the value of the run that was sent");
+        assertEquals("run 1", done.value(), "the value of the run that was sent");
         assertEquals(12, done.written().version());
         assertEquals(2, done.written().results().size());
         assertEquals("02", done.written().results().get(0).ordinal());
@@ -703,6 +700,7 @@ class TypedRequestsTest {
     void aCommittedTransactionWhoseResultsWereLeftOutSaysSoAndIsNotSentAgain() throws Exception {
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        com.oliviadb.client.TestServers.noCapabilities(server);
         server.createContext("/", x -> {
             x.getRequestBody().readAllBytes();
             calls.incrementAndGet();

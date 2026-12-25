@@ -8,6 +8,10 @@ Hierarchic records as aggregates, with Spring Data repositories. Module `spring-
 (`com.olivia-db:spring-data-oliviadb`, with `oliviadb-spring-boot-starter`); the full description is in
 [java.md](java.md#spring-data-oliviadb).
 
+Add `com.olivia-db:oliviadb-dli-mapping` (the same version) yourself: it brings the DL/I system with its native
+libraries, and the module depends on it only optionally, so that an application with typed aggregates alone does not
+ship them.
+
 ```java
 @Segment(name = "CUST", database = "BANKDB", length = 30)
 record Customer(@Key @Field(name = "CNO", offset = 0, length = 6) String number,

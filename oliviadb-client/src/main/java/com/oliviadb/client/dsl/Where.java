@@ -30,12 +30,31 @@ public abstract class Where {
         add(field, Objects.requireNonNull(comparison).name(), value);
     }
 
+    /** {@code EQ}: the optional field has no value; {@code NE}: it has one. */
+    protected final void compareNull(String field, Equality comparison) {
+        set(
+                field,
+                Objects.requireNonNull(comparison).name(),
+                com.fasterxml.jackson.databind.node.NullNode.getInstance());
+    }
+
     private void add(String field, String comparison, Object value) {
-        if (values.has(field)) {
-            throw new IllegalStateException("check " + field + ": already has a comparison");
+        if (value instanceof Operand o) {
+            set(field, comparison, o.wire());
+            return;
         }
         Object encoded = value instanceof Case c ? c.member() : Objects.requireNonNull(value, field);
-        values.putObject(field).set(comparison.toLowerCase(java.util.Locale.ROOT), Values.toJson(encoded));
+        set(field, comparison, Values.toJson(encoded));
+    }
+
+    private void set(String field, String comparison, com.fasterxml.jackson.databind.JsonNode value) {
+        // Several comparisons of one field all hold (native-protocol.md 4.6): a range is GE and LT.
+        ObjectNode of = values.has(field) ? (ObjectNode) values.get(field) : null;
+        String op = comparison.toLowerCase(java.util.Locale.ROOT);
+        if (of != null && of.has(op)) {
+            throw new IllegalStateException("check " + field + ": already has the comparison " + comparison);
+        }
+        (of != null ? of : values.putObject(field)).set(op, value);
     }
 
     /** The {@code where} parameter's text. */

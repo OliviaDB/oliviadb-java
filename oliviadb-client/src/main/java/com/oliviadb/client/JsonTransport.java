@@ -17,6 +17,22 @@ public interface JsonTransport {
     JsonNode request(String method, String path, Object body);
 
     /**
+     * A write under an idempotency key (header {@code Idempotency-Key}). A transport that cannot send the header
+     * leaves this out, and a keyed one-node write on it is refused.
+     */
+    default JsonNode requestKeyed(String method, String path, Object body, String key) {
+        throw new UnsupportedOperationException("this transport cannot send an idempotency key");
+    }
+
+    /**
+     * A write under a transaction handle (header {@code OliviaDB-Txn-Id}, capability {@code txn.id}). A
+     * transport that cannot send the header leaves this out, and a one-node write with a handle is refused.
+     */
+    default JsonNode requestHandled(String method, String path, Object body, String txnId) {
+        throw new UnsupportedOperationException("this transport cannot send a transaction handle");
+    }
+
+    /**
      * The same request as a future. The default answers on the calling thread (an in-process
      * transport has no exchange to wait for) and completes the future with the answer or the
      * exception.

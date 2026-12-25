@@ -2,7 +2,13 @@
 package com.oliviadb.dli;
 
 import com.oliviadb.dli.jni.Jni;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The databases of one OliviaDB store directory, with their DBD/PSB definitions.
@@ -17,6 +23,8 @@ public final class OliviaDbSystem implements AutoCloseable {
     final Jni.Sys handle;
     volatile CallObserver observer;
     private boolean closed;
+    /** The programs not yet ended, by their library id, for {@link DliProgram#waitingFor}. */
+    final Map<Long, DliProgram> programs = new ConcurrentHashMap<>();
 
     private OliviaDbSystem(Jni.Sys h) {
         this.handle = h;
@@ -92,6 +100,59 @@ public final class OliviaDbSystem implements AutoCloseable {
     public OliviaDbSystem mapDatabase(String dbd, Path path) {
         check(Jni.mapDatabase(handle, dbd, path.toString()), "map " + dbd);
         return this;
+    }
+
+    /**
+     * The data set of a GSAM or HSAM DD name for programs scheduled from now on. {@code dataset}
+     * is the name of a data set in the store, not a file path; {@code null} makes the DD a dummy.
+     * A DD never set refers to the data set of its own name. Not in client mode.
+     */
+    public OliviaDbSystem setDd(String dd, String dataset) {
+        check(Jni.setDd(handle, dd, dataset), "set DD " + dd);
+        return this;
+    }
+
+    /**
+     * Replace a data set of the store (a GSAM or HSAM input) with these records, each with its
+     * own length. Give a fixed-length GSAM database records of its {@code RECORD=} length. Not
+     * in client mode.
+     */
+    public OliviaDbSystem writeDataset(String name, List<byte[]> records) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] r : records) {
+            int n = r.length + 4;
+            if (n > 0xFFFF) {
+                throw new IllegalArgumentException("writeDataset: a record of " + r.length + " bytes is too long");
+            }
+            // A record descriptor word: the length including it, then two zero bytes.
+            out.write(n >> 8);
+            out.write(n);
+            out.write(0);
+            out.write(0);
+            out.writeBytes(r);
+        }
+        check(Jni.datasetWriteV(handle, name, out.toByteArray()), "write data set " + name);
+        return this;
+    }
+
+    /** The records of a data set of the store (a GSAM output), in order. Not in client mode. */
+    public List<byte[]> readDataset(String name) {
+        byte[] buf = new byte[0];
+        long need;
+        // The data set can grow between the two calls: ask again until it fits.
+        while ((need = Jni.datasetReadV(handle, name, buf)) > buf.length) {
+            buf = new byte[Math.toIntExact(need)];
+        }
+        if (need < 0) {
+            throw new IllegalStateException("read data set " + name + ": " + Jni.lastError());
+        }
+        List<byte[]> records = new ArrayList<>();
+        for (int at = 0; at < need; ) {
+            int n = ((buf[at] & 0xFF) << 8) | (buf[at + 1] & 0xFF);
+            records.add(Arrays.copyOfRange(buf, at + 4, at + n));
+            at += n;
+        }
+        return records;
     }
 
     /** HALDB partitions as DBRC command text (INIT.DB ... TYPHALDB, INIT.PART ...). */

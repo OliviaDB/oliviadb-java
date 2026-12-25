@@ -2,10 +2,13 @@
 package com.oliviadb.client.dsl;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.oliviadb.client.OliviaDbException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
@@ -26,6 +29,9 @@ public final class Txn {
         }
     };
     private boolean sent;
+    /** The path and version of the nodes this run read itself: only such a version makes a run repeatable. */
+    private final Set<String> seen = new HashSet<>();
+
     private final int attempt;
     final List<Bound<?>> bindings = new ArrayList<>();
 
@@ -64,7 +70,48 @@ public final class Txn {
      * {@link #updateChecked}, which does).
      */
     public <M, P extends CanGet & NodePath<M>> Versioned<M> get(P p) {
-        return db.readOne(p, Map.of());
+        Versioned<M> found = db.readOne(p, Map.of());
+        saw(p.path().text(), found.version());
+        return found;
+    }
+
+    private void saw(String path, long version) {
+        seen.add(path + "\n" + Long.toUnsignedString(version));
+    }
+
+    /**
+     * Whether another run can succeed where this one was refused: the version the refused operation
+     * states was read by this run, so the next run reads a newer one. A version the caller gave is
+     * the same in every run (OliviaDB/oliviadb#351).
+     */
+    boolean mayRunAgain(OliviaDbException refusal) {
+        List<String> guards = new ArrayList<>(ops.size());
+        for (ObjectNode op : ops) {
+            com.fasterxml.jackson.databind.JsonNode v = op.has("since") ? op.get("since") : op.get("if_version");
+            guards.add(v == null ? null : op.path("path").asText() + "\n" + v.asText());
+        }
+        java.util.OptionalInt i = refusal.opIndex();
+        if (i.isPresent() && i.getAsInt() < guards.size()) {
+            String guard = guards.get(i.getAsInt());
+            return guard != null && seen.contains(guard);
+        }
+        guards.removeIf(java.util.Objects::isNull);
+        return !guards.isEmpty() && seen.containsAll(guards);
+    }
+
+    /**
+     * {@link #get} whose node is part of the transaction: the commit fails with a 412 when the node
+     * changed after this read ({@link #unchangedSince} the version returned, spec {@code sdk-dsl.md} 3),
+     * and {@link Db#txn} then runs the function again. What is under the node is not covered:
+     * {@link #unchangedSinceAggregate} covers it.
+     *
+     * @param p the node
+     * @return the node and the version it was read at
+     */
+    public <M, P extends CanGet & NodePath<M>> Versioned<M> read(P p) {
+        Versioned<M> found = get(p);
+        unchangedSince(p, found.version());
+        return found;
     }
 
     public <M, N, C extends CanInsert & CollPath<M, N>> void insert(C c, N n) {
@@ -142,6 +189,67 @@ public final class Txn {
         updateWith(p, f.apply(p.patch()));
     }
 
+    /**
+     * An update with conditions and {@code returning} ({@link Guards}); the answer is in {@link Written#results()},
+     * and the handle's {@link Returning#in} reads the node as the generated model after the commit.
+     */
+    public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Returning<M> update(
+            P p, UnaryOperator<X> f, Guards g) {
+        String path = Db.stable(p).text();
+        ObjectNode o = Conn.object().put("op", "update").put("path", path);
+        o.setAll(f.apply(p.patch()).body(p.type()));
+        g.into(o, true);
+        ops.add(o);
+        return new Returning<>(ops.size() - 1, p.type(), path);
+    }
+
+    /** A delete with {@code where} and {@code ifVersion} ({@link Guards}). */
+    public <M, P extends CanDelete & NodePath<M>> void delete(P p, Guards g) {
+        ObjectNode o =
+                Conn.object().put("op", "delete").put("path", Db.stable(p).text());
+        g.into(o, false);
+        ops.add(o);
+    }
+
+    private String idempotencyKey;
+
+    /**
+     * Send the transaction under this idempotency key (1 to 255 characters; the profile must say
+     * {@code idempotency keep <duration>}): a repeat within that time answers the stored result
+     * ({@link Written#replayed()}) and writes nothing; the same key with another request is a
+     * conflict (OliviaDB/oliviadb#322). Part of the function, so a run again after a retry keeps it.
+     */
+    public void idempotencyKey(String key) {
+        checkKey(key);
+        this.idempotencyKey = key;
+    }
+
+    static void checkKey(String key) {
+        int n = key == null ? 0 : key.codePointCount(0, key.length());
+        if (n < 1 || n > 255) {
+            throw new IllegalArgumentException("idempotency key: 1 to 255 characters");
+        }
+    }
+
+    private String txnId;
+
+    /**
+     * Send the transaction under this transaction handle ({@code TxnId.create(..)}, stored by the caller),
+     * so that {@link Db#outcome} can be asked about it. One handle is one request: the function is not run
+     * again after a refusal.
+     */
+    public void txnId(String id) {
+        this.txnId = java.util.Objects.requireNonNull(id);
+    }
+
+    String txnId() {
+        return txnId;
+    }
+
+    String idempotencyKey() {
+        return idempotencyKey;
+    }
+
     public <M, P extends CanDelete & NodePath<M>> void delete(P p) {
         ops.add(Conn.object().put("op", "delete").put("path", Db.stable(p).text()));
     }
@@ -190,6 +298,7 @@ public final class Txn {
             P p, UnaryOperator<M> f) {
         Db.stable(p);
         Versioned<M> before = db.readOne(p, Map.of());
+        saw(p.path().text(), before.version());
         M after = f.apply(before.model());
         p.type().refuseUnwritableChange(before.model(), after);
         ObjectNode was = p.type().writableFieldsClearing(before.model());

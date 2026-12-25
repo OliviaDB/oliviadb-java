@@ -54,9 +54,18 @@ public record Change<C>(
             JsonNode v,
             Map<String, ModelType<? extends C>> types,
             java.util.function.Function<String, java.util.List<ModelType.Numbered>> layouts) {
+        var readers = new java.util.LinkedHashMap<String, CanWatch.Decoder<? extends C>>();
+        types.forEach((type, m) -> readers.put(type, m::decode));
+        return read(v, readers, layouts);
+    }
+
+    static <C> Change<C> read(
+            JsonNode v,
+            Map<String, CanWatch.Decoder<? extends C>> types,
+            java.util.function.Function<String, java.util.List<ModelType.Numbered>> layouts) {
         String t = v.path("type").asText("");
         boolean erased = v.path("erased").asBoolean(false);
-        ModelType<? extends C> m = types.get(t);
+        CanWatch.Decoder<? extends C> m = types.get(t);
         if (m == null && !erased) {
             throw new DecodeException("a change of type " + t + ", which the generated code does not know");
         }
@@ -79,7 +88,7 @@ public record Change<C>(
     private static <C> C side(
             JsonNode v,
             String s,
-            ModelType<? extends C> m,
+            CanWatch.Decoder<? extends C> m,
             java.util.function.Function<String, java.util.List<ModelType.Numbered>> layouts) {
         JsonNode f = v.get(s);
         if (f == null || !f.isObject()) {

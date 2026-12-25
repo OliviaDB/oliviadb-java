@@ -22,8 +22,8 @@ public final class Values {
     private static final JsonNodeFactory F = JsonNodeFactory.instance;
     private static final Pattern INT = Pattern.compile("-?\\d+");
     private static final Pattern DEC = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)");
-    private static final Pattern TS =
-            Pattern.compile("(\\d{4}-\\d{2}-\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,6}))?Z");
+    private static final Pattern TS = Pattern.compile(
+            "(\\d{4}-\\d{2}-\\d{2})[Tt](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?" + "(?:[Zz]|([+-])(\\d{2}):(\\d{2}))");
     private static final DateTimeFormatter TS_TEXT =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
     private static final BigInteger MAX_EXACT = BigInteger.ONE.shiftLeft(53);
@@ -95,7 +95,11 @@ public final class Values {
         return null;
     }
 
-    /** {@code YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z}; null for any other text. */
+    /**
+     * RFC 3339 5.6: {@code YYYY-MM-DDTHH:MM:SS[.f+]} with {@code Z} or an offset ({@code +02:00}, normalised to
+     * UTC), lower-case {@code t} and {@code z} allowed; digits past the sixth are cut off; null for any other
+     * text (OliviaDB/oliviadb#341).
+     */
     public static Instant instant(String s) {
         Matcher m = TS.matcher(s);
         if (!m.matches()) {
@@ -111,7 +115,17 @@ public final class Values {
             }
             String frac = m.group(5) == null ? "" : m.group(5);
             long us = Long.parseLong((frac + "000000").substring(0, 6));
+            long offset = 0;
+            if (m.group(6) != null) {
+                int oh = Integer.parseInt(m.group(7));
+                int om = Integer.parseInt(m.group(8));
+                if (oh > 23 || om > 59) {
+                    return null;
+                }
+                offset = (oh * 3600L + om * 60L) * (m.group(6).equals("-") ? -1 : 1);
+            }
             long secs = d.toEpochDay() * 86400
+                    - offset
                     + Integer.parseInt(m.group(2)) * 3600L
                     + Integer.parseInt(m.group(3)) * 60L
                     + Integer.parseInt(m.group(4));

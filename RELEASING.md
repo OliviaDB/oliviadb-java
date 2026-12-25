@@ -31,3 +31,8 @@ bootstrap is needed. Every module but `oliviadb-sql-jdbc-test` (tests only) is p
 Locally, the same bundle without signing: `mvn -f oliviadb-client/pom.xml -P release
 -Dgpg.skip -DskipTests verify` (and `-f dli/oliviadb-dli/pom.xml` after `tools/natives.sh`; and
 `-f dli/pom.xml -pl <the modules of the release job>` after `install` of those two).
+
+Before the release branch is pushed, run `python3 tools/check_carried_entries.py` (after `git fetch origin`):
+it lists the entries of the section being released that are also under `Unreleased` of the newest
+`next-*` branch. For each, either find its change in the release or remove the entry; confirmed
+ones go into `tools/carried-entries-confirmed.txt`. `check.sh` runs it on a `release-*` branch.
