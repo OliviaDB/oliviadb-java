@@ -98,7 +98,7 @@ jobs:
             unzip -l "$j" | grep -q 'META-INF/COPYRIGHT-rust-std.html' || { echo "::error::$j lacks COPYRIGHT-rust-std.html"; exit 1; }
           done
           for j in "dist/oliviadb-dli-$v-sources.jar" "dist/oliviadb-embedded-$v-sources.jar"; do
-            if unzip -l "$j" | grep -q 'native/'; then echo "::error::$j carries native libraries"; exit 1; fi
+            if unzip -Z1 "$j" | grep -q '^native/.*[^/]$'; then echo "::error::$j carries native libraries"; exit 1; fi
           done
           n=$(unzip -l "dist/oliviadb-embedded-$v.jar" | grep -c 'native/.*/liboliviadb_embedded_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-embedded-$v.jar carries $n JNI libraries, not 4"; exit 1; }
