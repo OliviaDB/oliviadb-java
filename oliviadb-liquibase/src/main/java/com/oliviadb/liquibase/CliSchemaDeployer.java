@@ -32,6 +32,7 @@ public final class CliSchemaDeployer implements SchemaDeployer {
 
     /** Output of one {@code oliviadb} CLI invocation. */
     public record CliResult(int exitCode, String stdout, String stderr) {
+        /** Normalizes {@code null} stdout and stderr streams to empty strings. */
         public CliResult {
             stdout = stdout == null ? "" : stdout;
             stderr = stderr == null ? "" : stderr;
@@ -51,6 +52,7 @@ public final class CliSchemaDeployer implements SchemaDeployer {
     /** Executes the {@code oliviadb} CLI with the given arguments (excluding the binary name). */
     @FunctionalInterface
     public interface CliRunner {
+        /** Runs the CLI with {@code args} and returns its exit code and captured output. */
         CliResult run(List<String> args) throws IOException, InterruptedException;
     }
 
@@ -66,10 +68,12 @@ public final class CliSchemaDeployer implements SchemaDeployer {
         this.afterDeploy = builder.afterDeploy;
     }
 
+    /** Creates a new builder for {@link CliSchemaDeployer}. */
     public static Builder builder() {
         return new Builder();
     }
 
+    /** Builder configuring the CLI binary, runner, and deployment targets for {@link CliSchemaDeployer}. */
     public static final class Builder {
         private String cliBinary = "oliviadb";
         private CliRunner cliRunner;
@@ -112,6 +116,7 @@ public final class CliSchemaDeployer implements SchemaDeployer {
             return this;
         }
 
+        /** Builds an immutable {@link CliSchemaDeployer} instance. */
         public CliSchemaDeployer build() {
             return new CliSchemaDeployer(this);
         }

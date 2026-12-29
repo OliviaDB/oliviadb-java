@@ -28,6 +28,7 @@ public class SimpleOliviaDbRepository<T, ID> implements OliviaDbRepository<T, ID
     private final Class<T> type;
     private final String idName;
 
+    /** Creates the default Spring Data repository implementation for entity {@code info} over {@code t}. */
     public SimpleOliviaDbRepository(EntityInformation<T, ID> info, OliviaDbTemplate t) {
         this.info = info;
         this.t = t;

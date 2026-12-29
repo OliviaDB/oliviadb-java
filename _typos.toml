@@ -8,6 +8,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-words]
+# javax.annotation.processing (ProcessingEnvironment.getMessager)
+Messager = "Messager"
 # DBD keywords (PTR=INDX)
 INDX = "INDX"
 # JDBC DatabaseMetaData column names (TABLE_SCHEM)

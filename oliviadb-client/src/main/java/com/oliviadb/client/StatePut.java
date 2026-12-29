@@ -8,6 +8,25 @@ import org.jspecify.annotations.Nullable;
  * {@code ttlMs} and {@code expectedRevision} explicitly so callers cannot swap two adjacent
  * {@code Long} arguments (OliviaDB/oliviadb#942).
  *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.client.StatePut;
+ * import java.net.URI;
+ * import java.time.Duration;
+ * import java.util.List;
+ * import java.util.Map;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .timeout(Duration.ofSeconds(10))
+ *         .retries(2)
+ *         .build()) {
+ *     client.statePut(List.of("demo"), "k1", Map.of("n", 1), StatePut.expectedRevision(0L).withTtlMs(60_000L));
+ *     client.stateList(List.of("demo"), null, 50, true);
+ *     client.remember("thread-1", "Customer prefers email", "step-1", List.of("cust:1"), List.of());
+ *     client.recall("email preference", 500);
+ * }
+ * }
+ *
  * @param ttlMs optional time-to-live in milliseconds ({@code null}: no expiry)
  * @param expectedRevision optional compare-and-set revision ({@code 0L}: only if absent; {@code null}: unconditional)
  */

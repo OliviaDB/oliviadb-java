@@ -29,10 +29,12 @@ public class OliviaDbChatMemoryRepository implements ChatMemoryRepository {
     private final OliviaDbClient oliviadb;
     private final List<String> root;
 
+    /** Creates a chat memory repository under the default root namespace {@code ["spring-ai", "chat-memory"]}. */
     public OliviaDbChatMemoryRepository(OliviaDbClient oliviadb) {
         this(oliviadb, List.of("spring-ai", "chat-memory"));
     }
 
+    /** Creates a chat memory repository storing conversations under the given root namespace. */
     public OliviaDbChatMemoryRepository(OliviaDbClient oliviadb, List<String> root) {
         this.oliviadb = oliviadb;
         this.root = List.copyOf(root);

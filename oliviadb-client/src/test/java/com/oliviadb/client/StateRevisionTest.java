@@ -17,7 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /**
  * OliviaDB/oliviadb#257: the state document's counter is its {@code revision}. {@code statePut}
- * sends {@code expected_revision} (the deprecated {@code expected_version} of a map is renamed) and
+ * sends {@code expected_version} (an {@code expected_revision} of a map goes under that name) and
  * reads {@code revision} from the answer.
  */
 class StateRevisionTest {
@@ -40,12 +40,12 @@ class StateRevisionTest {
                     .apiKey("k")
                     .build();
             assertEquals(7, c.statePut(List.of("n"), "k", 1, null, 3L));
-            assertTrue(body.get().contains("\"expected_revision\":3"), body.get());
-            assertFalse(body.get().contains("expected_version"), body.get());
+            assertTrue(body.get().contains("\"expected_version\":3"), body.get());
+            assertFalse(body.get().contains("expected_revision"), body.get());
             assertEquals(
-                    7, c.statePut(Map.of("namespace", List.of("n"), "key", "k", "value", 1, "expected_version", 0)));
-            assertTrue(body.get().contains("\"expected_revision\":0"), body.get());
-            assertFalse(body.get().contains("expected_version"), body.get());
+                    7, c.statePut(Map.of("namespace", List.of("n"), "key", "k", "value", 1, "expected_revision", 0)));
+            assertTrue(body.get().contains("\"expected_version\":0"), body.get());
+            assertFalse(body.get().contains("expected_revision"), body.get());
         } finally {
             s.stop(0);
         }
@@ -100,6 +100,6 @@ class StateRevisionTest {
     void bothNamesAreRefused() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> OliviaDbClient.renamedExpectedRevision(Map.of("expected_version", 1, "expected_revision", 1)));
+                () -> OliviaDbClient.wireExpectedRevision(Map.of("expected_version", 1, "expected_revision", 1)));
     }
 }

@@ -1,3 +1,5 @@
 com.oliviadb.spring.client.OliviaDbClientAutoConfiguration
 com.oliviadb.spring.client.OliviaDbJacksonAutoConfiguration
 com.oliviadb.data.aggregate.AggregateMappingsAutoConfiguration
+com.oliviadb.spring.client.OliviaDbOAuth2AutoConfiguration
+com.oliviadb.spring.client.OliviaDbModelAutoConfiguration

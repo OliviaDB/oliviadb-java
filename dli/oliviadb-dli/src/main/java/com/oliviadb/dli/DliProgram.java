@@ -67,7 +67,7 @@ public final class DliProgram implements AutoCloseable {
             n = Jni.waitingFor(handle, ids);
         }
         if (n < 0) {
-            throw new IllegalStateException("waitingFor: " + Jni.lastError());
+            throw LibraryException.of("waitingFor: " + Jni.lastError());
         }
         List<Object> out = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
@@ -78,6 +78,25 @@ public final class DliProgram implements AutoCloseable {
             }
         }
         return out;
+    }
+
+    /**
+     * Client mode: whether this program's last commit point committed, false also when it asked for
+     * none. Ask after a {@link DliException.LostException} of this program; it answers for this
+     * program alone, also after the program has ended.
+     *
+     * @throws DliException.LostException while the server cannot be reached
+     * @throws IllegalStateException for a system that is not bound to a DL/I server
+     */
+    public boolean outcome() {
+        int rc = Jni.programOutcome(sys.handle, id);
+        if (rc == -5) {
+            throw new DliException.LostException("outcome: " + Jni.lastError());
+        }
+        if (rc < 0) {
+            throw new IllegalStateException("outcome: " + Jni.lastError());
+        }
+        return rc == 1;
     }
 
     private DliException.LockWaitException lockWait(String message) {
@@ -103,6 +122,7 @@ public final class DliProgram implements AutoCloseable {
         }
     }
 
+    /** Returns the character encoding and byte order configured for this scheduled program. */
     public Runtime runtime() {
         return rt;
     }
@@ -117,10 +137,12 @@ public final class DliProgram implements AutoCloseable {
         return pcbs.get(n);
     }
 
+    /** Returns the number of database PCBs defined in this program's PSB (excluding the I/O PCB). */
     public int pcbCount() {
         return pcbs.size() - 1;
     }
 
+    /** Returns the scheduled PSB name. */
     public String psb() {
         return psb;
     }
@@ -171,7 +193,7 @@ public final class DliProgram implements AutoCloseable {
                 throw new DliException.LostException("call: " + Jni.lastError());
             }
             if (rc == -1) {
-                throw new IllegalStateException("call: " + Jni.lastError());
+                throw LibraryException.of("call: " + Jni.lastError());
             }
             if (rc == -3) {
                 throw lockWait("call: still waiting for a lock after " + waitRetries + " retries");
@@ -242,7 +264,7 @@ public final class DliProgram implements AutoCloseable {
             throw new DliException.LostException("call layout: " + Jni.lastError());
         }
         if (n < 0) {
-            throw new IllegalStateException("call layout: " + Jni.lastError());
+            throw LibraryException.of("call layout: " + Jni.lastError());
         }
         return (int) n;
     }

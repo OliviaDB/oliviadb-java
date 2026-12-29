@@ -16,7 +16,9 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.PARAMETER, ElementType.METHOD})
 public @interface When {
+    /** Discriminator field name (matching {@link Field#name()}) selecting this variant. */
     String field();
 
+    /** Decoded trimmed discriminator values under which this variant field is active. */
     String[] values();
 }

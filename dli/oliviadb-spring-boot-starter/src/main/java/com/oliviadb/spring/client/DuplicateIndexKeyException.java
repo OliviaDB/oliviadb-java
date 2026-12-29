@@ -16,6 +16,7 @@ import org.springframework.dao.DuplicateKeyException;
 public class DuplicateIndexKeyException extends DuplicateKeyException {
     private final transient OliviaDbException cause;
 
+    /** Creates a duplicate-index-key exception wrapping the HTTP 409 {@code cause}. */
     public DuplicateIndexKeyException(String message, OliviaDbException cause) {
         super(message, cause);
         this.cause = cause;

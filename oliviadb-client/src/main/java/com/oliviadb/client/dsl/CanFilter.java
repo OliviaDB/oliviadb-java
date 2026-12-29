@@ -8,5 +8,6 @@ package com.oliviadb.client.dsl;
  * @param <W> the generated conditions
  */
 public interface CanFilter<W extends Where> extends CanList {
+    /** Returns a fresh profile-specific {@link Where} builder for filtering this listing. */
     W where();
 }

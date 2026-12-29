@@ -201,41 +201,56 @@ final class Conn {
     /** A request under an idempotency key, sent again while its outcome is unknown. */
     private static JsonNode resending(java.util.function.Supplier<JsonNode> once) {
         OliviaDbException.OutcomeUnknownException unknown = null;
+        OliviaDbException lastRefusal = null;
         for (int sent = 0; ; sent++) {
             try {
                 return once.get();
             } catch (OliviaDbException e) {
-                unknown = stillUnknown(e, unknown);
+                if (e instanceof OliviaDbException.OutcomeUnknownException u) {
+                    unknown = u;
+                    lastRefusal = null;
+                } else if (unknown != null && e instanceof OliviaDbException.AuthenticationException) {
+                    throw withLastRefusal(unknown, e);
+                } else if (unknown != null
+                        && (e.retryable()
+                                || e instanceof OliviaDbException.UnavailableException
+                                || e instanceof OliviaDbException.RateLimitedException)) {
+                    lastRefusal = e;
+                } else {
+                    throw e;
+                }
             }
             if (sent == KEYED_RESENDS) {
-                throw unknown;
+                throw withLastRefusal(unknown, lastRefusal);
             }
             try {
                 Thread.sleep(100L << sent);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw unknown;
+                throw withLastRefusal(unknown, lastRefusal);
             }
         }
     }
 
-    /** The unknown outcome after a keyed copy failed with {@code e}; rethrows {@code e} when it settles it. */
-    private static OliviaDbException.OutcomeUnknownException stillUnknown(
-            OliviaDbException e, OliviaDbException.OutcomeUnknownException before) {
-        if (e instanceof OliviaDbException.OutcomeUnknownException u) {
-            return u;
+    private static OliviaDbException.OutcomeUnknownException withLastRefusal(
+            OliviaDbException.OutcomeUnknownException first, OliviaDbException then) {
+        if (then == null || then == first) {
+            return first;
         }
-        if (before == null
-                || !(e.retryable()
-                        || e instanceof OliviaDbException.UnavailableException
-                        || e instanceof OliviaDbException.RateLimitedException)) {
-            throw e;
+        String head = first.detail() == null || first.detail().isEmpty() ? first.getMessage() : first.detail();
+        String tail = then.detail() == null || then.detail().isEmpty() ? then.getMessage() : then.detail();
+        if (tail.equals(head)) {
+            return first;
         }
-        return before;
+        var p = first.problem().isObject()
+                ? ((com.fasterxml.jackson.databind.node.ObjectNode) first.problem()).deepCopy()
+                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        p.put("type", "outcome-unknown").put("detail", head + "; then " + tail).put("retryable", false);
+        return (OliviaDbException.OutcomeUnknownException) OliviaDbException.of(504, p);
     }
 
     CompletableFuture<JsonNode> txnAsync(JsonNode body) {
-        return timedAsync("txn", () -> body.has("idempotency_key") ? keyedAsync(body, 0, null) : txn0Async(body));
+        return timedAsync("txn", () -> body.has("idempotency_key") ? keyedAsync(body, 0, null, null) : txn0Async(body));
     }
 
     private CompletableFuture<JsonNode> txn0Async(JsonNode body) {
@@ -243,7 +258,7 @@ final class Conn {
     }
 
     private CompletableFuture<JsonNode> keyedAsync(
-            JsonNode body, int sent, OliviaDbException.OutcomeUnknownException before) {
+            JsonNode body, int sent, OliviaDbException.OutcomeUnknownException before, OliviaDbException prevRefusal) {
         return txn0Async(body)
                 .handle((v, t) -> {
                     if (t == null) {
@@ -253,13 +268,28 @@ final class Conn {
                     if (!(cause instanceof OliviaDbException e)) {
                         return CompletableFuture.<JsonNode>failedFuture(cause);
                     }
-                    var unknown = stillUnknown(e, before);
+                    OliviaDbException.OutcomeUnknownException unknown;
+                    OliviaDbException lastRefusal;
+                    if (e instanceof OliviaDbException.OutcomeUnknownException u) {
+                        unknown = u;
+                        lastRefusal = null;
+                    } else if (before != null && e instanceof OliviaDbException.AuthenticationException) {
+                        return CompletableFuture.<JsonNode>failedFuture(withLastRefusal(before, e));
+                    } else if (before != null
+                            && (e.retryable()
+                                    || e instanceof OliviaDbException.UnavailableException
+                                    || e instanceof OliviaDbException.RateLimitedException)) {
+                        unknown = before;
+                        lastRefusal = e;
+                    } else {
+                        return CompletableFuture.<JsonNode>failedFuture(e);
+                    }
                     if (sent == KEYED_RESENDS) {
-                        return CompletableFuture.<JsonNode>failedFuture(unknown);
+                        return CompletableFuture.<JsonNode>failedFuture(withLastRefusal(unknown, lastRefusal));
                     }
                     var later =
                             CompletableFuture.delayedExecutor(100L << sent, java.util.concurrent.TimeUnit.MILLISECONDS);
-                    return CompletableFuture.supplyAsync(() -> keyedAsync(body, sent + 1, unknown), later)
+                    return CompletableFuture.supplyAsync(() -> keyedAsync(body, sent + 1, unknown, lastRefusal), later)
                             .thenCompose(f -> f);
                 })
                 .thenCompose(f -> f);
@@ -415,6 +445,27 @@ final class Conn {
 
     /** A page of an index range: its hits, the {@code next} cursor (null at the end) and the version. */
     record HitPage(List<Hit> hits, String next, long version) {}
+
+    /**
+     * The server's capabilities: {@code GET /v1/capabilities}, or the list of the handshake, for
+     * which nothing is sent (spec native-protocol.md 4.12).
+     */
+    JsonNode features() {
+        return http != null
+                ? http.request("GET", "/v1/capabilities", null).path("features")
+                : nat.count(false, "/v1/capabilities", Map.of()).path("features");
+    }
+
+    CompletableFuture<JsonNode> featuresAsync() {
+        if (http != null) {
+            return http.requestAsync("GET", "/v1/capabilities", null).thenApply(a -> a.path("features"));
+        }
+        try {
+            return CompletableFuture.completedFuture(features());
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
 
     /** The JSON answer of a {@code count=true} read of a listing or, with {@code lookup}, an index. */
     JsonNode count(boolean lookup, String path, Map<String, String> params) {

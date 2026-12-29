@@ -30,6 +30,24 @@ import java.util.OptionalLong;
  *       not ready, or no connection could be made); sending it again is safe.
  * </ul>
  *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.client.OliviaDbException;
+ * import java.net.URI;
+ * import java.util.List;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     client.stateGet(List.of("demo"), "k1");
+ * } catch (OliviaDbException.NotFoundException e) {
+ *     System.out.println("missing: " + e.status());
+ * } catch (OliviaDbException.ConflictException e) {
+ *     System.out.println("conflict: " + e.index());
+ * } catch (OliviaDbException.OutcomeUnknownException e) {
+ *     System.out.println("unknown outcome: " + e.txnId());
+ * }
+ * }
+ *
  * Any other status is a plain {@code OliviaDbException}. The extension members of the problem
  * document (core {@code docs/network-api.md}, "Problem documents") are read by {@link #index()},
  * {@link #existing()}, {@link #grant()}, {@link #limit()}, {@link #field()} and {@link #target()};
@@ -42,10 +60,12 @@ public class OliviaDbException extends RuntimeException {
     private final boolean retryable;
     private final JsonNode problem;
 
+    /** Creates an exception from HTTP {@code status} and RFC 9457 {@code problem} JSON. */
     public OliviaDbException(int status, JsonNode problem) {
         this(status, problem, null);
     }
 
+    /** Creates an exception from HTTP {@code status}, RFC 9457 {@code problem} JSON, and optional {@code cause}. */
     public OliviaDbException(int status, JsonNode problem, Throwable cause) {
         super(
                 status + " " + problem.path("type").asText("") + ": "
@@ -60,10 +80,10 @@ public class OliviaDbException extends RuntimeException {
 
     /** The exception of the right subtype for a problem the server sent. */
     public static OliviaDbException of(int status, JsonNode problem) {
-        if ("outcome-unknown".equals(problem.path("type").asText("")) || status == 504) {
+        String type = problem.path("type").asText("");
+        if ("outcome-unknown".equals(type) || type.endsWith("/outcome-unknown") || status == 504) {
             return new OutcomeUnknownException(status, problem, null);
         }
-        String type = problem.path("type").asText("");
         String kind = type.substring(type.lastIndexOf('/') + 1);
         String reason = problem.path("reason").asText("");
         return switch (status) {
@@ -104,18 +124,22 @@ public class OliviaDbException extends RuntimeException {
         };
     }
 
+    /** Returns the HTTP status code (or {@code 0} for transport/client errors). */
     public int status() {
         return status;
     }
 
+    /** Returns the RFC 9457 problem {@code type} URI or identifier. */
     public String type() {
         return type;
     }
 
+    /** Returns the human-readable RFC 9457 problem {@code detail} text. */
     public String detail() {
         return detail;
     }
 
+    /** Returns {@code true} when the server marked this failure safe to retry. */
     public boolean retryable() {
         return retryable;
     }
@@ -386,7 +410,7 @@ public class OliviaDbException extends RuntimeException {
 
     /** 412 {@code changed}: the node changed since the version the request guarded ({@link #path()}). */
     public static class StaleRecordException extends PreconditionFailedException {
-        StaleRecordException(int status, JsonNode problem) {
+        protected StaleRecordException(int status, JsonNode problem) {
             super(status, problem);
         }
     }
@@ -445,7 +469,7 @@ public class OliviaDbException extends RuntimeException {
 
     /** 412: a precondition of the request did not hold. */
     public static class PreconditionFailedException extends OliviaDbException {
-        PreconditionFailedException(int status, JsonNode problem) {
+        protected PreconditionFailedException(int status, JsonNode problem) {
             super(status, problem);
         }
     }
@@ -473,6 +497,7 @@ public class OliviaDbException extends RuntimeException {
 
     /** The server is older than the call needs; nothing was written. */
     public static class NotSupportedException extends InvalidRequestException {
+        /** Creates an unsupported-feature exception from {@code status} and RFC 9457 {@code problem}. */
         public NotSupportedException(int status, JsonNode problem) {
             super(status, problem);
         }
@@ -484,7 +509,7 @@ public class OliviaDbException extends RuntimeException {
      * that carries its own idempotency (a check, an {@code expected_version}, a unique key).
      */
     public static class OutcomeUnknownException extends OliviaDbException {
-        OutcomeUnknownException(int status, JsonNode problem, Throwable cause) {
+        protected OutcomeUnknownException(int status, JsonNode problem, Throwable cause) {
             super(status, problem, cause);
         }
 

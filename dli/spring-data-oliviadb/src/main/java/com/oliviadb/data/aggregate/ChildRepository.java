@@ -26,8 +26,10 @@ import org.springframework.data.repository.Repository;
  */
 @NoRepositoryBean
 public interface ChildRepository<M, ID, P> extends Repository<M, ID> {
+    /** Reads a child node by its composite {@code id}, returning empty if absent. */
     Optional<M> findById(ID id);
 
+    /** Returns {@code true} if a child node exists at composite {@code id}. */
     boolean existsById(ID id);
 
     /**
@@ -52,10 +54,13 @@ public interface ChildRepository<M, ID, P> extends Repository<M, ID> {
      */
     <S extends M> S save(S entity);
 
+    /** Saves every entity in {@code entities} in one transaction (see {@link #save(Object)}). */
     <S extends M> List<S> saveAll(Iterable<S> entities);
 
+    /** Deletes the child node at composite {@code id} (no-op if absent). */
     void deleteById(ID id);
 
+    /** Deletes {@code entity} by its composite id extracted via the mapping. */
     void delete(M entity);
 
     /** Every child of the parent, in ascending key order, read page by page to the end. */

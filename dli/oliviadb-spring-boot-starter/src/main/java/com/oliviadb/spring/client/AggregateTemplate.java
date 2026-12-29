@@ -36,6 +36,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class AggregateTemplate<D extends Db> {
     private final D db;
 
+    /** Creates an aggregate template wrapping the typed {@code db} facade. */
     public AggregateTemplate(D db) {
         this.db = db;
     }

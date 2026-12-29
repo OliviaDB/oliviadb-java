@@ -17,10 +17,12 @@ public class AggregateRepositoryFactoryBean<R extends Repository<M, ID>, M, ID>
         extends RepositoryFactoryBeanSupport<R, M, ID> {
     private AggregateRepositoryFactory factory;
 
+    /** Creates a Spring Data factory bean for typed aggregate repository interface {@code repositoryInterface}. */
     public AggregateRepositoryFactoryBean(Class<? extends R> repositoryInterface) {
         super(repositoryInterface);
     }
 
+    /** Injects the aggregate template, transaction manager, entity mappings, and optional auditing hooks. */
     @Autowired
     public void configure(
             AggregateTemplate<?> template,

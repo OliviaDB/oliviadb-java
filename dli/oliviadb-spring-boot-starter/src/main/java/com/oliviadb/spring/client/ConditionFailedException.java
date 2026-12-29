@@ -18,6 +18,7 @@ import org.springframework.dao.OptimisticLockingFailureException;
 public class ConditionFailedException extends OptimisticLockingFailureException {
     private final transient OliviaDbException cause;
 
+    /** Creates a condition-failed exception wrapping the HTTP 412 {@code cause}. */
     public ConditionFailedException(String message, OliviaDbException cause) {
         super(message, cause);
         this.cause = cause;

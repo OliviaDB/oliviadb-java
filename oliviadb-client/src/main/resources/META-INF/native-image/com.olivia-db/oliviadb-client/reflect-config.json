@@ -1,0 +1,5 @@
+[
+  {"name": "com.oliviadb.client.RecallResult", "allDeclaredFields": true, "allDeclaredConstructors": true, "allDeclaredMethods": true},
+  {"name": "com.oliviadb.client.RecallResult$Item", "allDeclaredFields": true, "allDeclaredConstructors": true, "allDeclaredMethods": true},
+  {"name": "java.net.http.HttpClient", "methods": [{"name": "shutdownNow", "parameterTypes": []}]}
+]

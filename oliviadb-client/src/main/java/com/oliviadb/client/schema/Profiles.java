@@ -12,5 +12,6 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface Profiles {
+    /** The repeated {@link Profile} annotations declared on the type. */
     Profile[] value();
 }

@@ -22,6 +22,7 @@ import org.springframework.data.repository.query.ValueExpressionDelegate;
 public class OliviaDbRepositoryFactory extends RepositoryFactorySupport {
     private final OliviaDbTemplate template;
 
+    /** Creates a Spring Data repository factory backed by {@code template}. */
     public OliviaDbRepositoryFactory(OliviaDbTemplate template) {
         this.template = template;
     }
@@ -34,6 +35,7 @@ public class OliviaDbRepositoryFactory extends RepositoryFactorySupport {
         return new PersistentEntityInformation<>(e);
     }
 
+    /** Returns Spring Data {@link EntityInformation} for the domain type of {@code metadata}. */
     // Spring Data 4 calls it; Spring Data 3 has no such method (the Boot 3 build of these sources), so no @Override.
     public EntityInformation<?, ?> getEntityInformation(RepositoryMetadata metadata) {
         return getEntityInformation(metadata.getDomainType());

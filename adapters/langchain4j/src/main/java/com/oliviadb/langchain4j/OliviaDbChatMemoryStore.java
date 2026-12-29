@@ -28,6 +28,18 @@ import java.util.concurrent.CompletableFuture;
  *
  * <p>A chat that an older version of this class stored (one document, key = memory id, in the
  * namespace itself) is read, and replaced by the new layout at the next {@code updateMessages}.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.langchain4j.OliviaDbChatMemoryStore;
+ * import java.net.URI;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     var store = new OliviaDbChatMemoryStore(client);
+ *     System.out.println(store.getMessages("chat-1"));
+ * }
+ * }
  */
 public class OliviaDbChatMemoryStore implements ChatMemoryStore {
     private static final int KEY_DIGITS = 12;
@@ -35,10 +47,12 @@ public class OliviaDbChatMemoryStore implements ChatMemoryStore {
     private final OliviaDbClient oliviadb;
     private final List<String> ns;
 
+    /** Creates a chat memory store under the default namespace {@code ["langchain4j", "chat-memory"]}. */
     public OliviaDbChatMemoryStore(OliviaDbClient oliviadb) {
         this(oliviadb, List.of("langchain4j", "chat-memory"));
     }
 
+    /** Creates a chat memory store storing each chat under {@code [..namespace, memoryId]}. */
     public OliviaDbChatMemoryStore(OliviaDbClient oliviadb, List<String> namespace) {
         this.oliviadb = oliviadb;
         this.ns = List.copyOf(namespace);

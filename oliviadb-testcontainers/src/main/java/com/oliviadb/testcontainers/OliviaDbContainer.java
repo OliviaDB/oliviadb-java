@@ -34,14 +34,22 @@ import org.testcontainers.utility.DockerImageName;
  * for the principals the test names, a certificate made at the first start (served over TLS, trusted by the
  * clients this class returns), the HTTP port and the native protocol's port.
  *
- * <pre>{@code
- * @Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.0")
+ * {@snippet :
+ * import com.oliviadb.client.NativeClient;
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.testcontainers.OliviaDbContainer;
+ * import java.nio.file.Path;
+ * import java.util.Map;
+ * try (OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.1")
  *         .withSchema(Path.of("src/main/resources/ledger.olv"))
  *         .withKey("teller", Map.of())
- *         .withKey("support", Map.of("branch", "B1"));
- * NativeClient c = db.connect("teller");
- * OliviaDbClient h = db.http("teller");
- * }</pre>
+ *         .withKey("support", Map.of("branch", "B1"))) {
+ *     db.start();
+ *     try (NativeClient c = db.connect("teller"); OliviaDbClient h = db.http("teller")) {
+ *         h.request("GET", "/v1/health", null);
+ *     }
+ * }
+ * }
  *
  * The keys are random per container and are read with {@link #key(String)}. The ports stay the same across
  * {@link #restartWith(Path)}, which stops the server, replaces the schema and starts it again on the same data
@@ -76,18 +84,19 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     private String tenant = "test";
     private String defaultPrincipal;
     private boolean ephemeral;
-    private Path schema;
+    private final List<Path> schemas = new ArrayList<>();
     private String schemaText;
     private int httpPort;
     private int nativePort;
     private String containerName;
     private Path caFile;
 
-    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.7.0}. */
+    /** A container of this image, for example {@code ghcr.io/oliviadb/oliviadb:0.7.1}. */
     public OliviaDbContainer(String image) {
         this(DockerImageName.parse(image));
     }
 
+    /** Creates a container running the specified parsed Docker image. */
     public OliviaDbContainer(DockerImageName image) {
         super(image);
         this.httpPort = freePort(20000, 30000, 0);
@@ -185,11 +194,38 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         }
     }
 
-    /** The schema ({@code .olv} file) the server enforces; its profiles are the keys' principals' access. */
+    /**
+     * Adds a schema ({@code .olv} file) the server enforces; call several times or pass several paths to
+     * combine files in order (for example a schema and a test profile). Its profiles are the keys' principals'
+     * access.
+     */
     public OliviaDbContainer withSchema(Path olv) {
-        this.schema = Objects.requireNonNull(olv);
-        this.schemaText = read(olv);
+        schemas.add(Objects.requireNonNull(olv));
+        this.schemaText = readSchemas(schemas);
         return this;
+    }
+
+    /**
+     * Adds several schema ({@code .olv}) files the server enforces, joined in the given order (for example a
+     * schema and a test profile).
+     */
+    public OliviaDbContainer withSchema(Path first, Path... more) {
+        withSchema(first);
+        for (Path p : Objects.requireNonNull(more)) {
+            withSchema(p);
+        }
+        return this;
+    }
+
+    String schemaText() {
+        return schemaText;
+    }
+
+    private static String readSchemas(List<Path> paths) {
+        if (paths.isEmpty()) {
+            return null;
+        }
+        return String.join("\n", paths.stream().map(OliviaDbContainer::read).toList());
     }
 
     /** The tenant of the keys added from now on without a tenant of their own (default {@code test}). */
@@ -219,18 +255,23 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         return this;
     }
 
-    /** A key (random, kept by this container) for a principal, with scopes {@code read} and {@code write}. */
+    /**
+     * Adds a key (random, kept by this container) for a principal, with scopes {@code read} and {@code write}.
+     * Calling this more than once for the same principal registers several distinct keys (for example with
+     * different attributes or scopes).
+     */
     public OliviaDbContainer withKey(String principal, Map<String, String> attrs) {
         return withKey(tenant, principal, attrs, List.of("read", "write"));
     }
 
-    /** A key for a principal of a tenant, with key scopes (read, write, admin; the configuration member {@code scopes} of 0.6). */
+    /**
+     * Adds a key for a principal of a tenant, with key scopes ({@code read}, {@code write}, {@code admin}; the
+     * configuration member {@code scopes} of 0.6). Calling this more than once for the same tenant and
+     * principal registers several distinct keys.
+     */
     public OliviaDbContainer withKey(String tenant, String principal, Map<String, String> attrs, List<String> scopes) {
-        for (Key k : keys) {
-            if (k.tenant.equals(tenant) && k.principal.equals(principal)) {
-                throw new IllegalArgumentException("key for " + tenant + "/" + principal + " given twice");
-            }
-        }
+        Objects.requireNonNull(tenant);
+        Objects.requireNonNull(principal);
         byte[] b = new byte[18];
         new SecureRandom().nextBytes(b);
         keys.add(new Key(
@@ -355,8 +396,8 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
     }
 
     /**
-     * Stops the server, gives it another schema ({@code null}: the same file, read again) and starts it on the same
-     * data directory, ports and keys; returns when it is ready.
+     * Stops the server, gives it another schema ({@code null}: the same file or files, read again) and starts
+     * it on the same data directory, ports and keys; returns when it is ready.
      */
     public OliviaDbContainer restartWith(Path olv) {
         if (ephemeral) {
@@ -364,12 +405,36 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
                     + " use a container without ephemeral() to test a schema's evolution");
         }
         if (olv != null) {
-            this.schema = olv;
+            schemas.clear();
+            schemas.add(olv);
         }
-        if (schema == null) {
+        return restartWithCurrentSchemas();
+    }
+
+    /**
+     * Stops the server, gives it these schema files joined in order, and starts it on the same data directory,
+     * ports and keys; returns when it is ready.
+     */
+    public OliviaDbContainer restartWith(Path first, Path... more) {
+        if (ephemeral) {
+            throw new IllegalStateException("restartWith: an ephemeral container forgets its data at a restart;"
+                    + " use a container without ephemeral() to test a schema's evolution");
+        }
+        Objects.requireNonNull(first);
+        Objects.requireNonNull(more);
+        schemas.clear();
+        schemas.add(first);
+        for (Path p : more) {
+            schemas.add(Objects.requireNonNull(p));
+        }
+        return restartWithCurrentSchemas();
+    }
+
+    private OliviaDbContainer restartWithCurrentSchemas() {
+        if (schemas.isEmpty()) {
             throw new IllegalStateException("restartWith: the container has no schema");
         }
-        this.schemaText = read(schema);
+        this.schemaText = readSchemas(schemas);
         getDockerClient().stopContainerCmd(getContainerId()).withTimeout(10).exec();
         rewriteFiles();
         getDockerClient().startContainerCmd(getContainerId()).exec();
@@ -381,14 +446,41 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         return this;
     }
 
-    /** The key of a principal (of the container's first tenant that has it). */
+    /** The first registered key of a principal (of the container's first tenant that has it). */
     public String key(String principal) {
-        for (Key k : keys) {
-            if (k.principal.equals(principal)) {
-                return k.secret;
-            }
+        return keys(principal).get(0);
+    }
+
+    /** The first registered key of a principal in a given tenant. */
+    public String key(String tenant, String principal) {
+        return keys(tenant, principal).get(0);
+    }
+
+    /** All registered keys of a principal across tenants, in registration order. */
+    public List<String> keys(String principal) {
+        Objects.requireNonNull(principal);
+        List<String> found = keys.stream()
+                .filter(k -> k.principal.equals(principal))
+                .map(Key::secret)
+                .toList();
+        if (found.isEmpty()) {
+            throw new IllegalArgumentException("no key for principal " + principal);
         }
-        throw new IllegalArgumentException("no key for principal " + principal);
+        return found;
+    }
+
+    /** All registered keys of a principal in a given tenant, in registration order. */
+    public List<String> keys(String tenant, String principal) {
+        Objects.requireNonNull(tenant);
+        Objects.requireNonNull(principal);
+        List<String> found = keys.stream()
+                .filter(k -> k.tenant.equals(tenant) && k.principal.equals(principal))
+                .map(Key::secret)
+                .toList();
+        if (found.isEmpty()) {
+            throw new IllegalArgumentException("no key for " + tenant + "/" + principal);
+        }
+        return found;
     }
 
     /** The principal selected for {@link #defaultKey()} (or the first registered key's principal). */
@@ -497,10 +589,12 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
             this.token = token;
         }
 
+        /** Returns the isolated tenant name for this session. */
         public String tenant() {
             return tenant;
         }
 
+        /** Returns the principal name authenticated by this session's JWT. */
         public String principal() {
             return principal;
         }
@@ -572,20 +666,35 @@ public class OliviaDbContainer extends GenericContainer<OliviaDbContainer> {
         return "localhost";
     }
 
+    /** Returns the mapped host TCP port for the container's native TLS listener. */
     public int nativePort() {
         return nativePort;
     }
 
     /** A native-protocol client authenticated as the principal. Close it with the test. */
     public NativeClient connect(String principal) {
+        return connectWithKey(key(principal));
+    }
+
+    /** A native-protocol client authenticated with a specific API key from {@link #keys(String)}. Close it with the test. */
+    public NativeClient connectWithKey(String apiKey) {
         return NativeClient.connectTls(
-                nativeHost(), nativePort, new NativeClient.TlsOptions().caFile(caFile), "token", key(principal));
+                nativeHost(),
+                nativePort,
+                new NativeClient.TlsOptions().caFile(caFile),
+                "token",
+                Objects.requireNonNull(apiKey));
     }
 
     /** An HTTP client authenticated as the principal. */
     public OliviaDbClient http(String principal) {
+        return httpWithKey(key(principal));
+    }
+
+    /** An HTTP client authenticated with a specific API key from {@link #keys(String)}. */
+    public OliviaDbClient httpWithKey(String apiKey) {
         return OliviaDbClient.builder(httpUri())
-                .apiKey(key(principal))
+                .apiKey(Objects.requireNonNull(apiKey))
                 .caFile(caFile)
                 .build();
     }

@@ -22,16 +22,19 @@ public class DliTemplate {
     private final OliviaDbProperties props;
     private final DliExceptionTranslator translator = new DliExceptionTranslator();
 
+    /** Creates a DL/I template backed by {@code sys}, {@code rt}, and lock-wait settings in {@code props}. */
     public DliTemplate(OliviaDbSystem sys, Runtime rt, OliviaDbProperties props) {
         this.sys = sys;
         this.rt = rt;
         this.props = props;
     }
 
+    /** Returns the runtime character encoding and byte order used when scheduling PSBs. */
     public Runtime runtime() {
         return rt;
     }
 
+    /** Returns the underlying {@link OliviaDbSystem}. */
     public OliviaDbSystem system() {
         return sys;
     }
@@ -67,6 +70,7 @@ public class DliTemplate {
         return d != null ? d : e;
     }
 
+    /** Runs {@code work} against {@code psb}, joining any active Spring transaction or committing/aborting its own unit of work, and translating {@link DliException} to Spring {@link DataAccessException}. */
     public <T> T execute(String psb, Function<DliProgram, T> work) {
         OliviaDbTransactionManager.Holder h =
                 (OliviaDbTransactionManager.Holder) TransactionSynchronizationManager.getResource(sys);

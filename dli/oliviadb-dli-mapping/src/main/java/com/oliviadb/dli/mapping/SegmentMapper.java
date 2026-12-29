@@ -47,6 +47,7 @@ public final class SegmentMapper<T extends Record> {
     private final List<Comp> comps = new ArrayList<>();
     private final Constructor<T> ctor;
 
+    /** Returns a cached {@link SegmentMapper} for the {@code @Segment}-annotated record {@code type} and {@code rt}. */
     @SuppressWarnings("unchecked")
     public static <T extends Record> SegmentMapper<T> of(Class<T> type, Runtime rt) {
         return (SegmentMapper<T>) CACHE.computeIfAbsent(type.getName() + "/" + rt, k -> new SegmentMapper<>(type, rt));
@@ -141,14 +142,17 @@ public final class SegmentMapper<T extends Record> {
         }
     }
 
+    /** Returns the DBD segment name mapped by this mapper. */
     public String segment() {
         return segment;
     }
 
+    /** Returns the fixed segment buffer length in bytes. */
     public int length() {
         return length;
     }
 
+    /** Returns the mapped Java record class. */
     public Class<T> type() {
         return type;
     }
@@ -262,6 +266,7 @@ public final class SegmentMapper<T extends Record> {
         }
     }
 
+    /** Decodes a record from offset 0 of {@code b}; throws {@link CodecException} on invalid field bytes. */
     public T read(byte[] b) {
         return read(b, 0);
     }
@@ -311,6 +316,7 @@ public final class SegmentMapper<T extends Record> {
         return b;
     }
 
+    /** Encodes record {@code r} into a fresh blank-padded segment buffer. */
     public byte[] write(T r) {
         return write(r, null);
     }
@@ -346,14 +352,17 @@ public final class SegmentMapper<T extends Record> {
 
     // Typed calls.
 
+    /** Executes {@code GU} on {@code pcb} with {@code ssas} and decodes the returned segment. */
     public T getUnique(Pcb pcb, SsaList ssas) {
         return read(pcb.getUnique(ssas));
     }
 
+    /** Executes {@code GN} on {@code pcb} with {@code ssas} and decodes the returned segment. */
     public T getNext(Pcb pcb, SsaList ssas) {
         return read(pcb.getNext(ssas));
     }
 
+    /** Executes {@code GHU} on {@code pcb} with {@code ssas} and decodes the returned segment. */
     public T getHoldUnique(Pcb pcb, SsaList ssas) {
         return read(pcb.getHoldUnique(ssas));
     }

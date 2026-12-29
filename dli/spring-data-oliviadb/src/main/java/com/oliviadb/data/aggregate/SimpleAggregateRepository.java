@@ -34,11 +34,13 @@ public class SimpleAggregateRepository<M, ID> implements AggregateRepository<M, 
     private final AuditorAware<?> auditorAware;
     private final DateTimeProvider dateTimeProvider;
 
+    /** Creates an aggregate repository backed by {@code mapping}, {@code template}, and {@code manager} without auditing hooks. */
     public SimpleAggregateRepository(
             AggregateMapping<M, ID> mapping, AggregateTemplate<?> template, AggregateTransactionManager manager) {
         this(mapping, template, manager, null, null);
     }
 
+    /** Creates an aggregate repository with optional Spring Data auditing ({@code auditorAware}) and clock ({@code clock}). */
     public SimpleAggregateRepository(
             AggregateMapping<M, ID> mapping,
             AggregateTemplate<?> template,

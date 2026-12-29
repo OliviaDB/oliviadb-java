@@ -17,6 +17,7 @@ public class SimpleDliRepository<T extends Record, K> implements DliCrudReposito
     private final int pcb;
     private final SegmentMapper<T> m;
 
+    /** Creates a repository executing DL/I CRUD calls for segment record {@code type} on {@code psb} PCB {@code pcb}. */
     public SimpleDliRepository(DliTemplate t, String psb, int pcb, Class<T> type) {
         this.t = t;
         this.psb = psb;

@@ -3,17 +3,19 @@ package com.oliviadb.embedded;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.oliviadb.client.JsonTransport;
 import com.oliviadb.client.OliviaDbException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 
 /**
- * A tenant of an {@link Embedded} store as one principal. It answers the network API's native routes
+ * A tenant of an {@link Embedded} database as one principal. It answers the network API's routes
  * as the server does (status, body, version), so {@code new Db(client)} runs the typed code
  * unchanged. A refusal is the {@link OliviaDbException} subclass the HTTP client throws for the status
- * ({@code NotFoundException}, {@code ConflictException}, ...).
+ * ({@code NotFoundException}, {@code ConflictException}, ...). There are no event streams: {@code GET
+ * /v1/changes} answers one batch.
  */
 public final class EmbeddedClient implements JsonTransport {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -22,12 +24,16 @@ public final class EmbeddedClient implements JsonTransport {
     private final String tenant;
     private final String principal;
 
-    EmbeddedClient(Embedded store, String tenant, String principal) {
+    private final boolean admin;
+
+    EmbeddedClient(Embedded store, String tenant, String principal, boolean admin) {
+        this.admin = admin;
         this.store = store;
         this.tenant = tenant;
         this.principal = principal;
     }
 
+    /** Returns the tenant identifier bound to this embedded client. */
     public String tenant() {
         return tenant;
     }
@@ -41,7 +47,9 @@ public final class EmbeddedClient implements JsonTransport {
             throw new UncheckedIOException(e);
         }
         int[] status = new int[1];
-        String out = Native.request(store.handle(), tenant, principal, method, path, text, status);
+        String out = admin
+                ? Native.adminRequest(store.handle(), tenant, principal, method, path, text, status)
+                : Native.request(store.handle(), tenant, principal, method, path, text, status);
         if (out == null) {
             throw new EmbeddedException(Native.lastError());
         }
@@ -61,32 +69,29 @@ public final class EmbeddedClient implements JsonTransport {
             throw new UncheckedIOException(e);
         }
         if (a.status() < 200 || a.status() >= 300) {
-            throw OliviaDbException.of(a.status(), a.status() == 404 ? embeddedLimit(method, path, v) : v);
+            throw OliviaDbException.of(a.status(), v);
         }
         return v;
     }
 
-    /**
-     * The embedded engine answers a route it does not have with a bare 404 ("no native route GET
-     * /v1/changes"). That looks like a missing node, so the problem's detail names the limit: the change
-     * stream and agent memory run on a server, not in the process (docs/embedded-aggregates.md of the core
-     * repository). Any other 404 (a node that does not exist) is left as the engine answered it.
-     */
-    private static JsonNode embeddedLimit(String method, String path, JsonNode problem) {
-        String detail = problem.path("detail").asText("");
-        if (!detail.startsWith("no native route") || !(problem instanceof ObjectNode o)) {
-            return problem;
-        }
-        String what = path.startsWith("/v1/changes")
-                ? "the change stream"
-                : path.startsWith("/v1/memory/") ? "agent memory" : method + " " + path;
-        ObjectNode copy = o.deepCopy();
-        copy.put(
-                "detail",
-                what + " is not available in embedded mode (the engine runs the aggregate routes in the process);"
-                        + " use a server, for example an ephemeral oliviadb-server or the container, for it: "
-                        + detail);
-        return copy;
+    /** A write under an idempotency key: a repeat answers the stored result and writes nothing. */
+    @Override
+    public JsonNode requestKeyed(String method, String path, Object body, String key) {
+        return request(method, with(path, "idempotency-key", key), body);
+    }
+
+    /** A write under a transaction handle the caller made. */
+    @Override
+    public JsonNode requestHandled(String method, String path, Object body, String txnId) {
+        return request(method, with(path, "txn-id", txnId), body);
+    }
+
+    /** A call in process has no headers: the server takes these as parameters of the path too. */
+    private static String with(String path, String parameter, String header) {
+        // as a server reads a header's value: without the spaces and tabs around it
+        String value = header.replaceAll("^[ \\t]+|[ \\t]+$", "");
+        String encoded = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+        return path + (path.contains("?") ? "&" : "?") + parameter + "=" + encoded;
     }
 
     /** Loads NDJSON operations (one JSON object per line, as the testkit fixtures); their number. */

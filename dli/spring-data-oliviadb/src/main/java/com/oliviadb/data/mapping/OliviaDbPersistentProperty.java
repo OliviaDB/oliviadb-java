@@ -18,6 +18,7 @@ import org.springframework.data.mapping.model.SimpleTypeHolder;
  * ({@link Child}).
  */
 public class OliviaDbPersistentProperty extends AnnotationBasedPersistentProperty<OliviaDbPersistentProperty> {
+    /** Creates property metadata for one Java property on an {@link OliviaDbPersistentEntity}. */
     public OliviaDbPersistentProperty(
             Property property, PersistentEntity<?, OliviaDbPersistentProperty> owner, SimpleTypeHolder types) {
         super(property, owner, types);
@@ -40,14 +41,17 @@ public class OliviaDbPersistentProperty extends AnnotationBasedPersistentPropert
         return k != null && !k.value().isEmpty() ? k.value() : fieldName();
     }
 
+    /** Returns the {@code @When} variant discriminator annotation, or {@code null} if unconditional. */
     public When when() {
         return findAnnotation(When.class);
     }
 
+    /** Returns the {@code @Indexed} secondary-index annotation, or {@code null} if unindexed. */
     public Indexed indexed() {
         return findAnnotation(Indexed.class);
     }
 
+    /** Returns {@code true} if this property represents a {@code @Child} segment collection. */
     public boolean isChild() {
         return isAnnotationPresent(Child.class);
     }

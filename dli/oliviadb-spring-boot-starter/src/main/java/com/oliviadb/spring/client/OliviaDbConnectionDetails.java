@@ -28,7 +28,10 @@ public interface OliviaDbConnectionDetails extends ConnectionDetails {
         return null;
     }
 
-    /** Bearer token (JWT), or {@code null} when unset. */
+    /**
+     * Bearer token (JWT), or {@code null} when unset. A bean of the application's own is asked again whenever the client
+     * needs a new token (before a JWT's {@code exp} and after a 401), so it may give a fresh one.
+     */
     default String getToken() {
         return null;
     }

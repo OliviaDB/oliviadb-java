@@ -14,6 +14,7 @@ import java.time.Duration;
  * @param failure why it did not connect ({@code null} when it connected)
  */
 public record ReconnectEvent(int slot, int attempt, Duration delay, RuntimeException failure) {
+    /** Returns {@code true} when this connection attempt succeeded ({@code failure == null}). */
     public boolean connected() {
         return failure == null;
     }

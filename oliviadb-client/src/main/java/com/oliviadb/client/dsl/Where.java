@@ -8,15 +8,21 @@ import java.util.Objects;
 public abstract class Where {
     /** Comparisons that work for any of the schema's types. */
     public enum Equality {
+        /** Equal ({@code =}). */
         EQ,
+        /** Not equal ({@code !=}). */
         NE
     }
 
     /** Comparisons for numbers, strings, dates and timestamps. */
     public enum Order {
+        /** Strictly less than ({@code <}). */
         LT,
+        /** Less than or equal ({@code <=}). */
         LE,
+        /** Strictly greater than ({@code >}). */
         GT,
+        /** Greater than or equal ({@code >=}). */
         GE
     }
 

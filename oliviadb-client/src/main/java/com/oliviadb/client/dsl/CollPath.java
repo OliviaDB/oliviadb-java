@@ -9,7 +9,9 @@ package com.oliviadb.client.dsl;
  * @param <N> what an insert takes (the type's {@code New})
  */
 public interface CollPath<M, N> {
+    /** Returns the encoded path of this collection. */
     Path path();
 
+    /** Returns the {@link ModelType} metadata describing nodes stored in this collection. */
     ModelType<M> type();
 }

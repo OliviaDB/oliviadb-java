@@ -94,6 +94,7 @@ class V2Test {
             {"$s", "%24s"},
             {"é", "%C3%A9"},
             {"a-b_c.d", "a-b_c.d"},
+            {"a:b", "a:b"},
         };
         for (var p : v) {
             assertEquals(p[1], KeyText.encodePart(p[0]));
@@ -246,6 +247,24 @@ class V2Test {
         var e = assertThrows(WireException.class, () -> f.answer(M.readTree("{\"index\":\"x\"}")));
         assertTrue(e.getMessage().contains("results"), e.getMessage());
         assertThrows(WireException.class, () -> new Find<String>("T", List.of("a", "b"), List.of("1"), n -> ""));
+    }
+
+    @Test
+    void aFindReadsCanonicalV2Shape() throws Exception {
+        // OliviaDB/oliviadb#565, server shape.rs (GET /v1/find/<type>?shape=v2): items[] with node.
+        var f = new Find<String>(
+                "Customer/Card",
+                List.of("pan"),
+                List.of("4111"),
+                n -> n.get("key").get("id").asText());
+        var a = f.answer(M.readTree("{\"index\":\"card_by_pan\",\"next\":\"ab\",\"items\":["
+                + "{\"path\":\"Customer/C1/Card/1\",\"record\":\"Customer/C1\",\"node\":{\"key\":{\"id\":\"C1\"},\"fields\":{}}},"
+                + "{\"path\":\"Customer/C2/Card/1\",\"record\":\"Customer/C2\"}]}"));
+        assertEquals("card_by_pan", a.index());
+        assertEquals("ab", a.next());
+        assertEquals("C1", a.hits().get(0).root());
+        assertNull(a.hits().get(1).root());
+        assertEquals("Customer/C2/Card/1", a.hits().get(1).path());
     }
 
     /** OliviaDB/oliviadb#357. */

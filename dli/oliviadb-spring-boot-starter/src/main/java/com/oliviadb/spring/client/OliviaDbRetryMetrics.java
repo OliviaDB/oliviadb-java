@@ -13,6 +13,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 public class OliviaDbRetryMetrics implements OliviaDbClientCustomizer {
     private final MeterRegistry reg;
 
+    /** Creates a client customizer recording HTTP retry and failover metrics into {@code reg}. */
     public OliviaDbRetryMetrics(MeterRegistry reg) {
         this.reg = reg;
     }

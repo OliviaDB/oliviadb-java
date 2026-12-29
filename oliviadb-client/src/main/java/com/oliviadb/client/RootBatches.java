@@ -20,6 +20,7 @@ public final class RootBatches {
     /** Sends the operations {@code start} to {@code end}. */
     @FunctionalInterface
     public interface Sender {
+        /** Sends operations in range {@code [start, end)} as one transaction. */
         void send(int start, int end);
     }
 

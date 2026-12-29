@@ -29,10 +29,12 @@ public final class Generator {
     private final String pkg;
     private final Map<String, String> files = new LinkedHashMap<>();
 
+    /** Creates a record generator targeting the given Java root package {@code pkg}. */
     public Generator(String pkg) {
         this.pkg = pkg;
     }
 
+    /** CLI entry point: expects {@code CATALOG.json PACKAGE OUTDIR} and writes generated Java record sources. */
     public static void main(String[] a) throws IOException {
         if (a.length != 3) {
             System.err.println("usage: Generator CATALOG.json PACKAGE OUTDIR");
@@ -50,6 +52,7 @@ public final class Generator {
         return files;
     }
 
+    /** Writes all generated Java source files under {@code root} and returns their paths. */
     public List<Path> write(Path root) throws IOException {
         List<Path> out = new ArrayList<>();
         for (var e : files.entrySet()) {
@@ -100,6 +103,7 @@ public final class Generator {
             JsonNode labels,
             String description) {}
 
+    /** Generates Java record sources in memory from the parsed semantic {@code catalog} JSON tree. */
     public void generate(JsonNode catalog) {
         Map<String, JsonNode> bound = new HashMap<>();
         for (JsonNode s : catalog.path("segments")) {

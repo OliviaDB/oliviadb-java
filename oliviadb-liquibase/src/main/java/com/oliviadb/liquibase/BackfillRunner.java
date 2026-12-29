@@ -45,11 +45,13 @@ public final class BackfillRunner {
     /** Callback invoked after each page checkpoint (receives 1-based checkpoint count). */
     @FunctionalInterface
     public interface AfterCheckpoint {
+        /** Called after checkpoint {@code checkpointNumber} has been persisted. */
         void onCheckpoint(long checkpointNumber) throws BackfillException;
     }
 
     /** Validated backfill step specification. */
     public record Step(String name, List<String> types, String from, String to, boolean onlyDefault, String hash) {
+        /** Creates and validates a backfill step specification and computes its canonical SHA-256 hash. */
         public static Step of(String name, String typePath, String from, String to, boolean onlyDefault) {
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("step name must not be blank");
@@ -68,6 +70,7 @@ public final class BackfillRunner {
             return new Step(name.trim(), types, from.trim(), to.trim(), onlyDefault, sha256Hex(canonical));
         }
 
+        /** Parses a slash-separated aggregate/child type path (rejecting blank segments, wildcards, and placeholders). */
         public static List<String> parseTypePath(String typePath) {
             if (typePath == null || typePath.isBlank()) {
                 throw new IllegalArgumentException("type path must not be blank (e.g. Customer/Account)");
@@ -85,6 +88,7 @@ public final class BackfillRunner {
             return List.copyOf(out);
         }
 
+        /** Formats the canonical migration statement hashed to detect step changes across restarts. */
         public static String canonicalStatement(List<String> types, String from, String to, boolean onlyDefault) {
             String base = "for " + String.join("/", types) + " set " + to + " = " + from;
             return onlyDefault ? base + " where " + to + " = default" : base;
@@ -93,10 +97,14 @@ public final class BackfillRunner {
 
     /** Execution options for {@link BackfillRunner#run(Step, Options)}. */
     public record Options(int pageSize, int concurrency, int maxContentionRetries, boolean dryRun) {
+        /** Default listing page size (100 nodes). */
         public static final int DEFAULT_PAGE_SIZE = 100;
+        /** Default per-page worker concurrency (1). */
         public static final int DEFAULT_CONCURRENCY = 1;
+        /** Default retry budget per node on 412 contention (8). */
         public static final int DEFAULT_CONTENTION_RETRIES = 8;
 
+        /** Validates option bounds ({@code pageSize} 1..1000, {@code concurrency} 1..64, {@code maxContentionRetries >= 0}). */
         public Options {
             if (pageSize < 1 || pageSize > 1000) {
                 throw new IllegalArgumentException("pageSize must be between 1 and 1000, got " + pageSize);
@@ -109,6 +117,7 @@ public final class BackfillRunner {
             }
         }
 
+        /** Returns default backfill execution options (pageSize=100, concurrency=1, maxContentionRetries=8, dryRun=false). */
         public static Options defaults() {
             return new Options(DEFAULT_PAGE_SIZE, DEFAULT_CONCURRENCY, DEFAULT_CONTENTION_RETRIES, false);
         }
@@ -122,19 +131,23 @@ public final class BackfillRunner {
     public static final class BackfillException extends Exception {
         private static final long serialVersionUID = 1L;
 
+        /** Creates a backfill exception with the given detail message. */
         public BackfillException(String message) {
             super(message);
         }
 
+        /** Creates a backfill exception with the given detail message and underlying cause. */
         public BackfillException(String message, Throwable cause) {
             super(message, cause);
         }
     }
 
+    /** Creates a backfill runner using {@code client} with no checkpoint callback. */
     public BackfillRunner(OliviaDbClient client) {
         this(client, null);
     }
 
+    /** Creates a backfill runner using {@code client} and optional {@code afterCheckpoint} hook. */
     public BackfillRunner(OliviaDbClient client, AfterCheckpoint afterCheckpoint) {
         this.client = Objects.requireNonNull(client, "client");
         this.afterCheckpoint = afterCheckpoint;

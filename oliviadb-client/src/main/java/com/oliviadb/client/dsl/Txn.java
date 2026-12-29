@@ -114,10 +114,12 @@ public final class Txn {
         return found;
     }
 
+    /** Queues an insert of {@code n} into collection {@code c} in this transaction. */
     public <M, N, C extends CanInsert & CollPath<M, N>> void insert(C c, N n) {
         insert(c, n, null);
     }
 
+    /** Queues an insert of {@code n} into collection {@code c} at {@code position} in this transaction. */
     public <M, N, C extends CanInsert & CollPath<M, N>> void insert(C c, N n, Position position) {
         Db.InsertOp op = Db.insertOp(c, n, position);
         ObjectNode o = Conn.object().put("op", "insert").put("path", op.path().text());
@@ -177,6 +179,7 @@ public final class Txn {
         return bound;
     }
 
+    /** Queues an update of node {@code p} using pre-built {@code patch} in this transaction. */
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> void updateWith(P p, X patch) {
         ObjectNode o =
                 Conn.object().put("op", "update").put("path", Db.stable(p).text());
@@ -250,10 +253,12 @@ public final class Txn {
         return idempotencyKey;
     }
 
+    /** Queues a delete of node {@code p} in this transaction (fails with 404 if absent). */
     public <M, P extends CanDelete & NodePath<M>> void delete(P p) {
         ops.add(Conn.object().put("op", "delete").put("path", Db.stable(p).text()));
     }
 
+    /** Queues a delete of node {@code p} in this transaction if it exists (no-op if absent). */
     public <M, P extends CanDelete & NodePath<M>> void deleteIfExists(P p) {
         ops.add(Conn.object()
                 .put("op", "delete")

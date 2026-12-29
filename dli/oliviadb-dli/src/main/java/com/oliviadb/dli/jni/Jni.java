@@ -11,6 +11,8 @@ import java.util.Objects;
  * closed one is refused). Applications use {@code OliviaDbSystem} and {@code DliProgram} instead.
  * Each method is the C ABI call of the same name ({@code oliviadb_dli.h}); a call that returns a
  * handle returns {@code null} where the C call returns 0 ({@link #lastError} says why).
+ *
+ * @hidden
  */
 public final class Jni {
     private Jni() {}
@@ -75,6 +77,10 @@ public final class Jni {
 
     public static int outcome(Sys sys) {
         return Native.outcome(raw(sys));
+    }
+
+    public static int programOutcome(Sys sys, long program) {
+        return Native.programOutcome(raw(sys), program);
     }
 
     public static void close(Sys sys) {

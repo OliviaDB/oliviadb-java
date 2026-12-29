@@ -17,6 +17,7 @@ public class OliviaDbClientHealthIndicator extends AbstractHealthIndicator {
     private final OliviaDbClient http;
     private final NativeTransport nat;
 
+    /** Creates a health indicator probing the configured HTTP and/or native client connection. */
     public OliviaDbClientHealthIndicator(OliviaDbClient http, NativeTransport nat) {
         this.http = http;
         this.nat = nat;

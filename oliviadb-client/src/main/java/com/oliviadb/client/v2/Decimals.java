@@ -8,6 +8,13 @@ import java.math.RoundingMode;
 /**
  * Exact decimals on {@link BigDecimal}: at most 63 digits, scale preserved on a round trip,
  * compared with {@link #eq} (never {@code equals}: {@code 1.0} and {@code 1.00} are the same value).
+ *
+ * {@snippet :
+ * import com.oliviadb.client.v2.Decimals;
+ * import java.math.BigDecimal;
+ * BigDecimal total = Decimals.add(Decimals.parse("12.50"), Decimals.parse("0.25"));
+ * System.out.println(total.toPlainString());
+ * }
  */
 public final class Decimals {
     /** The widest {@code decimal(p, s)} of the schema language. */
@@ -35,14 +42,17 @@ public final class Decimals {
         return checked(d.signum() == 0 ? d.abs() : d);
     }
 
+    /** Adds two exact decimals, throwing {@link WireException} if the result exceeds {@link #MAX_DIGITS}. */
     public static BigDecimal add(BigDecimal a, BigDecimal b) {
         return checked(a.add(b, MathContext.UNLIMITED));
     }
 
+    /** Subtracts {@code b} from {@code a}, throwing {@link WireException} if the result exceeds {@link #MAX_DIGITS}. */
     public static BigDecimal sub(BigDecimal a, BigDecimal b) {
         return checked(a.subtract(b, MathContext.UNLIMITED));
     }
 
+    /** Multiplies two exact decimals, throwing {@link WireException} if the result exceeds {@link #MAX_DIGITS}. */
     public static BigDecimal mul(BigDecimal a, BigDecimal b) {
         return checked(a.multiply(b, MathContext.UNLIMITED));
     }

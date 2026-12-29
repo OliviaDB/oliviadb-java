@@ -59,16 +59,20 @@ jobs:
           done
           echo "::error::no finished ci run of $GITHUB_SHA on main after three hours"; exit 1
 
-  release:
+  build:
     needs: ci-green
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # One timestamp in every jar, so that the jars of the GitHub release and of Maven Central are
+      # the same bytes (OliviaDB/oliviadb#544).
+      - name: Reproducible jar timestamps
+        run: echo "MAVEN_ARGS=-Dproject.build.outputTimestamp=$(git log -1 --format=%cI)" >> "$GITHUB_ENV"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -102,12 +106,58 @@ jobs:
           done
           n=$(unzip -l "dist/oliviadb-embedded-$v.jar" | grep -c 'native/.*/liboliviadb_embedded_jni\.')
           [ "$n" = 4 ] || { echo "::error::oliviadb-embedded-$v.jar carries $n JNI libraries, not 4"; exit 1; }
-      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      # What each package of the release declares and holds, read from dist/ (OliviaDB/oliviadb#1123).
+      - name: SBOM of the built packages
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 -I tools/release-sbom.py --dist dist --name oliviadb-java --tag "$TAG" --output "dist/oliviadb-java-$TAG.spdx.json"
+      - name: The SBOM and what its check installs, for the job sbom-check
+        run: mkdir sbom && cp dist/*.spdx.json tools/requirements-sbom.txt sbom/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: .
-          format: spdx-json
-          output-file: dist/oliviadb-java-${{ github.ref_name }}.spdx.json
-          upload-artifact: false
+          name: sbom
+          path: sbom/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  sbom-check:
+    # The SPDX project's own validator reads the SBOM before it is published. It is third-party
+    # code, so it runs apart: no permission, no secret, no checkout, and nothing it makes is used.
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: sbom/
+      - name: Install the validator (every package pinned by hash)
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install -q --require-hashes --only-binary :all: -r sbom/requirements-sbom.txt
+      - name: Validate the SBOM
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          : "${TAG:?TAG is not set}"
+          venv/bin/pyspdxtools -i "sbom/oliviadb-java-$TAG.spdx.json"
+
+  release:
+    needs: [build, sbom-check]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
       - name: Checksums and notes
         env:
           TAG: ${{ github.ref_name }}
@@ -133,6 +183,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # One timestamp in every jar, so that the jars of the GitHub release and of Maven Central are
+      # the same bytes (OliviaDB/oliviadb#544).
+      - name: Reproducible jar timestamps
+        run: echo "MAVEN_ARGS=-Dproject.build.outputTimestamp=$(git log -1 --format=%cI)" >> "$GITHUB_ENV"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -189,6 +243,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # One timestamp in every jar, so that the jars of the GitHub release and of Maven Central are
+      # the same bytes (OliviaDB/oliviadb#544).
+      - name: Reproducible jar timestamps
+        run: echo "MAVEN_ARGS=-Dproject.build.outputTimestamp=$(git log -1 --format=%cI)" >> "$GITHUB_ENV"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin

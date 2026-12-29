@@ -11,12 +11,16 @@ import java.util.Optional;
  * scan), save a GHU then REPL or ISRT, deleteById a GHU and DLET.
  */
 public interface DliCrudRepository<T extends Record, K> {
+    /** Reads a root segment by key via a qualified {@code GU}, returning empty on {@code GE}. */
     Optional<T> findById(K key);
 
+    /** Returns {@code true} if a root segment exists for {@code key}. */
     boolean existsById(K key);
 
+    /** Scans and returns all root segments of type {@code T} in database order. */
     List<T> findAll();
 
+    /** Scans and returns the total number of root segments of type {@code T}. */
     long count();
 
     /** A root: replaced when its key exists (bytes it does not map are kept), else inserted. */

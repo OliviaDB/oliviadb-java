@@ -44,6 +44,20 @@ import java.util.stream.StreamSupport;
  * transaction bound to a thread and no transaction object to share ({@link #begin} and {@link
  * #commit} let a framework bind one). Its lifecycle is its
  * client's: close the {@link NativeClient} when the application stops.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.client.dsl.Db;
+ * import com.oliviadb.client.dsl.Path;
+ * import java.net.URI;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     Db db = new Db(client);
+ *     var row = db.getUntyped(Path.root("Customer").level("C1")).send();
+ *     System.out.println(row);
+ * }
+ * }
  */
 public class Db {
     /** How often {@link #txn} runs its function again after a 412. */
@@ -51,6 +65,7 @@ public class Db {
 
     private final Conn conn;
 
+    /** Creates a typed database facade over HTTP using {@code client}. */
     public Db(OliviaDbClient client) {
         this.conn = new Conn((JsonTransport) client);
     }
@@ -86,6 +101,7 @@ public class Db {
         return page.following();
     }
 
+    /** Starts a node or subtree read request for path {@code p} (call {@code send()} or chain {@code tree()}). */
     public <M, P extends CanTree & NodePath<M>> TreeGet<M> get(P p) {
         return new TreeGet<>(conn, p);
     }
@@ -186,6 +202,7 @@ public class Db {
             return this;
         }
 
+        /** Pins the range lookup to snapshot version {@code v}. */
         public RangeReq<R> asOf(long v) {
             params.put("as_of", Long.toUnsignedString(v));
             return this;
@@ -399,6 +416,7 @@ public class Db {
         return new InsertedMany(out);
     }
 
+    /** Updates the node at {@code p} using pre-built {@code patch}. */
     public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
         return written(conn.write("PATCH", stable(p), patch.body(p.type())));
     }
@@ -461,15 +479,18 @@ public class Db {
             this.id = id;
         }
 
+        /** Inserts {@code n} into collection {@code c} under this transaction handle. */
         public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n) {
             return insert(c, n, null);
         }
 
+        /** Inserts {@code n} into collection {@code c} at {@code position} under this transaction handle. */
         public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n, Position position) {
             InsertOp op = insertOp(c, n, position);
             return written(conn.writeHandled("POST", op.path(), op.body(), id));
         }
 
+        /** Upserts {@code node} at {@code path} within {@code collection} under this transaction handle. */
         public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> Written put(
                 P path, C collection, N node) {
             Txn t = begin();
@@ -478,18 +499,22 @@ public class Db {
             return commit(t);
         }
 
+        /** Updates node {@code p} with pre-built {@code patch} under this transaction handle. */
         public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
             return written(conn.writeHandled("PATCH", stable(p), patch.body(p.type()), id));
         }
 
+        /** Updates node {@code p} with the patch built by {@code f} under this transaction handle. */
         public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written update(P p, UnaryOperator<X> f) {
             return updateWith(p, f.apply(p.patch()));
         }
 
+        /** Deletes node {@code p} under this transaction handle (404 if absent). */
         public <M, P extends CanDelete & NodePath<M>> Written delete(P p) {
             return written(conn.writeHandled("DELETE", stable(p), Conn.object(), id));
         }
 
+        /** Deletes node {@code p} under this transaction handle if it exists (no-op if absent). */
         public <M, P extends CanDelete & NodePath<M>> Written deleteIfExists(P p) {
             Txn t = begin();
             t.txnId(id);
@@ -506,15 +531,18 @@ public class Db {
             this.key = key;
         }
 
+        /** Inserts {@code n} into collection {@code c} under this idempotency key. */
         public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n) {
             return insert(c, n, null);
         }
 
+        /** Inserts {@code n} into collection {@code c} at {@code position} under this idempotency key. */
         public <M, N, C extends CanInsert & CollPath<M, N>> Written insert(C c, N n, Position position) {
             InsertOp op = insertOp(c, n, position);
             return written(conn.write("POST", op.path(), op.body(), key));
         }
 
+        /** Upserts {@code node} at {@code path} within {@code collection} under this idempotency key. */
         public <M, N, P extends NodePath<M>, C extends CanPut & CollPath<M, N>> Written put(
                 P path, C collection, N node) {
             Txn t = begin();
@@ -523,18 +551,22 @@ public class Db {
             return commit(t);
         }
 
+        /** Updates node {@code p} with pre-built {@code patch} under this idempotency key. */
         public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written updateWith(P p, X patch) {
             return written(conn.write("PATCH", stable(p), patch.body(p.type()), key));
         }
 
+        /** Updates node {@code p} with the patch built by {@code f} under this idempotency key. */
         public <M, X extends Patch, P extends CanUpdate<X> & NodePath<M>> Written update(P p, UnaryOperator<X> f) {
             return updateWith(p, f.apply(p.patch()));
         }
 
+        /** Deletes node {@code p} under this idempotency key (404 if absent). */
         public <M, P extends CanDelete & NodePath<M>> Written delete(P p) {
             return written(conn.write("DELETE", stable(p), Conn.object(), key));
         }
 
+        /** Deletes node {@code p} under this idempotency key if it exists (no-op if absent). */
         public <M, P extends CanDelete & NodePath<M>> Written deleteIfExists(P p) {
             Txn t = begin();
             t.idempotencyKey(key);
@@ -654,37 +686,69 @@ public class Db {
         } catch (OliviaDbException.NotFoundException e) {
             return java.util.Optional.empty();
         } catch (OliviaDbException.InvalidRequestException e) {
-            throw lookupRefused(e);
+            throw lookupRefused(conn, e);
         }
     }
 
-    /** A server before 0.7 does not know {@code lookup}: it reads a transaction without operations. */
-    static OliviaDbException lookupRefused(OliviaDbException e) {
-        if (!e.problem().path("detail").asText().startsWith("ops:")) {
+    /** The capability of a server that answers {@code txnResult} (spec native-protocol.md 5). */
+    private static final String LOOKUP = "txn.idempotency-lookup";
+
+    /**
+     * A server before 0.7 refuses {@code lookup} in its own words, so the answer is not read: it also
+     * lacks the capability (spec sdk-dsl.md 3). {@code features} is what the server lists, or null
+     * when that could not be asked: then the refusal stands.
+     */
+    static OliviaDbException lookupRefused(OliviaDbException e, JsonNode features) {
+        if (features == null || !features.isArray()) {
             return e;
         }
+        for (JsonNode name : features) {
+            if (LOOKUP.equals(name.asText())) {
+                return e;
+            }
+        }
         ObjectNode problem = ((ObjectNode) e.problem().deepCopy())
-                .put("detail", "txnResult needs a server of 0.7 or later (capability txn.idempotency-lookup)");
+                .put("detail", "txnResult needs a server of 0.7 or later (capability " + LOOKUP + ")");
         return new OliviaDbException.NotSupportedException(e.status(), problem);
+    }
+
+    /** {@link #lookupRefused(OliviaDbException, JsonNode)} with what the server lists now. */
+    static OliviaDbException lookupRefused(Conn conn, OliviaDbException e) {
+        JsonNode features;
+        try {
+            features = conn.features();
+        } catch (OliviaDbException | UnsupportedOperationException notAsked) {
+            features = null;
+        }
+        return lookupRefused(e, features);
     }
 
     /** {@link #txnResult} without blocking the caller. */
     public CompletableFuture<java.util.Optional<Written>> txnResultAsync(String idempotencyKey) {
         Txn.checkKey(idempotencyKey);
         ObjectNode body = Conn.object().put("idempotency_key", idempotencyKey).put("lookup", true);
-        return conn.txnAsync(body).handle((answer, failed) -> {
+        CompletableFuture<java.util.Optional<Written>> result = new CompletableFuture<>();
+        conn.txnAsync(body).whenComplete((answer, failed) -> {
             if (failed == null) {
-                return java.util.Optional.of(written(answer));
+                try {
+                    result.complete(java.util.Optional.of(written(answer)));
+                } catch (RuntimeException e) {
+                    result.completeExceptionally(e);
+                }
+                return;
             }
             Throwable cause = Async.cause(failed);
             if (cause instanceof OliviaDbException.NotFoundException) {
-                return java.util.Optional.empty();
+                result.complete(java.util.Optional.empty());
+            } else if (cause instanceof OliviaDbException.InvalidRequestException invalid) {
+                conn.featuresAsync()
+                        .whenComplete(
+                                (features, notAsked) -> result.completeExceptionally(lookupRefused(invalid, features)));
+            } else {
+                result.completeExceptionally(cause);
             }
-            if (cause instanceof OliviaDbException.InvalidRequestException invalid) {
-                throw lookupRefused(invalid);
-            }
-            throw new java.util.concurrent.CompletionException(cause);
         });
+        return result;
     }
 
     /**
@@ -1055,6 +1119,7 @@ public class Db {
      */
     @FunctionalInterface
     public interface Request<T> {
+        /** Executes this request synchronously and returns its decoded answer. */
         T send();
 
         /**
@@ -1397,11 +1462,13 @@ public class Db {
             return this;
         }
 
+        /** Sets the inclusive upper key bound for the listing. */
         public ListReq<M> to(Object... parts) {
             params.put("to", Path.levelOf(parts));
             return this;
         }
 
+        /** Restricts the listing to keys starting with the given prefix parts. */
         public ListReq<M> prefix(Object... parts) {
             params.put("prefix", Path.levelOf(parts));
             return this;
@@ -1420,6 +1487,7 @@ public class Db {
             return this;
         }
 
+        /** Pins the listing to snapshot version {@code v}. */
         public ListReq<M> asOf(long v) {
             params.put("as_of", Long.toUnsignedString(v));
             softAsOf = false;
@@ -1968,11 +2036,13 @@ public class Db {
             body.put("query", text);
         }
 
+        /** Sets the maximum token budget for full-text recall hits. */
         public SearchReq<H> budget(long tokens) {
             body.put("budget", tokens);
             return this;
         }
 
+        /** Sets the maximum number of search hits returned. */
         public SearchReq<H> limit(int n) {
             body.put("limit", n);
             return this;
@@ -2097,6 +2167,7 @@ public class Db {
             return open();
         }
 
+        /** Sets the maximum number of change events requested per server batch. */
         public WatchReq<C> limit(int n) {
             this.limit = n;
             return this;
@@ -2248,6 +2319,8 @@ public class Db {
         private String position;
         private Change<C> pending;
         private int failures;
+        /** Opened again after a 401 and nothing read since: another one ends the stream. */
+        private boolean renewing;
 
         ChangeStream(
                 Conn conn,
@@ -2315,6 +2388,7 @@ public class Db {
                     }
                     pending = Change.read(record, types, conn::layoutFields);
                     failures = 0;
+                    renewing = false;
                 } catch (OliviaDbException | java.io.UncheckedIOException e) {
                     if (!closed) {
                         cutOff(e);
@@ -2419,6 +2493,11 @@ public class Db {
             boolean lost = e instanceof java.io.UncheckedIOException
                     || e instanceof OliviaDbException.UnavailableException u
                             && (u.retryable() || u instanceof OliviaDbException.ConnectionClosedException);
+            // A stream ends with 401 when its token ends (OliviaDB/oliviadb#1153): opened again, once.
+            if (!renewing && e instanceof OliviaDbException.AuthenticationException) {
+                renewing = true;
+                lost = true;
+            }
             if (!lost || position == null || failures >= RESUME_ATTEMPTS) {
                 close();
                 throw (RuntimeException) named(e, position);
@@ -2465,11 +2544,13 @@ public class Db {
             this.p = p;
         }
 
+        /** Requests the full subtree under the target node ({@code ?tree=true}). */
         public UntypedGet tree() {
             params.put("tree", "true");
             return this;
         }
 
+        /** Pins the untyped read to snapshot version {@code v}. */
         public UntypedGet asOf(long v) {
             params.put("as_of", Long.toUnsignedString(v));
             return this;

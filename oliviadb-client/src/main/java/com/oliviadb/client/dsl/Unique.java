@@ -10,6 +10,7 @@ package com.oliviadb.client.dsl;
  * @param root the root's table
  */
 public record Unique<R>(String index, String key, ModelType<R> root) {
+    /** Creates a unique secondary-index lookup descriptor for {@code index}, root {@code root}, and key {@code parts}. */
     public static <R> Unique<R> of(String index, ModelType<R> root, Object... parts) {
         return new Unique<>(index, Path.levelOf(parts), root);
     }

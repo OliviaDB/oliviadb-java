@@ -13,7 +13,17 @@ import java.util.function.Function;
 
 /** The operations of one transaction of the version 2 handle ({@code V2Db}). */
 public final class Txn {
-    private final List<ObjectNode> ops = new ArrayList<>();
+    private final List<ObjectNode> ops = new ArrayList<>() {
+        @Override
+        public boolean add(ObjectNode op) {
+            if (sealed) {
+                throw new IllegalStateException(
+                        "the transaction was already sent: an operation added now would never reach the server");
+            }
+            return super.add(op);
+        }
+    };
+    private boolean sealed;
     private String idempotencyKey;
     private final TxnReader reader;
     private final int attempt;
@@ -21,6 +31,14 @@ public final class Txn {
     private final Set<String> seen = new HashSet<>();
 
     private final Set<String> bound = new HashSet<>();
+
+    /**
+     * No operation is taken from here on: the handle calls it when it sends the transaction, and when the run of
+     * its function ends. A later operation throws {@link IllegalStateException}.
+     */
+    public void seal() {
+        sealed = true;
+    }
 
     /** A transaction with no handle to read through. */
     public Txn() {
@@ -81,6 +99,19 @@ public final class Txn {
         Versioned<T> v = peek(read, keys);
         unchangedSince(v.version(), keys);
         return v;
+    }
+
+    /**
+     * The number of the step just made: the place of its result in {@link Written#results()}.
+     *
+     * @return the number
+     * @throws IllegalStateException when there is no step yet
+     */
+    public int lastStep() {
+        if (ops.isEmpty()) {
+            throw new IllegalStateException("the transaction has no step yet");
+        }
+        return ops.size() - 1;
     }
 
     /**

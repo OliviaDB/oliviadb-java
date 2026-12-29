@@ -12,5 +12,6 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface Indexes {
+    /** The repeated {@link Index} annotations declared on the type. */
     Index[] value();
 }

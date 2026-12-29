@@ -18,6 +18,7 @@ import java.util.Optional;
  */
 public record Included<T, R>(
         Page<T> page, Map<String, R> targets, Map<String, OliviaDbException> failed, boolean oneState) {
+    /** Wraps {@code targets} and {@code failed} in unmodifiable map views. */
     public Included {
         targets = Collections.unmodifiableMap(targets);
         failed = Collections.unmodifiableMap(failed);

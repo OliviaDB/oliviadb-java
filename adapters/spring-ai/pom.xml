@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-spring-ai</artifactId>
-  <version>0.7.0</version>
+  <version>0.7.1</version>
   <name>OliviaDB for Spring AI</name>
   <description>Spring AI ChatMemoryRepository and VectorStore backed by OliviaDB (built against Spring AI 2.1.0)</description>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
@@ -23,21 +23,21 @@
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <spring-ai.version>2.1.0</spring-ai.version>
+    <spring-ai.version>2.1.1</spring-ai.version>
   </properties>
   <dependencyManagement>
     <dependencies>
       <!-- Jackson 2 at one version in every module (the Spring Boot BOM imported by the starters
            would otherwise pick its own): 2.23.0 carries the fixes of the 2026 advisories against
            jackson-core and jackson-databind 2.20/2.21. -->
-      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.1</version><type>pom</type><scope>import</scope></dependency>
       <!-- Jackson 3, which Spring AI uses, likewise: 3.3.0 carries the fixes of the 2026 advisories
            against tools.jackson.core 3.0/3.1. -->
-      <dependency><groupId>tools.jackson</groupId><artifactId>jackson-bom</artifactId><version>3.3.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>tools.jackson</groupId><artifactId>jackson-bom</artifactId><version>3.3.1</version><type>pom</type><scope>import</scope></dependency>
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.7.0</version></dependency>
+    <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-client</artifactId><version>0.7.1</version></dependency>
     <dependency><groupId>org.springframework.ai</groupId><artifactId>spring-ai-model</artifactId><version>${spring-ai.version}</version></dependency>
     <dependency><groupId>org.springframework.ai</groupId><artifactId>spring-ai-vector-store</artifactId><version>${spring-ai.version}</version></dependency>
     <dependency><groupId>org.springframework.ai</groupId><artifactId>spring-ai-session</artifactId><version>${spring-ai.version}</version></dependency>
@@ -56,7 +56,7 @@
         <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.5.1</version>
         <configuration><archive><manifestEntries><Automatic-Module-Name>com.oliviadb.springai</Automatic-Module-Name></manifestEntries></archive></configuration>
       </plugin>
-      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.6.1</version></plugin>
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.7.0</version></plugin>
     </plugins>
   </build>
   <profiles>

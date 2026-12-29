@@ -161,6 +161,7 @@ public final class SchemaTools {
         }
     }
 
+    /** CLI entry point delegating to {@link #run(String[])} and exiting with its status code. */
     public static void main(String[] args) {
         System.exit(run(args));
     }

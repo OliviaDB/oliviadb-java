@@ -36,6 +36,7 @@ public class BackfillChange extends AbstractChange {
     private Integer maxContentionRetries;
     private Boolean dryRun;
 
+    /** Returns the aggregate or child type path to walk (e.g. {@code Customer/Account}). */
     @DatabaseChangeProperty(
             description = "Aggregate or child type path to walk (e.g. Customer/Account)",
             exampleValue = "Customer/Account",
@@ -44,10 +45,12 @@ public class BackfillChange extends AbstractChange {
         return type;
     }
 
+    /** Sets the aggregate or child type path to walk. */
     public void setType(String type) {
         this.type = type;
     }
 
+    /** Returns the source field name read and guarded with a check precondition. */
     @DatabaseChangeProperty(
             description = "Source field name to read and guard with a check precondition",
             exampleValue = "balance",
@@ -56,10 +59,12 @@ public class BackfillChange extends AbstractChange {
         return from;
     }
 
+    /** Sets the source field name to copy from. */
     public void setFrom(String from) {
         this.from = from;
     }
 
+    /** Returns the destination field name to populate. */
     @DatabaseChangeProperty(
             description = "Destination field name to populate",
             exampleValue = "balance_v2",
@@ -68,10 +73,12 @@ public class BackfillChange extends AbstractChange {
         return to;
     }
 
+    /** Sets the destination field name to populate. */
     public void setTo(String to) {
         this.to = to;
     }
 
+    /** Returns whether only nodes whose destination field holds its default value are updated. */
     @DatabaseChangeProperty(
             description =
                     "Only copy into nodes whose destination field still holds its type default (where TO = default)",
@@ -81,10 +88,12 @@ public class BackfillChange extends AbstractChange {
         return onlyDefault;
     }
 
+    /** Sets whether to guard writes with {@code where to = default}. */
     public void setOnlyDefault(Boolean onlyDefault) {
         this.onlyDefault = onlyDefault;
     }
 
+    /** Returns the checkpoint step name stored under agent state {@code ["migrations"]}, or {@code null} to default to the changeset id. */
     @DatabaseChangeProperty(
             description =
                     "Step name recorded under agent-state namespace ['migrations'] (defaults to the changeset id)",
@@ -94,10 +103,12 @@ public class BackfillChange extends AbstractChange {
         return stepName;
     }
 
+    /** Sets the checkpoint step name stored under {@code ["migrations"]}. */
     public void setStepName(String stepName) {
         this.stepName = stepName;
     }
 
+    /** Returns the number of nodes read per listing page (1 to 1000, default 100). */
     @DatabaseChangeProperty(
             description = "Nodes read per listing page (1 to 1000, default 100)",
             exampleValue = "100",
@@ -106,10 +117,12 @@ public class BackfillChange extends AbstractChange {
         return pageSize;
     }
 
+    /** Sets the number of nodes read per listing page (1 to 1000). */
     public void setPageSize(Integer pageSize) {
         this.pageSize = pageSize;
     }
 
+    /** Returns the number of nodes copied concurrently per page (1 to 64, default 1). */
     @DatabaseChangeProperty(
             description = "Nodes of one page copied concurrently (1 to 64, default 1)",
             exampleValue = "4",
@@ -118,10 +131,12 @@ public class BackfillChange extends AbstractChange {
         return concurrency;
     }
 
+    /** Sets the number of nodes copied concurrently per page (1 to 64). */
     public void setConcurrency(Integer concurrency) {
         this.concurrency = concurrency;
     }
 
+    /** Returns the maximum retry attempts per node on HTTP 412 contention (default 8). */
     @DatabaseChangeProperty(
             description = "Maximum retries per node when a concurrent writer changes 'from' (default 8)",
             exampleValue = "8",
@@ -130,10 +145,12 @@ public class BackfillChange extends AbstractChange {
         return maxContentionRetries;
     }
 
+    /** Sets the maximum retry attempts per node on HTTP 412 contention. */
     public void setMaxContentionRetries(Integer maxContentionRetries) {
         this.maxContentionRetries = maxContentionRetries;
     }
 
+    /** Returns whether to examine and count nodes without writing data or checkpoints (default {@code false}). */
     @DatabaseChangeProperty(
             description = "Examine nodes and count copies without writing data or checkpoints (default false)",
             exampleValue = "false",
@@ -142,6 +159,7 @@ public class BackfillChange extends AbstractChange {
         return dryRun;
     }
 
+    /** Sets dry-run mode (examine without writing). */
     public void setDryRun(Boolean dryRun) {
         this.dryRun = dryRun;
     }

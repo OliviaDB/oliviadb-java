@@ -48,6 +48,7 @@ public final class Codecs {
         return s.toString();
     }
 
+    /** Decodes a COMP-3 packed decimal field of {@code len} bytes at {@code off} with {@code scale} fractional digits; throws {@link CodecException} on invalid nibbles or sign. */
     public static BigDecimal decodePacked(byte[] b, int off, int len, int scale) {
         String what = "packed X'" + hex(b, off, len) + "'";
         BigInteger v = BigInteger.ZERO;
@@ -73,6 +74,7 @@ public final class Codecs {
         }
     }
 
+    /** Encodes {@code v} as COMP-3 packed decimal into {@code b[off..off+len)} at {@code scale}; throws {@link CodecException} on sign or digit overflow. */
     public static void encodePacked(BigDecimal v, byte[] b, int off, int len, int scale, boolean signed) {
         String what = "packed(" + len + ")";
         BigInteger u = unscaled(v, scale, what);

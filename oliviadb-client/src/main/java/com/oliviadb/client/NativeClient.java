@@ -91,6 +91,15 @@ import javax.net.ssl.SSLSocketFactory;
  * after a failover) and is what a long-lived {@link com.oliviadb.client.dsl.Db} should use. A
  * read can be sent again; for a write whose answer you did not get, read before you write again. Calls block the calling
  * thread (virtual threads are fine). {@link Changes} is read by one thread at a time.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.NativeClient;
+ * try (NativeClient client = NativeClient.connectTls(
+ *         "localhost", 7655, new NativeClient.TlsOptions(), "token", "dev-key")) {
+ *     NativeClient.Ack catalog = client.catalog();
+ *     System.out.println(catalog.status);
+ * }
+ * }
  */
 public final class NativeClient implements NativeTransport {
     private static final int HEADER = 10;
@@ -277,21 +286,33 @@ public final class NativeClient implements NativeTransport {
 
     /** The kind of a logical type of a field or key part ({@code schema.md} 4.1). */
     public enum Kind {
+        /** Fixed- or variable-length UTF-8 string. */
         STRING,
+        /** Fixed-length raw byte sequence. */
         BYTES,
+        /** Signed or unsigned integer ({@code int8..int64}, {@code uint8..uint64}). */
         INT,
+        /** Exact base-10 fixed-scale decimal ({@code decimal(p,s)}). */
         DECIMAL,
+        /** Proleptic Gregorian calendar date ({@code date}). */
         DATE,
+        /** UTC timestamp in microseconds since the Unix epoch ({@code timestamp}). */
         TIMESTAMP,
+        /** Boolean value ({@code bool}). */
         BOOL,
+        /** 64-bit IEEE-754 floating-point number ({@code float64}). */
         FLOAT64,
+        /** Named enumeration ({@code enum}). */
         ENUM,
+        /** Variable-length full-text string ({@code text}). */
         TEXT,
+        /** Typed node reference ({@code ref T}). */
         REF
     }
 
     /** A logical type. */
     public static final class Type {
+        /** Logical type category. */
         public final Kind kind;
         /** BYTES: the length. */
         public final int length;
@@ -387,14 +408,20 @@ public final class NativeClient implements NativeTransport {
 
     /** A field of a descriptor: where it lies in a node's data and whether the caller sees it. */
     public static final class Field {
+        /** Stable schema field number. */
         public final long number;
+        /** Schema field name. */
         public final String name;
+        /** Logical type metadata for this field. */
         public final Type type;
         /** In the tail ({@code offset} is then the index among the tail fields). */
         public final boolean tail;
 
+        /** Byte offset in the fixed section, or index in the variable-length tail when {@link #tail} is {@code true}. */
         public final int offset;
+        /** Byte length in the fixed section (0 for tail fields). */
         public final int length;
+        /** Fractional decimal digits for {@link Kind#DECIMAL} fields. */
         public final int scale;
         /** 0 hidden, 1 shown, 2 masked (spec section 5). */
         public final int shown;
@@ -452,8 +479,11 @@ public final class NativeClient implements NativeTransport {
 
     /** A key part of a descriptor. */
     public static final class KeyPart {
+        /** Key part name as declared in the schema. */
         public final String name;
+        /** Logical type of this key part. */
         public final Type type;
+        /** {@code true} when sorted in descending order. */
         public final boolean descending;
 
         KeyPart(String name, Type type, boolean descending) {
@@ -465,13 +495,20 @@ public final class NativeClient implements NativeTransport {
 
     /** A type descriptor (spec section 5). */
     public static final class Desc {
+        /** Server layout identifier hash. */
         public final String layout;
+        /** Slash-separated schema type path (e.g. {@code Customer/Account}). */
         public final String typePath;
+
         final int bucket;
         final boolean ordinal;
+        /** Key parts defining this node's level in key order. */
         public final List<KeyPart> key;
+
         final int fixed;
+        /** Field descriptors visible or known for this layout. */
         public final List<Field> fields;
+
         final List<Map.Entry<Field, byte[]>> defaults;
         final Map<Integer, String> children;
         /** Fixed string(n) fields outside variant cases, by offset: {offset, n} (spec 6.3). */
@@ -735,7 +772,9 @@ public final class NativeClient implements NativeTransport {
     /** One node of a result: its bytes are those of the frame it came in. */
     public static final class Node {
         final Desc desc;
+        /** Zero-based tree depth of this node in the response. */
         public final int depth;
+
         final byte[] buf;
         /** The node's own key component, as stored ({@code path-keys.md}). */
         final int keyOff;
@@ -787,6 +826,7 @@ public final class NativeClient implements NativeTransport {
             this.score = score;
         }
 
+        /** Returns the {@link Desc} type descriptor used to decode this node. */
         public Desc desc() {
             return desc;
         }
@@ -1269,6 +1309,7 @@ public final class NativeClient implements NativeTransport {
         /** A path-only entry: the record's path and the indexed node's. */
         public final String path;
 
+        /** Path of the indexed node matched by a lookup, or {@code null}. */
         public final String hitPath;
 
         Entry(Node node, String path, String hitPath) {
@@ -1384,7 +1425,9 @@ public final class NativeClient implements NativeTransport {
         /** Asynchronous indexes: applied through this version, and whether caught up. */
         public Long appliedThrough;
 
+        /** Whether an asynchronous index has caught up to the latest commit, or {@code null}. */
         public Boolean caughtUp;
+        /** Server-reported token budget count for recall queries, or {@code null}. */
         public Long tokens;
 
         /**
@@ -1592,6 +1635,10 @@ public final class NativeClient implements NativeTransport {
     private final boolean credit;
     /** From READY {@code features}: the server has transaction handles. */
     private final boolean txnIds;
+    /** From READY {@code features}: what {@code GET /v1/capabilities} lists, comma separated. */
+    private final String readyFeatures;
+    /** What the connection was authenticated with: a pool with a token function compares it. */
+    final String credential;
     /** Free slots among the server's {@code max_streams} requests in flight. */
     private final java.util.concurrent.Semaphore slots;
     /** Why the connection ended, once it has. */
@@ -1623,8 +1670,9 @@ public final class NativeClient implements NativeTransport {
         this.out = out;
         this.conn = conn;
         long[] limits;
+        String[] listed = {""};
         try {
-            limits = handshake(in, out, conn, scheme, credential, deadlineNanos);
+            limits = handshake(in, out, conn, scheme, credential, deadlineNanos, listed);
             // The request reader must not inherit the handshake deadline. Disarm it
             // before starting the reader, which may immediately see EOF and close.
             if (conn instanceof Socket socket) {
@@ -1642,6 +1690,8 @@ public final class NativeClient implements NativeTransport {
         this.changeStarted = limits[2] == 1;
         this.credit = limits[3] == 1;
         this.txnIds = limits[4] == 1;
+        this.readyFeatures = listed[0];
+        this.credential = credential;
         this.slots = new java.util.concurrent.Semaphore((int) Math.min(limits[1], Integer.MAX_VALUE));
         // The threads hold the connection's parts, not this object: a client that becomes
         // unreachable is closed by the cleaner.
@@ -1663,7 +1713,13 @@ public final class NativeClient implements NativeTransport {
 
     /** The handshake; returns {@code {max_frame, max_streams}} of READY. */
     private static long[] handshake(
-            InputStream in, OutputStream out, AutoCloseable conn, String scheme, String credential, Long deadlineNanos)
+            InputStream in,
+            OutputStream out,
+            AutoCloseable conn,
+            String scheme,
+            String credential,
+            Long deadlineNanos,
+            String[] features)
             throws IOException {
         // HELLO and AUTH together (spec section 3), then READY and AUTH_OK.
         java.io.ByteArrayOutputStream hello = new java.io.ByteArrayOutputStream();
@@ -1708,6 +1764,7 @@ public final class NativeClient implements NativeTransport {
                     String k = r.str();
                     String v = r.str();
                     if ("features".equals(k)) {
+                        features[0] = v;
                         limits[3] = java.util.Arrays.asList(v.split(",")).contains(CREDIT_FEATURE) ? 1 : 0;
                         limits[4] = java.util.Arrays.asList(v.split(",")).contains(TxnId.CAPABILITY) ? 1 : 0;
                     }
@@ -1819,7 +1876,7 @@ public final class NativeClient implements NativeTransport {
 
     private static String version() {
         String v = NativeClient.class.getPackage().getImplementationVersion();
-        return v == null ? "0.7.0" : v;
+        return v == null ? "0.7.1" : v;
     }
 
     /**
@@ -1861,6 +1918,21 @@ public final class NativeClient implements NativeTransport {
      * A transport or TLS failure of a connect as the client's {@code UnavailableException}: the request did not
      * reach the server; retryable, except a certificate that is not trusted (OliviaDB/oliviadb#941).
      */
+    /**
+     * As {@link #connectTcp(String, int, String, String)} with the token a function gives, asked once: one connection
+     * holds one token and ends with it. {@link NativePool} goes on across tokens.
+     */
+    public static NativeClient connectTcp(
+            String host, int port, String scheme, java.util.function.Supplier<String> credential) {
+        return connectTcp(host, port, scheme, credential.get());
+    }
+
+    /** As {@link #connectTcp(String, int, String, java.util.function.Supplier)}, over TLS. */
+    public static NativeClient connectTls(
+            String host, int port, TlsOptions tls, String scheme, java.util.function.Supplier<String> credential) {
+        return connectTls(host, port, tls, scheme, credential.get());
+    }
+
     private static NativeClient connected(java.util.function.Supplier<NativeClient> connect) {
         try {
             return connect.get();
@@ -2275,7 +2347,7 @@ public final class NativeClient implements NativeTransport {
     /** Whether a request on this route can change data (and so may have been applied when no answer came). */
     private static boolean mutating(int route, Map<String, String> params) {
         return switch (route) {
-            case 0x01, 0x02, 0x03, 0x06, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x12, 0x15 -> false;
+            case 0x01, 0x02, 0x03, 0x06, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x12, 0x15, 0x16 -> false;
             case 0x08 -> !"GET".equals(params.get("method"));
             default -> true;
         };
@@ -2395,9 +2467,14 @@ public final class NativeClient implements NativeTransport {
      * request was not carried out): {@link #BUSY_RETRY}, 10 s, by default, with a pause of 50 ms
      * growing to 1 s; {@code null} or zero: not at all, the exception is thrown at once. A
      * transaction ({@code Db.txn}) rides out busy the same way (OliviaDB/oliviadb#262).
+     *
+     * @throws IllegalArgumentException for a negative duration
      */
     public NativeClient busyRetry(java.time.Duration d) {
-        busyMs = d == null ? 0 : Math.max(0, d.toMillis());
+        if (d != null && d.isNegative()) {
+            throw new IllegalArgumentException("busyRetry: a duration that is not negative, not " + d);
+        }
+        busyMs = d == null ? 0 : d.toMillis();
         return this;
     }
 
@@ -2615,6 +2692,17 @@ public final class NativeClient implements NativeTransport {
      */
     @Override
     public JsonNode count(boolean lookup, String path, Map<String, String> params) {
+        // READY said what this route says (spec native-protocol.md 4.12): nothing is sent.
+        if (!lookup && "/v1/capabilities".equals(path)) {
+            var answer = JsonNodeFactory.instance.objectNode();
+            var list = answer.putArray("features");
+            for (String f : readyFeatures.split(",")) {
+                if (!f.isEmpty()) {
+                    list.add(f);
+                }
+            }
+            return answer;
+        }
         return json(lookup ? 0x02 : 0x01, path, params, null).body;
     }
 
@@ -2635,7 +2723,9 @@ public final class NativeClient implements NativeTransport {
      * an {@code Ack}.
      */
     public static final class Ack {
+        /** Successful HTTP-equivalent status code (2xx). */
         public final int status;
+        /** Parsed JSON response body. */
         public final JsonNode body;
 
         Ack(int status, JsonNode body) {
@@ -2721,6 +2811,18 @@ public final class NativeClient implements NativeTransport {
      */
     public JsonNode outcome(String txnId) {
         return txn(OliviaDbClient.JSON.createObjectNode().put("lookup", true).put("txn_id", txnId)).body;
+    }
+
+    /**
+     * The data catalog (route {@code 0x16 CATALOG}, spec {@code native-protocol.md} 5): the document of {@code GET
+     * /v1/data/catalog}. A server without the capability {@code catalog.native} is not asked.
+     */
+    @Override
+    public Ack catalog() {
+        if (!java.util.Arrays.asList(readyFeatures.split(",")).contains("catalog.native")) {
+            throw new UnsupportedOperationException("the server lacks catalog.native: read the data catalog over HTTP");
+        }
+        return json(0x16, "", Map.of(), null);
     }
 
     /**
@@ -2983,7 +3085,7 @@ public final class NativeClient implements NativeTransport {
             Received r = take(q);
             if (r.closed != null) {
                 endStream(s);
-                throw new UncheckedIOException(new IOException(r.closed));
+                throw OliviaDbException.unavailable(r.closed, new IOException(r.closed));
             }
             if (r.op != STARTED) {
                 endStream(s);
@@ -3340,7 +3442,8 @@ public final class NativeClient implements NativeTransport {
             }
             if (r.closed != null) {
                 ended = true;
-                throw new UncheckedIOException(new IOException(r.closed));
+                // A lost connection is no end of the stream (OliviaDB/oliviadb#1167).
+                throw OliviaDbException.unavailable(r.closed, new IOException(r.closed));
             } else if (r.op == CHANGE) {
                 pending = new Change(r.body, r.descs);
                 if (window > 0 && ++taken >= Math.max(1, window / 2)) {

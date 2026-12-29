@@ -27,18 +27,21 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnBean(DliTemplate.class)
 @EnableConfigurationProperties(OliviaDbDataProperties.class)
 public class OliviaDbDataAutoConfiguration {
+    /** Creates the Spring Data {@link OliviaDbMappingContext} bean. */
     @Bean
     @ConditionalOnMissingBean
     public OliviaDbMappingContext oliviaDbMappingContext() {
         return new OliviaDbMappingContext();
     }
 
+    /** Creates the {@link ProgramCatalog} bean managing generated PSBs for Spring Data entities. */
     @Bean
     @ConditionalOnMissingBean
     public ProgramCatalog oliviaDbProgramCatalog(OliviaDbSystem sys, DliTemplate dli, OliviaDbDataProperties p) {
         return new ProgramCatalog(sys, dli.runtime(), p.getPsbPrefix());
     }
 
+    /** Creates the {@link OliviaDbTemplate} bean for Spring Data DL/I repositories. */
     @Bean
     @ConditionalOnMissingBean
     public OliviaDbTemplate oliviaDbTemplate(

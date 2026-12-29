@@ -30,6 +30,9 @@ final class Native {
 
     static native int outcome(long sys);
 
+    /** C ABI 24: 1 committed, 0 not, negative on error. */
+    static native int programOutcome(long sys, long program);
+
     static native void close(long sys);
 
     static native int define(long sys, String source);
