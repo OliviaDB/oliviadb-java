@@ -12,7 +12,7 @@
   <artifactId>oliviadb-embedded</artifactId>
   <version>0.7.1</version>
   <name>OliviaDB embedded</name>
-  <description>The OliviaDB aggregate engine in the JVM, for tests and tools: typed Db code runs unchanged over it; contains the native library liboliviadb_embedded_jni</description>
+  <description>OliviaDB inside the JVM, with its data on disk or in memory: typed Db code runs unchanged over it; contains the native library liboliviadb_embedded_jni</description>
   <url>https://github.com/OliviaDB/oliviadb-java</url>
   <licenses>
     <license>

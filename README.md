@@ -20,50 +20,288 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-The Java client of OliviaDB's network API, the LangChain4j and Spring AI adapters, and the
-DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.0
+[OliviaDB](https://olivia-db.com) is the next-generation database for the agentic enterprise, where business
+applications and AI agents operate on the same transactional data. This is its Java client: your own classes
+as business records, ACID transactions, queries, history and change streams, with a Spring Boot starter and
+Spring Data. Agent memory and the LangChain4j and Spring AI adapters are here too, and the DL/I API for
+mainframe data. Apache-2.0
 (`LICENSE`).
 
 ## Quick start
 
-A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.7.1` on Maven Central; here built from
-this repository, so the example runs with plain `java`):
+You write two classes and a program that saves an account, withdraws money in a transaction and is
+refused when the balance would go below zero. You need Java 17 or later, Maven and Docker.
+
+`pom.xml`: the client, its annotation processor (it writes the typed constants `Account_`) and the plugin
+that writes the schema from the classes.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>bank</artifactId>
+  <version>1.0</version>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <oliviadb.version>0.7.1</oliviadb.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.olivia-db</groupId>
+      <artifactId>oliviadb-client</artifactId>
+      <version>${oliviadb.version}</version>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.16.0</version>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>com.olivia-db</groupId>
+              <artifactId>oliviadb-client</artifactId>
+              <version>${oliviadb.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>com.olivia-db</groupId>
+        <artifactId>oliviadb-maven-plugin</artifactId>
+        <version>${oliviadb.version}</version>
+        <configuration>
+          <schemaName>bank</schemaName>
+          <schemaVersion>1</schemaVersion>
+          <outputFile>schema.olv</outputFile>
+          <classes>
+            <class>bank.Account</class>
+            <class>bank.Posting</class>
+          </classes>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.6.3</version>
+        <configuration>
+          <mainClass>bank.App</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+```
+
+The classes are in `src/main/java/bank/`. An aggregate is a root object with its key; a child belongs to one
+parent and is stored with it. `funds` is a condition the server checks on a write that asks for it. The
+profile says what the program may do. The `number` of a `@Field` is the field's identity in the stored data:
+never reuse one.
+
+`Account.java`:
+
+```java
+package bank;
+
+import com.oliviadb.client.model.Children;
+import com.oliviadb.client.schema.Aggregate;
+import com.oliviadb.client.schema.ChildCollection;
+import com.oliviadb.client.schema.Condition;
+import com.oliviadb.client.schema.Field;
+import com.oliviadb.client.schema.Key;
+import com.oliviadb.client.schema.Profile;
+import java.math.BigDecimal;
+
+@Aggregate
+@Condition(name = "funds", value = "after balance >= 0", raises = InsufficientFunds.class)
+@Profile(
+        name = "app",
+        service = "dev",
+        settings = {"consistency strong", "idempotency keep 1d"},
+        grants = {"get Account/{id}/**", "insert Account", "update Account/{id}", "insert Account/{id}/Posting"})
+public class Account {
+    @Key(type = "string(12)")
+    String number;
+
+    @Field(number = 1, type = "string(80)")
+    String owner;
+
+    @Field(number = 2, type = "decimal(12,2)")
+    BigDecimal balance;
+
+    @ChildCollection
+    Children<Posting> postings;
+
+    Account() {}
+
+    Account(String number, String owner, BigDecimal balance) {
+        this.number = number;
+        this.owner = owner;
+        this.balance = balance;
+    }
+}
+```
+
+`Posting.java`:
+
+```java
+package bank;
+
+import com.oliviadb.client.schema.Child;
+import com.oliviadb.client.schema.Field;
+import com.oliviadb.client.schema.Key;
+import java.math.BigDecimal;
+
+@Child(parent = Account.class, unique = true)
+public record Posting(
+        @Key(type = "string(36)") String ref,
+        @Field(number = 1, type = "decimal(12,2)") BigDecimal amount) {}
+```
+
+`InsufficientFunds.java`:
+
+```java
+package bank;
+
+import com.oliviadb.client.model.Refusal;
+
+/** What the condition {@code funds} raises when it refuses a write. */
+public class InsufficientFunds extends RuntimeException {
+    public InsufficientFunds(Refusal refusal) {
+        super("insufficient funds", refusal.cause());
+    }
+}
+```
+
+`App.java`:
+
+```java
+package bank;
+
+import com.oliviadb.client.OliviaDbClient;
+import com.oliviadb.client.model.EntityDb;
+import com.oliviadb.client.model.Tx;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.util.ArrayList;
+
+public final class App {
+    public static void main(String[] args) {
+        String url = System.getenv().getOrDefault("OLIVIADB_URL", "https://localhost:8443");
+        try (var client = OliviaDbClient.builder(URI.create(url))
+                .apiKey(System.getenv("OLIVIADB_API_KEY"))
+                .caFile(java.nio.file.Path.of("server.pem"))
+                .build()) {
+            run(EntityDb.open(client, "bank", 1, Account.class, Posting.class));
+        }
+    }
+
+    static void run(EntityDb db) {
+        var accounts = db.repository(Account.class);
+        var ann = db.ref(Account.class, "A-1"); // an address: nothing is read yet
+
+        db.insert(new Account("A-1", "Ann", new BigDecimal("100.00")));
+
+        Account account = accounts.get(ann);
+        account.owner = "Ann Baker";
+        db.save(account); // refused if somebody else changed the account since it was read
+
+        db.runTxn(tx -> {
+            withdraw(tx, db, new BigDecimal("30.00"), "p-1");
+        });
+        try {
+            db.runTxn(tx -> {
+                withdraw(tx, db, new BigDecimal("500.00"), "p-2");
+            });
+        } catch (InsufficientFunds refused) {
+            System.out.println("refused: " + refused.getMessage());
+        }
+
+        Account read = accounts.get(ann, Account_.POSTINGS);
+        var postings = new ArrayList<String>();
+        for (Posting p : read.postings) {
+            postings.add(p.ref() + " " + p.amount());
+        }
+        System.out.println(read.owner + " " + read.balance + " " + postings);
+    }
+
+    static void withdraw(Tx tx, EntityDb db, BigDecimal amount, String ref) {
+        var ann = db.ref(Account.class, "A-1");
+        tx.increment(ann, Account_.BALANCE, amount.negate());
+        tx.require(ann, Account_.FUNDS); // balance >= 0 after the transaction, or nothing is written
+        tx.insertUnder(ann, new Posting(ref, amount.negate()));
+    }
+}
+```
+
+Write the schema from the classes, start a server that has it (with a new key for the principal `dev`),
+take the certificate it made and run the program. `docker rm -f oliviadb` removes the server with its data.
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.7.1
-until curl -fsk https://localhost:8443/readyz; do sleep 1; done
-docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
-keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
-export OLIVIADB_API_KEY=$(docker exec oliviadb cat /data/api-key)
-git clone https://github.com/OliviaDB/oliviadb-java && cd oliviadb-java
-mvn -q -f oliviadb-client/pom.xml install -DskipTests
-mvn -q -f oliviadb-client/pom.xml dependency:build-classpath -Dmdep.outputFile=cp.txt
-cat > QuickStart.java <<'JAVA'
+mvn -B -q compile oliviadb:schema
+export OLIVIADB_API_KEY=$(openssl rand -hex 24)
+docker run -d --name oliviadb -p 127.0.0.1:8443:8443 \
+  -e OLIVIADB_API_KEY -e OLIVIADB_PRINCIPAL=dev -e OLIVIADB_DEMO=0 \
+  -e OLIVIADB_SCHEMA=/schema.olv -v "$PWD/schema.olv:/schema.olv:ro" \
+  ghcr.io/oliviadb/oliviadb:0.7.1
+until docker cp oliviadb:/data/tls/server.pem server.pem 2>/dev/null &&
+  curl -fs --cacert server.pem -o /dev/null https://localhost:8443/readyz; do sleep 0.5; done
+mvn -B -q compile exec:java
+```
+
+It prints:
+
+```text
+refused: insufficient funds
+Ann Baker 70.00 [p-1 -30.00]
+```
+
+[Ten minutes to a first object](https://docs.olivia-db.com/latest/sdk2/java/start/) explains every step and
+shows the server without Docker (`oliviadb dev`).
+
+The DL/I API, the starter and Spring Data: [`docs/java.md`](docs/java.md),
+[`docs/spring-data.md`](docs/spring-data.md).
+
+## Memory and state for agents
+
+The same server and client keep what an agent learns, beside the business data. It needs no schema. Save this
+as `src/main/java/QuickStart.java` in the project above and run it, against the same server:
+
+```sh
+mvn -B -q compile dependency:build-classpath -Dmdep.outputFile=cp.txt
+java -cp "target/classes:$(cat cp.txt)" QuickStart
+```
+
+```java
 import com.oliviadb.client.Fact;
 import com.oliviadb.client.OliviaDbClient;
 import java.net.URI;
+import java.nio.file.Path;
 import java.util.List;
 
 public class QuickStart {
     public static void main(String[] args) {
         OliviaDbClient db = OliviaDbClient.builder(URI.create("https://localhost:8443"))
                 .apiKey(System.getenv("OLIVIADB_API_KEY"))
+                .caFile(Path.of("server.pem"))
                 .build();
         db.remember("t1", "Ann works at Acme.", "ann-1", List.of("Ann"), List.of(new Fact("Ann", "employer", "Acme")));
         System.out.println(db.recall("Where does Ann work?", 300).text());
         System.out.println(db.path("ENTITY=Ann").path("facts").get(0).path("value").asText()); // Acme
     }
 }
-JAVA
-java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.7.1.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
-`OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
-pair and follows the primary; `.sslContext(...)` replaces the trust store properties.
-Your own classes as the model: [below](#your-classes-as-the-model). The DL/I API, the starter and Spring Data: [`docs/java.md`](docs/java.md),
-[`docs/spring-data.md`](docs/spring-data.md).
+## Certificates and high availability
+
+Give the client the certificate of a server that signed its own: the PEM file (`.caFile(Path.of("server.pem"))`,
+the same option as the native client's `TlsOptions.caFile`), a trust store of the JVM
+(`-Djavax.net.ssl.trustStore=...`) or an `SSLContext` (`.sslContext(...)`). `OliviaDbClient.builder(List.of(nodeA,
+nodeB))` takes every node of a high-availability pair and follows the primary.
 
 ## Native protocol
 

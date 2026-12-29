@@ -1,10 +1,12 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # oliviadb-client
 
-The Java client of [OliviaDB](https://olivia-db.com/)'s network API: agent memory (remember,
-recall), agent state, paths, native aggregates, change streams, with failover to the primary
-of a high-availability pair; and the native protocol (`NativeClient`: one connection, many
-requests from several threads, rows decoded only when a field is read). Java 17 or later.
+The Java client of [OliviaDB](https://olivia-db.com/), the next-generation database for the agentic
+enterprise, where business applications and AI agents operate on the same transactional data. Your own
+classes are business records, saved and read as a whole, changed in ACID transactions, queried, with history
+and change streams; the same server keeps memory and state for AI agents. The native protocol is
+`NativeClient` (one connection, many requests from several threads). Failover to the primary of a
+high-availability pair. Java 17 or later.
 
 ## Your classes as the model
 
@@ -37,42 +39,239 @@ module that holds it needs `requires com.oliviadb.client;`.
 
 ## Example
 
-A server from the core image (`docker run -d -p 8443:8443 -v oliviadb-data:/data
-ghcr.io/oliviadb/oliviadb`), its API key in `OLIVIADB_API_KEY`, its certificate in a trust
-store the JVM uses (`-Djavax.net.ssl.trustStore=...`), or given to the builder as the PEM file of
-the server's certificate (`.caFile(Path.of("server.pem"))`, the same option as the native
-client's `TlsOptions.caFile`) or as an `SSLContext` (`.sslContext(...)`):
+You write two classes and a program that saves an account, withdraws money in a transaction and is
+refused when the balance would go below zero. You need Java 17 or later, Maven and Docker.
+
+`pom.xml`: the client, its annotation processor (it writes the typed constants `Account_`) and the plugin
+that writes the schema from the classes.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>bank</artifactId>
+  <version>1.0</version>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <oliviadb.version>0.7.1</oliviadb.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.olivia-db</groupId>
+      <artifactId>oliviadb-client</artifactId>
+      <version>${oliviadb.version}</version>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.16.0</version>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>com.olivia-db</groupId>
+              <artifactId>oliviadb-client</artifactId>
+              <version>${oliviadb.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>com.olivia-db</groupId>
+        <artifactId>oliviadb-maven-plugin</artifactId>
+        <version>${oliviadb.version}</version>
+        <configuration>
+          <schemaName>bank</schemaName>
+          <schemaVersion>1</schemaVersion>
+          <outputFile>schema.olv</outputFile>
+          <classes>
+            <class>bank.Account</class>
+            <class>bank.Posting</class>
+          </classes>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.6.3</version>
+        <configuration>
+          <mainClass>bank.App</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+```
+
+The classes are in `src/main/java/bank/`. An aggregate is a root object with its key; a child belongs to one
+parent and is stored with it. `funds` is a condition the server checks on a write that asks for it. The
+profile says what the program may do. The `number` of a `@Field` is the field's identity in the stored data:
+never reuse one.
+
+`Account.java`:
 
 ```java
-import com.oliviadb.client.Fact;
-import com.oliviadb.client.OliviaDbClient;
-import java.net.URI;
-import java.util.List;
+package bank;
 
-public class QuickStart {
-    public static void main(String[] args) {
-        OliviaDbClient db = OliviaDbClient.builder(URI.create("https://localhost:8443"))
-                .apiKey(System.getenv("OLIVIADB_API_KEY"))
-                .build();
-        db.remember("t1", "Ann works at Acme.", "ann-1", List.of("Ann"), List.of(new Fact("Ann", "employer", "Acme")));
-        System.out.println(db.recall("Where does Ann work?", 300).text());
+import com.oliviadb.client.model.Children;
+import com.oliviadb.client.schema.Aggregate;
+import com.oliviadb.client.schema.ChildCollection;
+import com.oliviadb.client.schema.Condition;
+import com.oliviadb.client.schema.Field;
+import com.oliviadb.client.schema.Key;
+import com.oliviadb.client.schema.Profile;
+import java.math.BigDecimal;
+
+@Aggregate
+@Condition(name = "funds", value = "after balance >= 0", raises = InsufficientFunds.class)
+@Profile(
+        name = "app",
+        service = "dev",
+        settings = {"consistency strong", "idempotency keep 1d"},
+        grants = {"get Account/{id}/**", "insert Account", "update Account/{id}", "insert Account/{id}/Posting"})
+public class Account {
+    @Key(type = "string(12)")
+    String number;
+
+    @Field(number = 1, type = "string(80)")
+    String owner;
+
+    @Field(number = 2, type = "decimal(12,2)")
+    BigDecimal balance;
+
+    @ChildCollection
+    Children<Posting> postings;
+
+    Account() {}
+
+    Account(String number, String owner, BigDecimal balance) {
+        this.number = number;
+        this.owner = owner;
+        this.balance = balance;
     }
 }
 ```
 
-### Closing
-
-One client per process, never closed, is the normal case. A test or tool that builds clients for
-short-lived servers closes each one so that its `java.net.http.HttpClient` stops its selector
-thread and drops its connections:
+`Posting.java`:
 
 ```java
-try (OliviaDbClient db = OliviaDbClient.builder(uri).apiKey(key).caFile(pem).build()) {
-    db.recall("Where does Ann work?", 300);
-} // JDK 21+: HttpClient.shutdownNow(); JDK 17 to 20: only marks the client closed
+package bank;
+
+import com.oliviadb.client.schema.Child;
+import com.oliviadb.client.schema.Field;
+import com.oliviadb.client.schema.Key;
+import java.math.BigDecimal;
+
+@Child(parent = Account.class, unique = true)
+public record Posting(
+        @Key(type = "string(36)") String ref,
+        @Field(number = 1, type = "decimal(12,2)") BigDecimal amount) {}
 ```
 
-A request on a closed client throws `IllegalStateException`. (`HttpClientSetupTest`.)
+`InsufficientFunds.java`:
+
+```java
+package bank;
+
+import com.oliviadb.client.model.Refusal;
+
+/** What the condition {@code funds} raises when it refuses a write. */
+public class InsufficientFunds extends RuntimeException {
+    public InsufficientFunds(Refusal refusal) {
+        super("insufficient funds", refusal.cause());
+    }
+}
+```
+
+`App.java`:
+
+```java
+package bank;
+
+import com.oliviadb.client.OliviaDbClient;
+import com.oliviadb.client.model.EntityDb;
+import com.oliviadb.client.model.Tx;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.util.ArrayList;
+
+public final class App {
+    public static void main(String[] args) {
+        String url = System.getenv().getOrDefault("OLIVIADB_URL", "https://localhost:8443");
+        try (var client = OliviaDbClient.builder(URI.create(url))
+                .apiKey(System.getenv("OLIVIADB_API_KEY"))
+                .caFile(java.nio.file.Path.of("server.pem"))
+                .build()) {
+            run(EntityDb.open(client, "bank", 1, Account.class, Posting.class));
+        }
+    }
+
+    static void run(EntityDb db) {
+        var accounts = db.repository(Account.class);
+        var ann = db.ref(Account.class, "A-1"); // an address: nothing is read yet
+
+        db.insert(new Account("A-1", "Ann", new BigDecimal("100.00")));
+
+        Account account = accounts.get(ann);
+        account.owner = "Ann Baker";
+        db.save(account); // refused if somebody else changed the account since it was read
+
+        db.runTxn(tx -> {
+            withdraw(tx, db, new BigDecimal("30.00"), "p-1");
+        });
+        try {
+            db.runTxn(tx -> {
+                withdraw(tx, db, new BigDecimal("500.00"), "p-2");
+            });
+        } catch (InsufficientFunds refused) {
+            System.out.println("refused: " + refused.getMessage());
+        }
+
+        Account read = accounts.get(ann, Account_.POSTINGS);
+        var postings = new ArrayList<String>();
+        for (Posting p : read.postings) {
+            postings.add(p.ref() + " " + p.amount());
+        }
+        System.out.println(read.owner + " " + read.balance + " " + postings);
+    }
+
+    static void withdraw(Tx tx, EntityDb db, BigDecimal amount, String ref) {
+        var ann = db.ref(Account.class, "A-1");
+        tx.increment(ann, Account_.BALANCE, amount.negate());
+        tx.require(ann, Account_.FUNDS); // balance >= 0 after the transaction, or nothing is written
+        tx.insertUnder(ann, new Posting(ref, amount.negate()));
+    }
+}
+```
+
+Write the schema from the classes, start a server that has it (with a new key for the principal `dev`),
+take the certificate it made and run the program. `docker rm -f oliviadb` removes the server with its data.
+
+```sh
+mvn -B -q compile oliviadb:schema
+export OLIVIADB_API_KEY=$(openssl rand -hex 24)
+docker run -d --name oliviadb -p 127.0.0.1:8443:8443 \
+  -e OLIVIADB_API_KEY -e OLIVIADB_PRINCIPAL=dev -e OLIVIADB_DEMO=0 \
+  -e OLIVIADB_SCHEMA=/schema.olv -v "$PWD/schema.olv:/schema.olv:ro" \
+  ghcr.io/oliviadb/oliviadb:0.7.1
+until docker cp oliviadb:/data/tls/server.pem server.pem 2>/dev/null &&
+  curl -fs --cacert server.pem -o /dev/null https://localhost:8443/readyz; do sleep 0.5; done
+mvn -B -q compile exec:java
+```
+
+It prints:
+
+```text
+refused: insufficient funds
+Ann Baker 70.00 [p-1 -30.00]
+```
+
+[Ten minutes to a first object](https://docs.olivia-db.com/latest/sdk2/java/start/) explains every step and
+shows the server without Docker (`oliviadb dev`).
 
 ## Listing and watching
 
@@ -389,6 +588,57 @@ one connection holds one token. A change stream the SDK resumes is resumed after
 server answers 503 `busy` (not carried out), pausing 50 ms growing to 1 s; `Db.txn`, `txnValue` and
 `txnValueAsync` do the same for a transaction. `NativeClient.busyRetry(Duration)` changes the time (`null` or
 zero: not at all).
+
+## Memory and state for agents
+
+The same server and client keep what an agent learns, beside the business data. It needs no schema. Save this
+as `src/main/java/QuickStart.java` in the project above and run it, against the same server:
+
+```sh
+mvn -B -q compile dependency:build-classpath -Dmdep.outputFile=cp.txt
+java -cp "target/classes:$(cat cp.txt)" QuickStart
+```
+
+```java
+import com.oliviadb.client.Fact;
+import com.oliviadb.client.OliviaDbClient;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.List;
+
+public class QuickStart {
+    public static void main(String[] args) {
+        OliviaDbClient db = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+                .apiKey(System.getenv("OLIVIADB_API_KEY"))
+                .caFile(Path.of("server.pem"))
+                .build();
+        db.remember("t1", "Ann works at Acme.", "ann-1", List.of("Ann"), List.of(new Fact("Ann", "employer", "Acme")));
+        System.out.println(db.recall("Where does Ann work?", 300).text());
+        System.out.println(db.path("ENTITY=Ann").path("facts").get(0).path("value").asText()); // Acme
+    }
+}
+```
+
+## Certificates and high availability
+
+Give the client the certificate of a server that signed its own: the PEM file (`.caFile(Path.of("server.pem"))`,
+the same option as the native client's `TlsOptions.caFile`), a trust store of the JVM
+(`-Djavax.net.ssl.trustStore=...`) or an `SSLContext` (`.sslContext(...)`). `OliviaDbClient.builder(List.of(nodeA,
+nodeB))` takes every node of a high-availability pair and follows the primary.
+
+### Closing
+
+One client per process, never closed, is the normal case. A test or tool that builds clients for
+short-lived servers closes each one so that its `java.net.http.HttpClient` stops its selector
+thread and drops its connections:
+
+```java
+try (OliviaDbClient db = OliviaDbClient.builder(uri).apiKey(key).caFile(pem).build()) {
+    db.recall("Where does Ann work?", 300);
+} // JDK 21+: HttpClient.shutdownNow(); JDK 17 to 20: only marks the client closed
+```
+
+A request on a closed client throws `IllegalStateException`. (`HttpClientSetupTest`.)
 
 ## Links
 
