@@ -56,7 +56,7 @@
     <plugins>
       <!-- Outside the release profile, so that it also holds for a jar-no-fork named on the command line (release.yml). -->
       <plugin>
-        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-source-plugin</artifactId><version>3.4.0</version>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-source-plugin</artifactId><version>3.5.0</version>
         <!-- The sources jar carries the sources, not the native libraries (12.9 MB: OliviaDB/oliviadb#544). -->
         <configuration><excludes><exclude>**/*.so</exclude><exclude>**/*.dylib</exclude><exclude>**/*.dll</exclude></excludes></configuration>
       </plugin>
@@ -91,7 +91,7 @@
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>
-            <version>3.4.0</version>
+            <version>3.5.0</version>
             <executions><execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
           </plugin>
           <plugin>
