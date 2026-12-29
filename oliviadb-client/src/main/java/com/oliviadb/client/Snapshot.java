@@ -7,6 +7,7 @@ package com.oliviadb.client;
  * data as they change, and {@code oneState} says so (OliviaDB/oliviadb#324).
  */
 public enum Snapshot {
+    /** Require every page and total to read from one snapshot version; fails with 403 if the profile disallows {@code as_of}. */
     REQUIRED,
     /**
      * Read over the data as they change where the profile cannot read one state: what a listing read does without the

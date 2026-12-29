@@ -9,11 +9,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.oliviadb.client.NativeClient;
 import com.oliviadb.client.OliviaDbClient;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Needs Docker and an image of the core server (OLIVIADB_IMAGE); skipped without. */
 @EnabledIfEnvironmentVariable(named = "OLIVIADB_IMAGE", matches = ".+")
@@ -154,6 +156,55 @@ class OliviaDbContainerTest {
         try (OliviaDbContainer db = new OliviaDbContainer(System.getenv("OLIVIADB_IMAGE"))) {
             var e = assertThrows(RuntimeException.class, db::start);
             assertTrue(String.valueOf(e.getCause()).contains("withKey"), String.valueOf(e.getCause()));
+        }
+    }
+
+    /** OliviaDB/oliviadb#359: several schema files and several keys for one principal work live. */
+    @Test
+    void severalSchemasAndSeveralKeysForOnePrincipalWorkLive(@TempDir Path dir) throws Exception {
+        Path extraProfile = Files.writeString(
+                dir.resolve("extra.olv"), "profile extra_reader for service \"extra-reader\" {\n  get Shelf/{id}\n}\n");
+        try (OliviaDbContainer db = new OliviaDbContainer(System.getenv("OLIVIADB_IMAGE"))
+                .ephemeral()
+                .withSchema(Path.of("src/test/resources/sdk.olv"), extraProfile)
+                .withKey("sdk-agent", Map.of())
+                .withKey("test", "sdk-agent", Map.of(), List.of("read"))
+                .withKey("extra-reader", Map.of())) {
+            db.start();
+            List<String> agentKeys = db.keys("sdk-agent");
+            assertEquals(2, agentKeys.size());
+            assertEquals(agentKeys.get(0), db.key("sdk-agent"));
+            try (OliviaDbClient rw = db.http("sdk-agent");
+                    OliviaDbClient ro = db.httpWithKey(agentKeys.get(1));
+                    OliviaDbClient extra = db.http("extra-reader");
+                    NativeClient roNative = db.connectWithKey(agentKeys.get(1))) {
+                rw.request("POST", "/v1/aggregates/Shelf/m1", Map.of("fields", Map.of("label", "multi", "count", 1)));
+                assertEquals(
+                        "multi",
+                        ro.request("GET", "/v1/aggregates/Shelf/m1", null)
+                                .path("fields")
+                                .path("label")
+                                .asText());
+                assertEquals(
+                        "multi",
+                        extra.request("GET", "/v1/aggregates/Shelf/m1", null)
+                                .path("fields")
+                                .path("label")
+                                .asText());
+                assertThrows(
+                        RuntimeException.class,
+                        () -> ro.request(
+                                "POST",
+                                "/v1/aggregates/Shelf/m2",
+                                Map.of("fields", Map.of("label", "blocked", "count", 2))));
+                assertEquals(
+                        "multi",
+                        roNative.get("/Shelf/m1", Map.of())
+                                .toJson(false)
+                                .path("fields")
+                                .path("label")
+                                .asText());
+            }
         }
     }
 }

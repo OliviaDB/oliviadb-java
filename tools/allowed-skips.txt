@@ -2,3 +2,4 @@
 # Skips that stay with OLIVIADB_REQUIRE_LIVE=1 (tools/check_skips.py): a pattern over the test's name, two
 # spaces, # and the reason.
 com.oliviadb.langchain4j.OliviaDbEmbeddingStoreIT.should_throw_exception_when_contains_is_not_supported  # the store supports "contains": the test of the refusal is disabled by its own condition
+com.oliviadb.client.modeltest.ModelOldServerTest*  # needs a released server without the model's capabilities beside the one under test: OLIVIADB_OLD_SERVER_URL (the class's comment)

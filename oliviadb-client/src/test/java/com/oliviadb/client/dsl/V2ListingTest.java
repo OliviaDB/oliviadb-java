@@ -120,12 +120,36 @@ class V2ListingTest {
         for (var wrong : List.of(
                 accounts(true, "C2").after(cursor),
                 accounts(true, "C1").descending().after(cursor),
-                accounts(true, "C1").after(new Cursor("zz")))) {
+                accounts(true, "C1").after(new Cursor("zz")),
+                accounts(true, "C1")
+                        .after(new Cursor(
+                                cursor.text().substring(0, cursor.text().length() - 1))),
+                accounts(true, "C1").after(new Cursor(cursor.text() + "0")),
+                accounts(true, "C1").after(new Cursor("")))) {
             assertThrows(WireException.class, () -> db.list(wrong));
         }
         assertEquals(1, t.asked.size());
         db.list(accounts(true, "C1").after(new Cursor(cursor.toString())));
         assertEquals("/v1/aggregates/Customer/C1/Account?after=A1&as_of=9", t.asked.get(1));
+    }
+
+    @Test
+    void theTextOfACursor() {
+        var t = new Pages().page("A1", 9, "A1");
+        assertEquals(
+                "ol1.WyI5IiwiQTEiXQ.829b4aa3bb3610d4",
+                new V2Db(t).list(accounts(true, "C1")).cursor().text());
+    }
+
+    @Test
+    void aCursorOf070GoesOn() {
+        // What 0.7.0 gave out: the hex of ["listing","order","state","next"].
+        String older = java.util.HexFormat.of()
+                .formatHex("[\"Customer/C1/Account\",\"asc\",\"9\",\"A1\"]"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var t = new Pages().page(null, 9, "A2");
+        new V2Db(t).list(accounts(true, "C1").after(new Cursor(older)));
+        assertEquals("/v1/aggregates/Customer/C1/Account?after=A1&as_of=9", t.asked.get(0));
     }
 
     @Test

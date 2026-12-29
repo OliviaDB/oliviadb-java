@@ -19,6 +19,7 @@ public class OliviaDbObservations implements RequestInstrumentation {
 
     private final ObservationRegistry registry;
 
+    /** Creates Micrometer Observation instrumentation for typed client requests using {@code registry}. */
     public OliviaDbObservations(ObservationRegistry registry) {
         this.registry = registry;
     }

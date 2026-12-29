@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * that fails fails alone"), not one request per id. Expected values: the request count follows
  * from the 100-path limit; a 404 item is a missing root, left out.
  */
+@SuppressWarnings("deprecation") // tests API 1 dsl.Db
 class FindAllByIdBatchTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -106,5 +107,48 @@ class FindAllByIdBatchTest {
                         .getMethod("findAllAfter", String.class, int.class, long.class)
                         .isAnnotationPresent(Deprecated.class))
                 .isTrue();
+        // Also verify javac -Xlint:deprecation warns on callers of both overloads (Refs OliviaDB/oliviadb#975).
+        var javac = javax.tools.ToolProvider.getSystemJavaCompiler();
+        assertThat(javac).isNotNull();
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("oliviadb-sdata-dep-");
+        try {
+            java.nio.file.Path probe = dir.resolve("Probe.java");
+            java.nio.file.Files.writeString(probe, """
+                    import com.oliviadb.data.aggregate.AggregateRepository;
+                    class Probe {
+                        void call(AggregateRepository<Object, String> r) {
+                            r.findAllAfter(null, 10);
+                            r.findAllAfter(null, 10, 1L);
+                        }
+                    }
+                    """);
+            java.nio.file.Path out = dir.resolve("classes");
+            java.nio.file.Files.createDirectories(out);
+            var diagnostics = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+            try (var fm = javac.getStandardFileManager(diagnostics, null, null)) {
+                var task = javac.getTask(
+                        new java.io.StringWriter(),
+                        fm,
+                        diagnostics,
+                        java.util.List.of(
+                                "--release",
+                                "17",
+                                "-Xlint:deprecation",
+                                "-cp",
+                                System.getProperty("java.class.path"),
+                                "-d",
+                                out.toString()),
+                        null,
+                        fm.getJavaFileObjectsFromFiles(java.util.List.of(probe.toFile())));
+                assertThat(task.call()).isTrue();
+            }
+            String text = diagnostics.getDiagnostics().toString();
+            assertThat(text).contains("findAllAfter").contains("deprecated");
+        } finally {
+            try (var s = java.nio.file.Files.walk(dir)) {
+                s.sorted(java.util.Comparator.reverseOrder())
+                        .forEach(p -> p.toFile().delete());
+            }
+        }
     }
 }

@@ -19,7 +19,7 @@ final class Native {
     private Native() {}
 
     /** The C ABI version this binding was written for. */
-    static final int ABI_VERSION = 1;
+    static final int ABI_VERSION = 2;
 
     static String platform() {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
@@ -107,6 +107,25 @@ final class Native {
 
     /** Opens a store for the schema source: its handle, or 0. */
     static native long open(String schema);
+
+    /** Opens the database in a directory: its handle, or 0. Mode and durability as in the C header. */
+    static native long openAt(String dir, String schema, int mode, int durability);
+
+    /** Closes the database, waiting for the calls in progress, and forgets the handle: 0, or -1. */
+    static native int shutdown(long handle);
+
+    /** 0, or -1. */
+    static native int backup(long handle, String out);
+
+    /** 0, or -1. */
+    static native int restore(String backup, String dir);
+
+    /** 0 released, 1 nothing may be released yet ({@link #lastError()} says why), -1 failed. */
+    static native int releaseHistory(long handle);
+
+    /** {@link #request} with the admin scope. */
+    static native String adminRequest(
+            long handle, String tenant, String principal, String method, String path, String body, int[] status);
 
     /** A tenant no request has used, or null. */
     static native String freshTenant(long handle);

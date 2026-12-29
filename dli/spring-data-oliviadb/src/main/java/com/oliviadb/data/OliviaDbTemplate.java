@@ -66,6 +66,7 @@ public class OliviaDbTemplate {
     private final Map<Class<?>, int[]> aggregates;
     private final Map<String, Integer> queryPcbs;
 
+    /** Creates a Spring Data DL/I template backed by {@code dli}, mapping context {@code ctx}, {@code catalog}, and optional layout {@code hook}. */
     public OliviaDbTemplate(
             DliTemplate dli, OliviaDbMappingContext ctx, ProgramCatalog catalog, WriterLayoutHook hook) {
         this.dli = dli;
@@ -100,14 +101,17 @@ public class OliviaDbTemplate {
         return new OliviaDbTemplate(this, version);
     }
 
+    /** Returns the Spring Data {@link OliviaDbMappingContext} for mapped segment entities. */
     public OliviaDbMappingContext getMappingContext() {
         return ctx;
     }
 
+    /** Returns the underlying {@link DliTemplate}. */
     public DliTemplate getDliTemplate() {
         return dli;
     }
 
+    /** Returns the {@link ProgramCatalog} describing available PSBs and PCBs. */
     public ProgramCatalog getProgramCatalog() {
         return catalog;
     }
@@ -446,6 +450,7 @@ public class OliviaDbTemplate {
         });
     }
 
+    /** Returns {@code true} if a root entity of {@code type} with key {@code id} exists. */
     public boolean existsById(Class<?> type, Object id) {
         OliviaDbPersistentEntity<?> e = rootEntity(type);
         byte[] key = idBytes(e, id);
@@ -616,6 +621,7 @@ public class OliviaDbTemplate {
     /** Rows of a query up to its limit, and whether more follow (one root is read ahead). */
     public record Chunk<R>(List<R> content, boolean hasNext) {}
 
+    /** Executes {@code q} and returns one page {@link Chunk} with a {@code hasNext} indicator. */
     @SuppressWarnings("unchecked")
     public <T> Chunk<T> chunk(OliviaDbQuery q) {
         OliviaDbPersistentEntity<T> e = (OliviaDbPersistentEntity<T>) rootEntity(q.type);
@@ -681,6 +687,7 @@ public class OliviaDbTemplate {
         return streamOf(s -> map(rows(s, q), n -> codec.viewValues(plan.view(), n.bytes)));
     }
 
+    /** Executes a field-sensitive view query {@code q} and returns each row as a property-name map. */
     public List<Map<String, Object>> listView(OliviaDbQuery q) {
         Plan plan = plan(q);
         return work(false, s -> {
@@ -727,6 +734,7 @@ public class OliviaDbTemplate {
         deleteKey(e, codec.key(e, aggregate));
     }
 
+    /** Deletes the root entity of {@code type} with key {@code id} and its dependent segments. */
     public void deleteById(Class<?> type, Object id) {
         OliviaDbPersistentEntity<?> e = rootEntity(type);
         deleteKey(e, idBytes(e, id));

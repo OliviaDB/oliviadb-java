@@ -45,11 +45,23 @@ class TxnReadTest {
 
     /** Runs {@code body} against a server that answers each {@code POST /v1/txn} in turn. */
     private static void serve(Body body, Map.Entry<Integer, String>... answers) throws Exception {
+        serveWith("\"txn.idempotency\",\"txn.idempotency-lookup\"", body, answers);
+    }
+
+    /** As {@link #serve}, a server that lists these capabilities. */
+    @SafeVarargs
+    private static void serveWith(String features, Body body, Map.Entry<Integer, String>... answers) throws Exception {
         Queue<Map.Entry<Integer, String>> txn = new ArrayDeque<>(List.of(answers));
         List<JsonNode> sent = new ArrayList<>();
         AtomicInteger version = new AtomicInteger(6);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        com.oliviadb.client.TestServers.noCapabilities(server);
+        server.createContext("/v1/capabilities", x -> {
+            byte[] out = ("{\"features\":[" + features + "]}").getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().add("content-type", "application/json");
+            x.sendResponseHeaders(200, out.length);
+            x.getResponseBody().write(out);
+            x.close();
+        });
         server.createContext("/", x -> {
             byte[] request = x.getRequestBody().readAllBytes();
             int status = 200;
@@ -131,15 +143,37 @@ class TxnReadTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void aServerThatDoesNotKnowTheLookupIsNotSupported() throws Exception {
-        // What a 0.6.5 server answers to a request without "ops".
+    void aServerWithoutTheLookupIsNotSupportedWhateverItAnswers() throws Exception {
+        // OliviaDB/oliviadb#1193. What a 0.6.13 server (recorded from the release binary) and a 0.6.5
+        // server answer, and what each lists: no "txn.idempotency-lookup".
+        for (String detail : new String[] {
+            "unknown member \\\"lookup\\\" of a transaction (it takes: ops, idempotency_key)", "ops: an array"
+        }) {
+            serveWith(
+                    "\"txn.idempotency\",\"txn.returning\"",
+                    (db, sent) -> {
+                        var e = assertThrows(OliviaDbException.NotSupportedException.class, () -> db.txnResult("k"));
+                        assertTrue(e.getMessage().contains("txn.idempotency-lookup"), e.getMessage());
+                        var async = assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> db.txnResultAsync("k").get(5, java.util.concurrent.TimeUnit.SECONDS));
+                        assertEquals(
+                                OliviaDbException.NotSupportedException.class,
+                                async.getCause().getClass());
+                    },
+                    Map.entry(422, "{\"detail\":\"" + detail + "\"}"),
+                    Map.entry(422, "{\"detail\":\"" + detail + "\"}"));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRefusalOfAServerWithTheLookupStands() throws Exception {
         serve(
                 (db, sent) -> {
-                    assertThrows(OliviaDbException.NotSupportedException.class, () -> db.txnResult("k"));
                     var other = assertThrows(OliviaDbException.InvalidRequestException.class, () -> db.txnResult("k"));
                     assertEquals(OliviaDbException.InvalidRequestException.class, other.getClass());
                 },
-                Map.entry(422, "{\"detail\":\"ops: an array\"}"),
                 Map.entry(422, "{\"detail\":\"idempotency_key: the profile keeps no result\"}"));
     }
 

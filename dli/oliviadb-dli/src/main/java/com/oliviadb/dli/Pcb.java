@@ -27,26 +27,32 @@ public final class Pcb {
         return new String(mask, off, len, prog.rt.charset);
     }
 
+    /** Returns the trimmed DBD name from bytes 1-8 of the DB PCB mask. */
     public String dbdName() {
         return text(0, 8).trim();
     }
 
+    /** Returns the two-character segment hierarchy level from bytes 9-10 of the DB PCB mask. */
     public String level() {
         return text(8, 2);
     }
 
+    /** Returns the two-character DL/I status code from bytes 11-12 of the PCB mask. */
     public DliStatus status() {
         return new DliStatus(text(10, 2));
     }
 
+    /** Returns the trimmed processing options ({@code PROCOPT}) from bytes 13-16 of the DB PCB mask. */
     public String procopt() {
         return text(12, 4).trim();
     }
 
+    /** Returns the trimmed segment name last retrieved from bytes 21-28 of the DB PCB mask. */
     public String segmentName() {
         return text(20, 8).trim();
     }
 
+    /** Returns the length in bytes of the current key feedback area (bytes 29-32 of the DB PCB mask). */
     public int keyFeedbackLength() {
         return ByteBuffer.wrap(mask, 28, 4)
                 .order(prog.rt.bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN)
@@ -59,6 +65,7 @@ public final class Pcb {
         return Arrays.copyOfRange(mask, 36, 36 + n);
     }
 
+    /** Returns {@link #keyFeedback()} decoded using the program runtime's character set. */
     public String keyFeedbackText() {
         return new String(keyFeedback(), prog.rt.charset);
     }
@@ -220,30 +227,37 @@ public final class Pcb {
         return new Path(this, segmentName(), io);
     }
 
+    /** Executes {@code GU} (Get Unique) with {@code ssas}; throws {@link DliException} on non-blank status. */
     public Path getUnique(SsaList ssas) {
         return get("GU", ssas);
     }
 
+    /** Executes {@code GHU} (Get Hold Unique) with {@code ssas}; throws {@link DliException} on non-blank status. */
     public Path getHoldUnique(SsaList ssas) {
         return get("GHU", ssas);
     }
 
+    /** Executes {@code GN} (Get Next) with {@code ssas}; throws {@link DliException} on non-blank status. */
     public Path getNext(SsaList ssas) {
         return get("GN", ssas);
     }
 
+    /** Executes an unqualified {@code GN} (Get Next); throws {@link DliException} on non-blank status. */
     public Path getNext() {
         return get("GN", SsaList.none());
     }
 
+    /** Executes {@code GHN} (Get Hold Next) with {@code ssas}; throws {@link DliException} on non-blank status. */
     public Path getHoldNext(SsaList ssas) {
         return get("GHN", ssas);
     }
 
+    /** Executes {@code GNP} (Get Next within Parent) with {@code ssas}; throws {@link DliException} on non-blank status. */
     public Path getNextWithinParent(SsaList ssas) {
         return get("GNP", ssas);
     }
 
+    /** Executes {@code GHNP} (Get Hold Next within Parent) with {@code ssas}; throws {@link DliException} on non-blank status. */
     public Path getHoldNextWithinParent(SsaList ssas) {
         return get("GHNP", ssas);
     }

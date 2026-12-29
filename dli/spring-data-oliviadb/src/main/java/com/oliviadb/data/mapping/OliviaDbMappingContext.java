@@ -16,6 +16,7 @@ import org.springframework.data.mapping.model.SimpleTypeHolder;
  */
 public class OliviaDbMappingContext
         extends AbstractMappingContext<OliviaDbPersistentEntity<?>, OliviaDbPersistentProperty> {
+    /** Creates a mapping context treating {@link java.math.BigDecimal} and {@code byte[]} as simple field types. */
     public OliviaDbMappingContext() {
         setSimpleTypeHolder(new SimpleTypeHolder(java.util.Set.of(java.math.BigDecimal.class, byte[].class), true));
     }

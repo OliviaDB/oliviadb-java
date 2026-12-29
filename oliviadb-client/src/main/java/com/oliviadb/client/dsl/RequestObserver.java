@@ -8,6 +8,8 @@ package com.oliviadb.client.dsl;
 @FunctionalInterface
 public interface RequestObserver {
     /**
+     * Records one completed typed client request.
+     *
      * @param operation {@code read}, {@code write}, {@code txn}, {@code lookup}, {@code search} or
      *     {@code changes}
      * @param outcome {@code ok}, or the HTTP status of a refusal ({@code 412}, {@code 404}, ...),

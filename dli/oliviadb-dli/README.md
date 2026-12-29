@@ -47,12 +47,26 @@ ConnectOptions o = new ConnectOptions().key(apiKey).caFile("ca.pem");
 try (OliviaDbSystem sys = OliviaDbSystem.connect("dli.example.com:7655", o)) {  // or "unix:/path"
     sys.loadLibrary(Path.of("dli"));                       // checked against the server's library
     // schedule and call as above; a lost connection throws DliException.LostException,
-    // then sys.outcome() says whether the last commit point committed
+    // then prog.outcome() says whether that program's last commit point committed (sys.outcome()
+    // throws rather than choose between several programs)
 }
 ```
 
 `OliviaDbSystem.open` binds to a server too when `OLIVIADB_DLI_SERVER` is set. See
 <https://docs.olivia-db.com/> ("DL/I programs").
+
+## Errors
+
+A failed call of the library is a `LibraryException` (an `IllegalStateException`); its `status()` is the HTTP
+status a DL/I server refused with. Two have a class of their own: `StoreDamagedException` (the store's directory
+is damaged or incomplete: restore it, do not try again; `path()` is the directory or file the library names) and `ForbiddenException` (403), whose `scope()` is the
+missing one, `oliviadb.read` or `oliviadb.write`. A database mapped with `mapDatabase` whose directory holds a store's files but no `CURRENT` is refused by the
+mapping (a library of 0.7.1 or later; an earlier one refuses the first `schedule` that uses it). A
+mapped directory that does not exist is a new, empty database: check the path before you map it.
+
+The package's `Runtime` (the data representation) and `Path` (a segment path) have the names of
+`java.lang.Runtime` and `java.nio.file.Path`: in a file that uses both, import them one by one instead
+of `com.oliviadb.dli.*`, or write the full name.
 
 ## Who holds the lock
 

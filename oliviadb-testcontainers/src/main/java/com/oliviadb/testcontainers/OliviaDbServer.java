@@ -32,6 +32,18 @@ import java.util.stream.Stream;
  * the file named by the environment variable {@code OLIVIADB_SERVER_BIN}; it needs {@code
  * openssl} on the path to make the test certificate (OliviaDB/oliviadb#119).
  *
+ * <p>Minimal lifecycle with {@code try}-with-resources:
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.testcontainers.OliviaDbServer;
+ * try (OliviaDbServer srv = OliviaDbServer.builder().principal("tester").start()) {
+ *     try (OliviaDbClient http = srv.http()) {
+ *         System.out.println(srv.httpUri() + " " + (http != null));
+ *     }
+ * }
+ * }
+ *
  * <pre>{@code
  * try (OliviaDbServer s = OliviaDbServer.builder().name("ledger-it-1").ports(21100, 21200)
  *         .schema(Path.of("bank.olv")).start()) {
@@ -57,6 +69,18 @@ public final class OliviaDbServer implements AutoCloseable {
         this.key = key;
     }
 
+    /**
+     * Creates a new builder for an ephemeral {@link OliviaDbServer} process.
+     *
+     * {@snippet :
+     * import com.oliviadb.client.OliviaDbClient;
+     * import com.oliviadb.testcontainers.OliviaDbServer;
+     * try (OliviaDbServer srv = OliviaDbServer.builder().name("demo").start();
+     *         OliviaDbClient client = srv.http()) {
+     *     System.out.println(srv.httpUri());
+     * }
+     * }
+     */
     public static Builder builder() {
         return new Builder();
     }
@@ -136,7 +160,31 @@ public final class OliviaDbServer implements AutoCloseable {
             return this;
         }
 
+        /** Generates a self-signed certificate, starts the ephemeral server process, and waits until ready. */
         public OliviaDbServer start() {
+            // A port can be taken between its choice here and the server's bind: then other ports, three
+            // times in all. A range of two ports leaves no other choice.
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    return launch();
+                } catch (IllegalStateException e) {
+                    if (!e.getMessage().contains("Address already in use")) {
+                        throw e;
+                    }
+                    if (to - from == 2) {
+                        throw new IllegalStateException(
+                                "OliviaDbServer: a port of the range ports(" + from + ", " + to
+                                        + ") you gave is in use: " + e.getMessage(),
+                                e);
+                    }
+                    if (attempt == 3) {
+                        throw e;
+                    }
+                }
+            }
+        }
+
+        private OliviaDbServer launch() {
             Path bin = binary != null ? binary : envBinary();
             Path dir = null;
             Process p = null;
@@ -224,7 +272,8 @@ public final class OliviaDbServer implements AutoCloseable {
                 throw new IllegalStateException(
                         "OliviaDbServer: the server ended with " + p.exitValue() + ":\n" + log(dir));
             }
-            if (open(http) && open(nat)) {
+            // The server's own line too: an open port may be another process's, ours not yet ended.
+            if (log(dir).contains("listening on 127.0.0.1:" + http + " ") && open(http) && open(nat)) {
                 if (!log(dir).contains("EPHEMERAL mode")) {
                     throw new IllegalStateException(
                             "OliviaDbServer: the server did not start in its ephemeral mode (it needs OliviaDB 0.6.0 or newer):\n"
@@ -289,10 +338,12 @@ public final class OliviaDbServer implements AutoCloseable {
         return URI.create("https://localhost:" + httpPort);
     }
 
+    /** Returns the TCP port of the ephemeral server's native TLS listener. */
     public int nativePort() {
         return nativePort;
     }
 
+    /** Returns the hostname ({@code "localhost"}) of the native TLS listener. */
     public String nativeHost() {
         return "localhost";
     }

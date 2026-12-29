@@ -21,10 +21,12 @@ import java.util.function.Supplier;
  *     once a page was read without the version of the first (OliviaDB/oliviadb#324)
  */
 public record Page<T>(List<T> nodes, String next, long version, Supplier<Page<T>> more, boolean oneState) {
+    /** Creates a single-state page with no automatic next-page loader ({@code more = null}). */
     public Page(List<T> nodes, String next, long version) {
         this(nodes, next, version, null, true);
     }
 
+    /** Creates a single-state page with next-page loader {@code more}. */
     public Page(List<T> nodes, String next, long version, Supplier<Page<T>> more) {
         this(nodes, next, version, more, true);
     }

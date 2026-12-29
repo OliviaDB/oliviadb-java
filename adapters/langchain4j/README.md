@@ -7,26 +7,48 @@ the agent to call OliviaDB's full memory API, use [MCP](https://docs.olivia-db.c
 
 ## Install
 
-Add `com.olivia-db:oliviadb-langchain4j:0.7.0` to your Maven dependencies.
-Use a matching OliviaDB client. The module tests use LangChain4j 1.24.1.
+Add the adapter to your Maven dependencies; it brings the matching OliviaDB client:
+
+```xml
+<dependency>
+  <groupId>com.olivia-db</groupId>
+  <artifactId>oliviadb-langchain4j</artifactId>
+  <version>0.7.1</version>
+</dependency>
+```
+
+The module tests use LangChain4j 1.24.1.
 
 ## Read and write a conversation
 
-Create an `OliviaDbClient` with the server's URL, trusted CA and an API key with
-the `read` and `write` scopes. With that `client`:
+A server from the core image (`docker run -d -p 8443:8443 -v oliviadb-data:/data
+ghcr.io/oliviadb/oliviadb`), an API key with the `read` and `write` scopes in `OLIVIADB_API_KEY` and
+the server's certificate in `oliviadb-ca.pem` (`docker cp <container>:/data/tls/server.pem
+oliviadb-ca.pem`). `Example.java`:
 
 ```java
+import com.oliviadb.client.OliviaDbClient;
 import com.oliviadb.langchain4j.OliviaDbChatMemoryStore;
 import dev.langchain4j.data.message.UserMessage;
+import java.net.URI;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 
-// Inside a method:
-var store = new OliviaDbChatMemoryStore(client);
-var id = UUID.randomUUID().toString();
-store.updateMessages(id, List.of(UserMessage.from("Use email receipts.")));
-System.out.println(store.getMessages(id));
-store.deleteMessages(id);
+public class Example {
+    public static void main(String[] args) {
+        try (var client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+                .apiKey(System.getenv("OLIVIADB_API_KEY"))
+                .caFile(Path.of("oliviadb-ca.pem"))
+                .build()) {
+            var store = new OliviaDbChatMemoryStore(client);
+            var id = UUID.randomUUID().toString();
+            store.updateMessages(id, List.of(UserMessage.from("Use email receipts.")));
+            System.out.println(store.getMessages(id));
+            store.deleteMessages(id);
+        }
+    }
+}
 ```
 
 The [integration test](src/test/java/com/oliviadb/langchain4j/OliviaDbChatMemoryStoreTest.java)

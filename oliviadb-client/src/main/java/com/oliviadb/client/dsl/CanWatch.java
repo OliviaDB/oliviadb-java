@@ -13,6 +13,7 @@ import java.util.function.Function;
  *     under it's models implement)
  */
 public interface CanWatch<C> {
+    /** Returns the encoded watch path prefix or pattern. */
     Path path();
 
     /** The types a change may be of, by type name. */

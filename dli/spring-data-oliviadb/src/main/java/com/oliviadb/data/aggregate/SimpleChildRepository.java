@@ -25,6 +25,7 @@ public class SimpleChildRepository<M, ID, P> extends SimpleAggregateRepository<M
     private final AggregateMapping<M, ID> mapping;
     private final AggregateTemplate<?> template;
 
+    /** Creates a child repository backed by {@code mapping}, {@code template}, {@code manager}, and optional auditing hooks. */
     public SimpleChildRepository(
             AggregateMapping<M, ID> mapping,
             AggregateTemplate<?> template,

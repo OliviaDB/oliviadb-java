@@ -18,6 +18,7 @@ import java.util.function.Function;
  */
 public record F(
         String name, Function<JsonNode, Object> conv, boolean required, Map<String, CaseType> cases, String limit) {
+    /** Creates a non-variant field descriptor with {@code name}, value converter {@code conv}, and {@code required} flag. */
     public static F of(String name, Function<JsonNode, Object> conv, boolean required) {
         return new F(name, conv, required, null, null);
     }

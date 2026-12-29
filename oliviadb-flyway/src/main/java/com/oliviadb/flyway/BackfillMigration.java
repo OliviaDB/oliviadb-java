@@ -18,6 +18,8 @@ public final class BackfillMigration extends OliviaDbMigration {
     private final BackfillRunner.Options options;
 
     /**
+     * Creates a resumable Flyway migration that copies field {@code from} to {@code to} across {@code typePath}.
+     *
      * @param stepName the checkpoint's name in {@code ["migrations"]}; keep it unique and stable
      * @param typePath the node type, such as {@code Customer} or {@code Customer/Order}
      */

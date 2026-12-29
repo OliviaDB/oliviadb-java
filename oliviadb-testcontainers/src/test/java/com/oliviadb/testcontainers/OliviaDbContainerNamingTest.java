@@ -2,14 +2,19 @@
 package com.oliviadb.testcontainers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * OliviaDB/oliviadb#119: the host ports and the Docker name of the container can be given. Needs no
@@ -90,5 +95,53 @@ class OliviaDbContainerNamingTest {
         assertThrows(IllegalArgumentException.class, () -> container().withPorts(8000, 8000));
         assertThrows(IllegalArgumentException.class, () -> container().withPortRange(21100, 21101));
         assertThrows(IllegalArgumentException.class, () -> container().withName("/bad name"));
+    }
+
+    /** OliviaDB/oliviadb#359: several keys for the same principal in one tenant are accepted. */
+    @Test
+    void severalKeysForOnePrincipalAreAccepted() {
+        var c = container()
+                .withKey("teller", Map.of("branch", "B1"))
+                .withKey("teller", Map.of("branch", "B2"))
+                .withTenant("other")
+                .withKey("teller", Map.of("branch", "B3"));
+        List<String> all = c.keys("teller");
+        assertEquals(3, all.size());
+        assertNotEquals(all.get(0), all.get(1));
+        assertNotEquals(all.get(1), all.get(2));
+        // Old calls keep their meaning: key(principal) returns the first registered key.
+        assertEquals(all.get(0), c.key("teller"));
+        assertEquals(List.of(all.get(0), all.get(1)), c.keys("test", "teller"));
+        assertEquals(all.get(0), c.key("test", "teller"));
+        assertEquals(List.of(all.get(2)), c.keys("other", "teller"));
+        assertEquals(all.get(2), c.key("other", "teller"));
+        assertThrows(IllegalArgumentException.class, () -> c.keys("missing"));
+        assertThrows(IllegalArgumentException.class, () -> c.keys("missing-tenant", "teller"));
+        String cfg = c.config();
+        assertTrue(cfg.contains("\"branch\":\"B1\""), cfg);
+        assertTrue(cfg.contains("\"branch\":\"B2\""), cfg);
+        assertTrue(cfg.contains("\"branch\":\"B3\""), cfg);
+    }
+
+    /** OliviaDB/oliviadb#359: several schema files are joined in order instead of overwriting. */
+    @Test
+    void severalSchemasAreJoinedInOrder(@TempDir Path dir) throws Exception {
+        String baseText = "schema s version 1\naggregate A { key id: string(8) }\n";
+        String extraText = "profile extra for service \"teller\" { get A/{id} }\n";
+        Path base = Files.writeString(dir.resolve("base.olv"), baseText);
+        Path extra = Files.writeString(dir.resolve("extra.olv"), extraText);
+
+        // Single-file call keeps its exact meaning.
+        var single = container().withSchema(base).withKey("teller", Map.of());
+        assertEquals(baseText, single.schemaText());
+
+        // Chained calls join schemas in order.
+        var chained = container().withSchema(base).withSchema(extra).withKey("teller", Map.of());
+        assertEquals(baseText + "\n" + extraText, chained.schemaText());
+        assertTrue(chained.config().contains("\"schema\":\"schema.olv\""));
+
+        // Multi-argument call produces the same combined schema.
+        var multi = container().withSchema(base, extra).withKey("teller", Map.of());
+        assertEquals(chained.schemaText(), multi.schemaText());
     }
 }

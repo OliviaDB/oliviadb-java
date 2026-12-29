@@ -21,6 +21,7 @@ public class DliRepositoryFactoryBean<R> implements FactoryBean<R> {
     @Autowired
     private DliTemplate template;
 
+    /** Creates a Spring {@code FactoryBean} producing a dynamic proxy for DL/I repository interface {@code iface}. */
     public DliRepositoryFactoryBean(Class<R> iface) {
         this.iface = iface;
     }

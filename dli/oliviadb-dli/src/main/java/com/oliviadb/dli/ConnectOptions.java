@@ -11,26 +11,31 @@ import java.util.Map;
 public final class ConnectOptions {
     private final Map<String, String> m = new LinkedHashMap<>();
 
+    /** Sets the API key or bearer token secret. */
     public ConnectOptions key(String v) {
         m.put("key", v);
         return this;
     }
 
+    /** Sets the path to a file containing the API key or bearer token. */
     public ConnectOptions keyFile(String v) {
         m.put("key_file", v);
         return this;
     }
 
+    /** Sets the path to a PEM certificate authority bundle for TLS verification. */
     public ConnectOptions caFile(String v) {
         m.put("ca_file", v);
         return this;
     }
 
+    /** Sets the expected TLS server name (SNI / certificate hostname). */
     public ConnectOptions serverName(String v) {
         m.put("server_name", v);
         return this;
     }
 
+    /** Sets the target store name on the remote DL/I server. */
     public ConnectOptions store(String v) {
         m.put("store", v);
         return this;

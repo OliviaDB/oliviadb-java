@@ -17,11 +17,17 @@ import java.util.function.Predicate;
 public final class OliviaDbQuery {
     /** A comparison in the root SSA. {@code PREFIX}: a character field starting with the value. */
     public enum Op {
+        /** Equal ({@code =}). */
         EQ,
+        /** Strictly greater than ({@code >}). */
         GT,
+        /** Greater than or equal ({@code >=}). */
         GE,
+        /** Strictly less than ({@code <}). */
         LT,
+        /** Less than or equal ({@code <=}). */
         LE,
+        /** Character field starts with the given prefix. */
         PREFIX
     }
 
@@ -87,10 +93,12 @@ public final class OliviaDbQuery {
         return new OliviaDbQuery(type, index, terms, filter, properties, offset, limit, after, continuation);
     }
 
+    /** Returns a copy that skips the first {@code n} matching roots. */
     public OliviaDbQuery skip(long n) {
         return new OliviaDbQuery(type, index, terms, filter, view, n, limit, after, continuation);
     }
 
+    /** Returns a copy returning at most {@code n} matching roots (negative means unlimited). */
     public OliviaDbQuery limit(long n) {
         return new OliviaDbQuery(type, index, terms, filter, view, offset, n, after, continuation);
     }
@@ -109,18 +117,22 @@ public final class OliviaDbQuery {
         return new OliviaDbQuery(type, index, terms, filter, view, offset, limit, after, id);
     }
 
+    /** Returns the root entity class targeted by this query. */
     public Class<?> type() {
         return type;
     }
 
+    /** Returns the secondary-index property name, or {@code null} for primary key sequence. */
     public String index() {
         return index;
     }
 
+    /** Returns the immutable list of root SSA qualification terms. */
     public List<Term> terms() {
         return terms;
     }
 
+    /** Returns the field-sensitive projection property list, or {@code null} for full entities. */
     public List<String> view() {
         return view;
     }

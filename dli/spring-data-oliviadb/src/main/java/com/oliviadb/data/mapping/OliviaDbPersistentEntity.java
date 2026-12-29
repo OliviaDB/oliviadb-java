@@ -22,6 +22,7 @@ public class OliviaDbPersistentEntity<T> extends BasicPersistentEntity<T, Olivia
     private String inherited;
     private final java.util.Map<Runtime, EntityLayout> layouts = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** Creates entity metadata inspecting {@code @Segment} annotations on {@code type}. */
     public OliviaDbPersistentEntity(TypeInformation<T> type) {
         super(type);
         this.segment = type.getType().getAnnotation(Segment.class);
@@ -30,6 +31,7 @@ public class OliviaDbPersistentEntity<T> extends BasicPersistentEntity<T, Olivia
         }
     }
 
+    /** Returns {@code true} if the entity type is annotated with {@code @Segment}. */
     public boolean isSegment() {
         return segment != null;
     }
@@ -77,6 +79,7 @@ public class OliviaDbPersistentEntity<T> extends BasicPersistentEntity<T, Olivia
         parent = p;
     }
 
+    /** Returns {@code true} if this segment has no parent segment (is a root segment). */
     public boolean isRoot() {
         return parent == null;
     }

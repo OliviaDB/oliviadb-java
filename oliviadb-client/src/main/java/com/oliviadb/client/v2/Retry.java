@@ -32,6 +32,7 @@ public final class Retry {
         }
     }
 
+    /** Whether the logical operation is a retryable read or a side-effecting write. */
     public enum Kind {
         /** A read: a lost read is not a write of unknown outcome. */
         READ,
@@ -53,6 +54,7 @@ public final class Retry {
         }
     }
 
+    /** Classification of a single send failure passed in {@link AttemptFailed}. */
     public enum Failure {
         /** Nothing was written to the peer. */
         UNSENT,
@@ -70,21 +72,28 @@ public final class Retry {
         private final Failure kind;
         private final transient Duration retryAfter;
 
+        /** Creates an attempt-failure wrapper with {@code kind}, underlying {@code cause}, and optional server {@code retryAfter}. */
         public AttemptFailed(Failure kind, Throwable cause, Duration retryAfter) {
             super("attempt failed (" + kind + ")", cause);
             this.kind = kind;
             this.retryAfter = retryAfter;
         }
 
+        /** Returns the failure classification for this attempt. */
         public Failure kind() {
             return kind;
         }
     }
 
+    /** Terminal reason explaining why {@link Retry#run} stopped retrying. */
     public enum Reason {
+        /** A write was sent and no answer arrived; its outcome is unknown and it was not retried. */
         OUTCOME_UNKNOWN,
+        /** The server returned HTTP 429 rate limiting and the retry budget could not wait. */
         RATE_LIMITED,
+        /** The retry budget (deadline or max sends) was exhausted on retryable failures. */
         EXHAUSTED,
+        /** A non-retryable failure terminated the call immediately. */
         FAILED
     }
 
@@ -100,10 +109,12 @@ public final class Retry {
             this.retryAfter = retryAfter;
         }
 
+        /** Returns why the retry loop terminated. */
         public Reason reason() {
             return reason;
         }
 
+        /** Returns the server-advised retry delay, or {@code null} if none was sent. */
         public Duration retryAfter() {
             return retryAfter;
         }
@@ -111,17 +122,23 @@ public final class Retry {
 
     /** Counters of one logical call. */
     public static final class Stats {
+        /** Total number of attempts sent. */
         public int sends;
+        /** Number of retries performed after the initial send. */
         public int retries;
+        /** Cumulative backoff duration slept between retries. */
         public Duration waited = Duration.ZERO;
     }
 
     /** Time source and sleeper, so tests do not wait. */
     public interface Clock {
+        /** Returns a monotonic timestamp as a {@link Duration}. */
         Duration now();
 
+        /** Sleeps for duration {@code d}. */
         void sleep(Duration d) throws InterruptedException;
 
+        /** Default system clock backed by {@link System#nanoTime()} and {@link Thread#sleep(long)}. */
         Clock SYSTEM = new Clock() {
             @Override
             public Duration now() {
@@ -138,6 +155,7 @@ public final class Retry {
     /** One send. */
     @FunctionalInterface
     public interface Send<T> {
+        /** Executes one send attempt using permission token {@code a}. */
         T send(Attempt a) throws Exception;
     }
 

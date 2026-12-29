@@ -53,6 +53,18 @@ import org.springframework.ai.session.support.SessionEventCodec.EncodedEvent;
  * the old version is refused as for any other change. The undoing is best effort: if the
  * connection stays down while it runs, what it could not delete is left, and a retried {@code
  * appendEvent} of an id whose record does not say where the event is writes the event.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.springai.OliviaDbSessionRepository;
+ * import java.net.URI;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     var sessions = new OliviaDbSessionRepository(client);
+ *     System.out.println(sessions.findById("session-1"));
+ * }
+ * }
  */
 public class OliviaDbSessionRepository implements SessionRepository {
     private static final int RETRIES = 50;
@@ -61,10 +73,12 @@ public class OliviaDbSessionRepository implements SessionRepository {
     private final List<String> root;
     private final SessionEventCodec codec = new SessionEventCodec();
 
+    /** Creates a session repository under the default root namespace {@code ["spring-ai", "sessions"]}. */
     public OliviaDbSessionRepository(OliviaDbClient db) {
         this(db, List.of("spring-ai", "sessions"));
     }
 
+    /** Creates a session repository storing sessions and event logs under the given root namespace. */
     public OliviaDbSessionRepository(OliviaDbClient db, List<String> root) {
         this.db = db;
         this.root = List.copyOf(root);

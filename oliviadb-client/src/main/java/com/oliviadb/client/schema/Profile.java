@@ -18,6 +18,7 @@ import java.lang.annotation.Target;
 @Target(ElementType.TYPE)
 @Repeatable(Profiles.class)
 public @interface Profile {
+    /** Unique profile name within the schema. */
     String name();
 
     /** {@code for service "..."}; empty for none. */
@@ -26,7 +27,9 @@ public @interface Profile {
     /** {@code for agent "..."}; empty for none (a profile names a service or an agent, not both). */
     String agent() default "";
 
+    /** Optional profile setting lines (e.g. {@code "as_of allowed"}, {@code "idempotency keep 24h"}). */
     String[] settings() default {};
 
+    /** Access grant lines in schema-language syntax (e.g. {@code "get Customer/{id}/**"}). */
     String[] grants();
 }

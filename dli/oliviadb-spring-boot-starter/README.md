@@ -7,7 +7,7 @@ also provides a typed aggregate template and transaction manager. See the
 
 ## Install
 
-Add `com.olivia-db:oliviadb-spring-boot-starter:0.7.0` to your Maven dependencies.
+Add `com.olivia-db:oliviadb-spring-boot-starter:0.7.1` to your Maven dependencies.
 The module is tested with Spring Boot 4.2.0. For Spring Boot 3.5 use `com.olivia-db:oliviadb-spring-boot3-starter`
 (the same sources and packages; [Spring Boot versions](../../docs/spring-boot-versions.md)).
 
@@ -73,7 +73,9 @@ pool. By default startup connects and authenticates. Set
 `oliviadb.client.connect-on-start=false` to start without the server.
 With Actuator probes enabled, `oliviaDbClient` is included in readiness,
 not liveness, unless you configure readiness membership explicitly.
-Blank client properties count as unset. HTTP health requires both server
+`oliviadb.client.retry-for` (default `15s`) is how long a request that was not done is tried again, and
+`oliviadb.client.timeout` (default `30s`) how long one request may take, on the HTTPS client and the
+native pool. Blank client properties count as unset. HTTP health requires both server
 readiness and an authenticated catalog response.
 Remove both addresses to turn off network client auto-configuration;
 `oliviadb.data-dir` enables the separate embedded DL/I configuration.

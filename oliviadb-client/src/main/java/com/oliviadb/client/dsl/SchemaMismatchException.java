@@ -12,6 +12,7 @@ public class SchemaMismatchException extends OliviaDbException {
     private final String text;
     private final String nodePath;
 
+    /** Creates a schema-mismatch exception with diagnostic {@code message} and no node path. */
     public SchemaMismatchException(String message) {
         this(message, null);
     }

@@ -3,8 +3,10 @@ package com.oliviadb.dli;
 
 /** A DL/I status code as the PCB shows it ("  " for a successful call). */
 public record DliStatus(String code) {
+    /** Successful status code (two blanks, {@code "  "}). */
     public static final DliStatus OK = new DliStatus("  ");
 
+    /** Returns {@code true} when {@link #code()} is two blanks ({@code "  "}). */
     public boolean ok() {
         return "  ".equals(code);
     }

@@ -10,6 +10,7 @@ import java.util.List;
  * protocol streams; over HTTP use {@link HttpDb}, whose watch reads batches.
  */
 public class NativeDb extends Db {
+    /** Creates a native-protocol typed database facade wrapping {@code client}. */
     public NativeDb(NativeTransport client) {
         super(client);
     }

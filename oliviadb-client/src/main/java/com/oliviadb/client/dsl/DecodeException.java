@@ -12,6 +12,7 @@ import com.oliviadb.client.OliviaDbException;
 public class DecodeException extends OliviaDbException {
     private final String text;
 
+    /** Creates a decode exception with diagnostic {@code message}. */
     public DecodeException(String message) {
         super(
                 0,

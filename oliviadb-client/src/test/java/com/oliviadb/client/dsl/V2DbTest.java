@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.oliviadb.client.JsonTransport;
+import com.oliviadb.client.model.Outcome;
 import com.oliviadb.client.v2.CanDelete;
 import com.oliviadb.client.v2.CanInsert;
 import com.oliviadb.client.v2.CanPut;
@@ -101,11 +102,69 @@ class V2DbTest {
         }
     }
 
+    /** {@code sdk-dsl.md} 3.10: one set of names in a write's result and in a change record. */
+    @Test
+    void theWordsOfTheServerBecomeTheOutcomesOfTheTable() throws Exception {
+        var words = List.of(
+                "insert", "update", "delete", "unchanged", "check", "read", "move", "copy", "frobnicate", "replace");
+        var json = new ObjectMapper().createObjectNode().put("version", "7");
+        var results = json.putArray("results");
+        words.forEach(w -> results.addObject().put("op", w));
+        assertEquals(
+                List.of(
+                        Outcome.INSERTED,
+                        Outcome.UPDATED,
+                        Outcome.DELETED,
+                        Outcome.CHECKED,
+                        Outcome.CHECKED,
+                        Outcome.READ,
+                        Outcome.MOVED,
+                        Outcome.COPIED,
+                        new Outcome.Other("frobnicate"),
+                        Outcome.UPDATED),
+                Written.fromWire(json).results().stream()
+                        .map(Written.Result::outcome)
+                        .toList());
+        assertEquals(Outcome.UPDATED, new Change<Object>("k", "p", "", "T", "replace", 1, null, null).outcome());
+    }
+
     @Test
     void aNodeIsNamedByTheKeysOfItsLevels() {
         assertEquals(
                 "Customer/C%201/Account/A%2C1", NodeKey.path(List.of(new CustomerKey("C 1"), new AccountKey("A,1"))));
         assertThrows(WireException.class, () -> NodeKey.path(List.of()));
+    }
+
+    /** OliviaDB/oliviadb#107: an operation added to a kept {@code Txn} would reach nobody, so it throws. */
+    @Test
+    void aTxnKeptAfterItsRunTakesNoMore() throws Exception {
+        var f = new Fake("{\"version\":\"7\",\"results\":[{\"op\":\"delete\"}]}");
+        var db = new V2Db(f);
+        var keys = Keys.of(new CustomerKey("C1"));
+        var kept = new ArrayList<com.oliviadb.client.v2.Txn>();
+        java.util.function.Consumer<com.oliviadb.client.v2.Txn> build = t -> {
+            kept.add(t);
+            t.delete(keys, Guards.none());
+        };
+        db.runTxn(build);
+        db.transaction(build);
+        var own = new com.oliviadb.client.v2.Txn();
+        own.delete(keys, Guards.none());
+        db.send(own);
+        kept.add(own);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> db.runTxn(t -> {
+                    kept.add(t);
+                    throw new IllegalArgumentException("no");
+                }));
+        for (var t : kept) {
+            var e = assertThrows(IllegalStateException.class, () -> t.delete(keys, Guards.none()));
+            assertEquals(
+                    "the transaction was already sent: an operation added now would never reach the server",
+                    e.getMessage());
+        }
+        assertEquals(3, f.requests.size());
     }
 
     @Test
@@ -343,5 +402,103 @@ class V2DbTest {
                     t.idempotencyKey("pay-2");
                 }));
         assertEquals(4, forever.sent);
+    }
+
+    /**
+     * OliviaDB/oliviadb#1230: once a keyed transaction got 504 {@code outcome-unknown} or no answer and later
+     * resends get 503, giving up stays {@code OutcomeUnknownException} with the last refusal in its text (sync and
+     * async).
+     */
+    @Test
+    void aKeyedTxnUnknownThen503KeepsOutcomeUnknownAndNamesRefusal() throws Exception {
+        String refused = "standby behind: durable writes blocked";
+        for (boolean dropFirst : new boolean[] {false, true}) {
+            JsonTransport transport = new JsonTransport() {
+                int sent;
+
+                @Override
+                public JsonNode request(String method, String path, Object body) {
+                    sent++;
+                    try {
+                        if (sent == 1) {
+                            String detail = dropFirst
+                                    ? "connection reset"
+                                    : "committed on this node, not confirmed by the standby";
+                            throw com.oliviadb.client.OliviaDbException.of(
+                                    504,
+                                    JSON.readTree("{\"type\":\"https://olivia-db.com/problems/outcome-unknown\","
+                                            + "\"status\":504,\"detail\":\"" + detail + "\",\"retryable\":false}"));
+                        }
+                        throw com.oliviadb.client.OliviaDbException.of(
+                                503,
+                                JSON.readTree("{\"type\":\"https://olivia-db.com/problems/unavailable\","
+                                        + "\"status\":503,\"detail\":\"" + refused + "\",\"retryable\":true}"));
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            };
+            var err = assertThrows(
+                    com.oliviadb.client.OliviaDbException.OutcomeUnknownException.class,
+                    () -> new V2Db(transport).transaction(t -> {
+                        t.delete(Keys.of(new CustomerKey("C1")), Guards.none());
+                        t.idempotencyKey("pay-1230");
+                    }));
+            assertEquals(true, String.valueOf(err).contains(refused), "sync dropFirst=" + dropFirst + ": " + err);
+
+            JsonTransport asyncTransport = new JsonTransport() {
+                int sent;
+
+                @Override
+                public JsonNode request(String method, String path, Object body) {
+                    throw new AssertionError("async path should use requestAsync");
+                }
+
+                @Override
+                public java.util.concurrent.CompletableFuture<JsonNode> requestAsync(
+                        String method, String path, Object body) {
+                    sent++;
+                    try {
+                        if (sent == 1) {
+                            String detail = dropFirst
+                                    ? "connection reset"
+                                    : "committed on this node, not confirmed by the standby";
+                            return java.util.concurrent.CompletableFuture.failedFuture(
+                                    com.oliviadb.client.OliviaDbException.of(
+                                            504,
+                                            JSON.readTree(
+                                                    "{\"type\":\"https://olivia-db.com/problems/outcome-unknown\","
+                                                            + "\"status\":504,\"detail\":\"" + detail
+                                                            + "\",\"retryable\":false}")));
+                        }
+                        return java.util.concurrent.CompletableFuture.failedFuture(
+                                com.oliviadb.client.OliviaDbException.of(
+                                        503,
+                                        JSON.readTree("{\"type\":\"https://olivia-db.com/problems/unavailable\","
+                                                + "\"status\":503,\"detail\":\"" + refused
+                                                + "\",\"retryable\":true}")));
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                        return java.util.concurrent.CompletableFuture.failedFuture(e);
+                    }
+                }
+            };
+            var conn = new Conn(asyncTransport);
+            var body = JSON.createObjectNode().put("idempotency_key", "pay-1230-async");
+            body.putArray("ops");
+            Throwable asyncErr = null;
+            try {
+                conn.txnAsync(body).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException e) {
+                asyncErr = e.getCause();
+            }
+            assertEquals(
+                    true,
+                    asyncErr instanceof com.oliviadb.client.OliviaDbException.OutcomeUnknownException,
+                    "async dropFirst=" + dropFirst + ": " + asyncErr);
+            assertEquals(
+                    true,
+                    String.valueOf(asyncErr).contains(refused),
+                    "async text dropFirst=" + dropFirst + ": " + asyncErr);
+        }
     }
 }

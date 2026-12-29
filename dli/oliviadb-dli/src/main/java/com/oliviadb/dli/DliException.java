@@ -7,11 +7,13 @@ import java.util.List;
 public class DliException extends RuntimeException {
     private final DliStatus status;
 
+    /** Creates a DL/I exception carrying {@code status} and diagnostic {@code message}. */
     public DliException(DliStatus status, String message) {
         super(message);
         this.status = status;
     }
 
+    /** Returns the two-character DL/I status code from the PCB. */
     public DliStatus status() {
         return status;
     }
@@ -29,6 +31,7 @@ public class DliException extends RuntimeException {
 
     /** GE: the segment asked for does not exist. */
     public static class SegmentNotFoundException extends DliException {
+        /** Creates a {@code GE} segment-not-found exception. */
         public SegmentNotFoundException(DliStatus s, String m) {
             super(s, m);
         }
@@ -36,6 +39,7 @@ public class DliException extends RuntimeException {
 
     /** GB: the end of the database was reached. */
     public static class EndOfDatabaseException extends DliException {
+        /** Creates a {@code GB} end-of-database exception. */
         public EndOfDatabaseException(DliStatus s, String m) {
             super(s, m);
         }
@@ -43,6 +47,7 @@ public class DliException extends RuntimeException {
 
     /** II: a segment with this key exists. */
     public static class DuplicateSegmentException extends DliException {
+        /** Creates an {@code II} duplicate-segment exception. */
         public DuplicateSegmentException(DliStatus s, String m) {
             super(s, m);
         }
@@ -54,6 +59,7 @@ public class DliException extends RuntimeException {
      * OliviaDbSystem#outcome} says whether it committed.
      */
     public static class LostException extends DliException {
+        /** Creates a lost-connection exception with diagnostic message {@code m}. */
         public LostException(String m) {
             super(new DliStatus("  "), m);
         }
@@ -64,6 +70,7 @@ public class DliException extends RuntimeException {
         private final transient List<Object> holders;
         private final String unknown;
 
+        /** Creates a lock-wait exception without known lock-holder metadata. */
         public LockWaitException(String m) {
             this(m, null, "who holds the lock is not known");
         }
@@ -93,11 +100,13 @@ public class DliException extends RuntimeException {
     public static class DliAbendException extends DliException {
         private final String abend;
 
+        /** Creates an abend exception for the given abend code (e.g. {@code U0777}, {@code U0778}). */
         public DliAbendException(String abend) {
             super(new DliStatus("  "), "the program ended abnormally: " + abend);
             this.abend = abend;
         }
 
+        /** Returns the IMS abend code (for example {@code "U0777"} or {@code "U0778"}). */
         public String abend() {
             return abend;
         }

@@ -12,6 +12,7 @@ import com.oliviadb.dli.mapping.FieldType;
  */
 public record LayoutField(
         int number, String name, int offset, int length, FieldType type, String encoding, int scale, boolean signed) {
+    /** Returns {@code true} when {@link #type()} is a numeric encoding ({@code PACKED}, {@code ZONED}, or {@code BINARY}). */
     public boolean numeric() {
         return type == FieldType.PACKED || type == FieldType.ZONED || type == FieldType.BINARY;
     }

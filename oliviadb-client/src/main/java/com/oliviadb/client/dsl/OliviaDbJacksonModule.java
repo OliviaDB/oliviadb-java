@@ -42,6 +42,7 @@ import java.util.List;
 public final class OliviaDbJacksonModule extends SimpleModule {
     private static final long serialVersionUID = 1L;
 
+    /** Creates the Jackson 2 module registering serializers and deserializers for OliviaDB value types. */
     public OliviaDbJacksonModule() {
         super("oliviadb");
         addSerializer(Path.class, new StdSerializer<>(Path.class) {

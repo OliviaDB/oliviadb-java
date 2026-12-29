@@ -12,9 +12,12 @@ import com.oliviadb.dli.DliProgram;
  */
 @FunctionalInterface
 public interface WriterLayoutHook {
+    /** No-op hook that performs nothing before DL/I writes. */
     WriterLayoutHook NONE = (program, pcb, function, layout, variant) -> {};
 
     /**
+     * Invoked immediately before a DL/I write call ({@code ISRT} or {@code REPL}).
+     *
      * @param program the program making the call
      * @param pcb the database PCB (1-based)
      * @param function "ISRT" or "REPL"

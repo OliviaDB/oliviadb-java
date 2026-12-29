@@ -12,6 +12,7 @@ import org.springframework.boot.health.contributor.Health;
 public class OliviaDbHealthIndicator extends AbstractHealthIndicator {
     private final File dir;
 
+    /** Creates a health indicator checking the accessibility of store directory {@code dataDir}. */
     public OliviaDbHealthIndicator(String dataDir) {
         this.dir = new File(dataDir);
     }

@@ -13,15 +13,18 @@ public final class BackfillStatement extends AbstractSqlStatement {
     private final BackfillRunner.Step step;
     private final BackfillRunner.Options options;
 
+    /** Creates a Liquibase statement carrying the validated backfill {@code step} and {@code options}. */
     public BackfillStatement(BackfillRunner.Step step, BackfillRunner.Options options) {
         this.step = Objects.requireNonNull(step, "step");
         this.options = Objects.requireNonNull(options, "options");
     }
 
+    /** Returns the backfill step specification to execute. */
     public BackfillRunner.Step step() {
         return step;
     }
 
+    /** Returns the execution options for the backfill step. */
     public BackfillRunner.Options options() {
         return options;
     }

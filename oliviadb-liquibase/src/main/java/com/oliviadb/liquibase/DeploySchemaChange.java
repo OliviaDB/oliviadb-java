@@ -42,6 +42,7 @@ public class DeploySchemaChange extends AbstractChange {
     private Boolean allowBreaking;
     private Boolean checkProfiles;
 
+    /** Returns the path to the {@code .olv} schema file. */
     @DatabaseChangeProperty(
             description = "Path to the .olv schema file, resolved via Liquibase's ResourceAccessor",
             exampleValue = "schemas/bank-v2.olv",
@@ -50,10 +51,12 @@ public class DeploySchemaChange extends AbstractChange {
         return path;
     }
 
+    /** Sets the path to the {@code .olv} schema file. */
     public void setPath(String path) {
         this.path = path;
     }
 
+    /** Returns whether {@link #getPath()} is resolved relative to the changelog file. */
     @DatabaseChangeProperty(
             description = "Resolve path relative to the changelog file containing this changeset",
             requiredForDatabase = "none")
@@ -61,10 +64,12 @@ public class DeploySchemaChange extends AbstractChange {
         return relativeToChangelogFile;
     }
 
+    /** Sets whether {@link #getPath()} is resolved relative to the changelog file. */
     public void setRelativeToChangelogFile(Boolean relativeToChangelogFile) {
         this.relativeToChangelogFile = relativeToChangelogFile;
     }
 
+    /** Returns inline {@code .olv} schema text when specified instead of {@link #getPath()}. */
     @DatabaseChangeProperty(
             description = "Inline .olv schema text (alternative to path)",
             serializationType = LiquibaseSerializable.SerializationType.DIRECT_VALUE,
@@ -73,10 +78,12 @@ public class DeploySchemaChange extends AbstractChange {
         return schema;
     }
 
+    /** Sets inline {@code .olv} schema text. */
     public void setSchema(String schema) {
         this.schema = schema;
     }
 
+    /** Returns whether changes flagged as breaking by {@code oliviadb schema plan} are allowed (default {@code false}). */
     @DatabaseChangeProperty(
             description = "Allow changes that oliviadb schema plan flags as breaking (default false)",
             exampleValue = "false",
@@ -85,10 +92,12 @@ public class DeploySchemaChange extends AbstractChange {
         return allowBreaking;
     }
 
+    /** Sets whether breaking schema changes are permitted. */
     public void setAllowBreaking(Boolean allowBreaking) {
         this.allowBreaking = allowBreaking;
     }
 
+    /** Returns whether {@code oliviadb profile check} is also run before deployment (default {@code false}). */
     @DatabaseChangeProperty(
             description = "Also run oliviadb profile check before deploying (default false)",
             exampleValue = "false",
@@ -97,6 +106,7 @@ public class DeploySchemaChange extends AbstractChange {
         return checkProfiles;
     }
 
+    /** Sets whether {@code oliviadb profile check} is run before deployment. */
     public void setCheckProfiles(Boolean checkProfiles) {
         this.checkProfiles = checkProfiles;
     }

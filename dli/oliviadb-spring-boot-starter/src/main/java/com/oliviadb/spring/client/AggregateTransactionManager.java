@@ -44,6 +44,7 @@ public class AggregateTransactionManager extends AbstractPlatformTransactionMana
     private final transient Db db;
     private final transient ThreadLocal<Written> lastCommitted = new ThreadLocal<>();
 
+    /** Creates a Spring transaction manager collecting typed aggregate writes on {@code db} per transaction. */
     public AggregateTransactionManager(Db db) {
         this.db = db;
         // Allowed only so that Spring reaches doBegin, which refuses it with a message that fits:
@@ -149,7 +150,7 @@ public class AggregateTransactionManager extends AbstractPlatformTransactionMana
      * when a method of that name returns a reactive type (an overload set that mixes reactive and
      * blocking methods is refused too, as the method itself is not known here).
      */
-    private static void refuseReactive(TransactionDefinition definition) {
+    static void refuseReactive(TransactionDefinition definition) {
         String name = definition.getName();
         int dot = name == null ? -1 : name.lastIndexOf('.');
         if (dot <= 0) {

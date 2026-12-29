@@ -1,0 +1,87 @@
+{
+  "groups": [
+    {
+      "name": "oliviadb.client",
+      "type": "com.oliviadb.spring.client.OliviaDbClientProperties",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    }
+  ],
+  "properties": [
+    {
+      "name": "oliviadb.client.url",
+      "type": "java.lang.String",
+      "description": "The server's HTTP base URI (https://db.example.com:8080); the nodes of a high-availability pair separated by commas, or as a list.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.native-address",
+      "type": "java.lang.String",
+      "description": "host:port of the server's native protocol listener (TLS, ALPN oliviadb/1).",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.connect-on-start",
+      "type": "java.lang.Boolean",
+      "description": "Connect and authenticate at startup; false defers the first connection until needed.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties",
+      "defaultValue": true
+    },
+    {
+      "name": "oliviadb.client.api-key",
+      "type": "java.lang.String",
+      "description": "An API key (sent as Authorization: Token); or token.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.token",
+      "type": "java.lang.String",
+      "description": "A bearer token (JWT) instead of an API key.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.oauth2-registration-id",
+      "type": "java.lang.String",
+      "description": "The id of a Spring Security OAuth2 client registration (client_credentials) that gives the token, asked again when it ends.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.ca-file",
+      "type": "java.lang.String",
+      "description": "A PEM file of the CA that signed the server's certificate (else the JDK's trusted roots).",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.server-name",
+      "type": "java.lang.String",
+      "description": "The name the server's certificate must carry (else the host of the address).",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.db-class",
+      "type": "java.lang.String",
+      "description": "The generated Db class to create (oliviadb codegen --lang java: <package>.<Schema>Db); else com.oliviadb.client.dsl.Db.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties"
+    },
+    {
+      "name": "oliviadb.client.schema-check",
+      "type": "java.lang.String",
+      "description": "What to do at startup when the server serves another schema name or version than the one the db-class was generated from (needs url): off, warn (log) or fail (the application does not start).",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties",
+      "defaultValue": "warn"
+    },
+    {
+      "name": "oliviadb.client.retry-for",
+      "type": "java.time.Duration",
+      "description": "How long a request that was not done is tried again before the caller gets the error (the client's default is 15s); 0 leaves the count of attempts alone.",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties",
+      "defaultValue": "15s"
+    },
+    {
+      "name": "oliviadb.client.timeout",
+      "type": "java.time.Duration",
+      "description": "The timeout of one request (the client's default is 30s).",
+      "sourceType": "com.oliviadb.spring.client.OliviaDbClientProperties",
+      "defaultValue": "30s"
+    }
+  ]
+}

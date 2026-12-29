@@ -7,7 +7,9 @@ package com.oliviadb.client.dsl;
  * @param <M> the model
  */
 public interface NodePath<M> {
+    /** Returns the encoded path of this node. */
     Path path();
 
+    /** Returns the {@link ModelType} metadata describing this node. */
     ModelType<M> type();
 }

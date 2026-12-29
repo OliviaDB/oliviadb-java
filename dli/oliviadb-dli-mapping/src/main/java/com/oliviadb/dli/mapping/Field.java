@@ -19,8 +19,10 @@ public @interface Field {
     /** Offset in the segment, 0-based (DBD START= minus 1). */
     int offset();
 
+    /** Length of the field in bytes. */
     int length();
 
+    /** Wire encoding of the field in the segment buffer (default {@link FieldType#CHAR}). */
     FieldType type() default FieldType.CHAR;
 
     /** Decimal places (PIC 9V99: 2). */

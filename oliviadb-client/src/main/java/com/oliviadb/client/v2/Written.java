@@ -3,7 +3,7 @@ package com.oliviadb.client.v2;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.oliviadb.client.model.Outcome;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -24,7 +24,25 @@ public record Written(Version version, List<Result> results, Boolean replayed) {
      * @param path the node's path, or null
      * @param values the values {@code returning} asked for, or null
      */
-    public record Result(String op, String path, JsonNode values) {}
+    public record Result(String op, String path, JsonNode values) {
+        /** What happened to the node ({@code sdk-dsl.md} 3.10). */
+        public Outcome outcome() {
+            return Outcome.of(op);
+        }
+
+        /**
+         * The typed key of the node ({@code sdk-dsl.md} 3.10): its own key parts, also the one the server
+         * assigned, and a twin's identity.
+         *
+         * @param <K> the generated key
+         * @param type the key's type ({@code Note.Key.TYPE})
+         * @param read its read function ({@code Note.Key::fromWire})
+         * @return the key
+         */
+        public <K extends NodeKey> K nodeKey(KeyType<K> type, Function<JsonNode, K> read) {
+            return type.read(path, read);
+        }
+    }
 
     /**
      * An operation of a transaction whose {@code returning} values are read as {@code T} after the commit.
@@ -72,28 +90,8 @@ public record Written(Version version, List<Result> results, Boolean replayed) {
         var node = JsonNodeFactory.instance.objectNode();
         NodeKey last = h.keys().get(h.keys().size() - 1);
         String at = results.get(h.index()).path();
-        node.set("key", at != null ? keyOfPath(last, at) : last.toWire());
+        node.set("key", at != null ? KeyType.keyOfPath(last, at) : last.toWire());
         node.set("fields", results.get(h.index()).values());
         return h.read().apply(node);
-    }
-
-    /** The key object of the node an answer's path names (an auto-key insert learns its key this way). */
-    private static ObjectNode keyOfPath(NodeKey key, String path) {
-        List<String> names = key.names();
-        String last = path.substring(path.lastIndexOf('/') + 1);
-        int tilde = last.indexOf('~');
-        String[] parts = (tilde < 0 ? last : last.substring(0, tilde)).split(",", -1);
-        if (parts.length != names.size()) {
-            throw new WireException(
-                    "the answer's path " + path + " has " + parts.length + " key parts, " + names.size() + " expected");
-        }
-        var out = JsonNodeFactory.instance.objectNode();
-        for (int i = 0; i < parts.length; i++) {
-            out.put(names.get(i), KeyText.decodePart(parts[i]));
-        }
-        if (tilde >= 0) {
-            out.put("~", KeyText.decodePart(last.substring(tilde + 1)));
-        }
-        return out;
     }
 }

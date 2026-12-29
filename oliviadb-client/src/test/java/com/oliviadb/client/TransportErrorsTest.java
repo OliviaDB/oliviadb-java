@@ -376,6 +376,106 @@ class TransportErrorsTest {
         void run() throws Exception;
     }
 
+    /** OliviaDB/oliviadb#659: a refusal of the second copy says nothing about the first. */
+    @Test
+    void aKeyedWriteWhoseResendIsRefusedStaysUnknown() throws Exception {
+        for (String transport : List.of("http", "native", "native-async")) {
+            try (var s = setup("lost-then-503-final", transport, false)) {
+                Throwable e = call(s, transport, "keyed-write");
+                check(e instanceof OliviaDbException.OutcomeUnknownException, transport, e);
+                check(s.bad.requests.get() == 2, transport + " requests", s.bad.requests);
+            }
+        }
+    }
+
+    /**
+     * OliviaDB/oliviadb#1230: once a copy of a write got 504 {@code outcome-unknown} (case a) or no
+     * answer (case b), a call that gives up after later 503 refusals ends as {@link
+     * OliviaDbException.OutcomeUnknownException} with the last refusal in its text (including {@code
+     * remember}, keyed transactions, and async clients).
+     */
+    @Test
+    void outcomeUnknownThen503StaysUnknownWithLastRefusal() throws Exception {
+        String refused = "standby behind: durable writes blocked";
+        var json = new ObjectMapper();
+        JsonNode keyedTxn = json.readTree("{\"ops\":[],\"idempotency_key\":\"k1\"}");
+        for (String fault : List.of("504-then-503", "lost-then-503")) {
+            // HTTP remember (sync + async)
+            try (var srv = new FaultServer(fault, false, null, 0);
+                    var client = OliviaDbClient.builder(URI.create("http://127.0.0.1:" + srv.port))
+                            .apiKey("k")
+                            .retries(1)
+                            .retryFor(Duration.ofMillis(100))
+                            .timeout(TIMEOUT)
+                            .build()) {
+                Throwable syncErr = null;
+                try {
+                    client.remember("t", "x", "s1", List.of(), List.of());
+                } catch (RuntimeException e) {
+                    syncErr = e;
+                }
+                check(syncErr instanceof OliviaDbException.OutcomeUnknownException, "remember sync " + fault, syncErr);
+                check(String.valueOf(syncErr).contains(refused), "remember sync text " + fault, syncErr);
+                check(srv.requests.get() >= 2, "remember sync retried " + fault, srv.requests);
+            }
+            try (var srv = new FaultServer(fault, false, null, 0);
+                    var client = OliviaDbClient.builder(URI.create("http://127.0.0.1:" + srv.port))
+                            .apiKey("k")
+                            .retries(1)
+                            .retryFor(Duration.ofMillis(100))
+                            .timeout(TIMEOUT)
+                            .build()) {
+                Throwable asyncErr = null;
+                try {
+                    await(client.requestAsync(
+                            "POST", "/v1/memory/remember", Map.of("thread", "t", "text", "x", "step_id", "s1")));
+                } catch (Exception e) {
+                    asyncErr = e;
+                }
+                check(
+                        asyncErr instanceof OliviaDbException.OutcomeUnknownException,
+                        "remember async " + fault,
+                        asyncErr);
+                check(String.valueOf(asyncErr).contains(refused), "remember async text " + fault, asyncErr);
+                check(srv.requests.get() >= 2, "remember async retried " + fault, srv.requests);
+            }
+            // HTTP keyed write + native sync & async keyed txn
+            for (String transport : List.of("http", "native", "native-async")) {
+                try (var srv = new FaultServer(fault, !"http".equals(transport), null, 0)) {
+                    Throwable err = null;
+                    if ("http".equals(transport)) {
+                        try (var client = OliviaDbClient.builder(URI.create("http://127.0.0.1:" + srv.port))
+                                .apiKey("k")
+                                .retries(1)
+                                .retryFor(Duration.ofMillis(100))
+                                .timeout(TIMEOUT)
+                                .build()) {
+                            client.requestKeyed(
+                                    "POST", "/v1/aggregates/Note/n1", Map.of("fields", Map.of("a", 1)), "k1");
+                        } catch (RuntimeException e) {
+                            err = e;
+                        }
+                    } else {
+                        try (var pool = NativePool.tcp(List.of("127.0.0.1:" + srv.port), "token", "k", 1, TIMEOUT)
+                                .retry(Duration.ofMillis(100), 1)
+                                .timeout(TIMEOUT)) {
+                            if ("native".equals(transport)) {
+                                pool.txn(keyedTxn);
+                            } else {
+                                await(pool.txnAsync(keyedTxn));
+                            }
+                        } catch (Exception e) {
+                            err = e;
+                        }
+                    }
+                    check(err instanceof OliviaDbException.OutcomeUnknownException, transport + " " + fault, err);
+                    check(String.valueOf(err).contains(refused), transport + " text " + fault, err);
+                    check(srv.requests.get() >= 2, transport + " retried " + fault, srv.requests);
+                }
+            }
+        }
+    }
+
     @Test
     void theTable() throws Exception {
         JsonNode table;

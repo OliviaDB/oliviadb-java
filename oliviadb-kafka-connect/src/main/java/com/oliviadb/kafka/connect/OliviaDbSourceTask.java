@@ -188,6 +188,6 @@ public final class OliviaDbSourceTask extends SourceTask {
 
     @Override
     public String version() {
-        return "0.7.0";
+        return "0.7.1";
     }
 }

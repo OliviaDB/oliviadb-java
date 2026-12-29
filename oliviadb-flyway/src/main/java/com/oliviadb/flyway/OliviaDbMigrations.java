@@ -31,6 +31,7 @@ public final class OliviaDbMigrations {
     /** Where the deployed schema is recorded. */
     public static final List<String> SCHEMA_NAMESPACE = List.of("flyway", "schema");
 
+    /** Key name storing the current deployed schema baseline record under {@link #SCHEMA_NAMESPACE}. */
     public static final String SCHEMA_KEY = "current";
 
     private static final Pattern SCHEMA_HEADER =
@@ -41,6 +42,7 @@ public final class OliviaDbMigrations {
         /** The source of the schema deployed last, or {@code null} when none was. */
         String read();
 
+        /** Persists the deployed schema baseline record. */
         void write(Map<String, Object> record);
     }
 
@@ -49,6 +51,8 @@ public final class OliviaDbMigrations {
     private final BaselineStore baseline;
 
     /**
+     * Creates a migration helper backed by OliviaDB agent state for schema baselines and checkpoints.
+     *
      * @param client the OliviaDB client (key with the {@code memory} profile plus the grants the
      *     backfills need)
      * @param deployer how a planned schema is deployed, such as a {@code CliSchemaDeployer}

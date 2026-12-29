@@ -8,6 +8,14 @@ import com.fasterxml.jackson.databind.JsonNode;
  * losslessly. Canonical decimal text, strict equality, unsigned order ({@link
  * Long#compareUnsigned}). The bits are private: there is no public constructor taking a {@code
  * long}.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.v2.Version;
+ * Version v1 = Version.parse("1");
+ * Version v2 = Version.parse("2");
+ * boolean newer = v2.compareTo(v1) > 0;
+ * System.out.println(v2.toString() + " " + newer);
+ * }
  */
 public final class Version implements Comparable<Version> {
     private final long bits;

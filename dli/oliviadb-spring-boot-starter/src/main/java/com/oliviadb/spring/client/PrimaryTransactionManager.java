@@ -2,7 +2,6 @@
 package com.oliviadb.spring.client;
 
 import org.springframework.beans.BeansException;
-import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.EnvironmentAware;
@@ -14,12 +13,14 @@ import org.springframework.core.env.Environment;
  * are both in the context: the aggregate one by default, since a typed client is the way new
  * applications reach the data and its writes are refused inside another manager's transaction;
  * {@code oliviadb.client.primary-transaction-manager=dli} keeps the 0.5 behaviour. With one of the
- * two in the context nothing changes (OliviaDB/oliviadb#260).
+ * two in the context nothing changes (OliviaDB/oliviadb#260). With the model on ({@code oliviadb.model.schema}) its
+ * {@code modelTransactionManager} is the default; {@code model}, {@code aggregate} or {@code dli} choose.
  */
 final class PrimaryTransactionManager implements BeanFactoryPostProcessor, EnvironmentAware {
     static final String PROPERTY = "oliviadb.client.primary-transaction-manager";
     static final String DLI = "transactionManager";
     static final String AGGREGATE = "aggregateTransactionManager";
+    static final String MODEL = "modelTransactionManager";
 
     private Environment environment;
 
@@ -30,20 +31,27 @@ final class PrimaryTransactionManager implements BeanFactoryPostProcessor, Envir
 
     @Override
     public void postProcessBeanFactory(ConfigurableListableBeanFactory beans) throws BeansException {
-        if (!beans.containsBeanDefinition(DLI) || !beans.containsBeanDefinition(AGGREGATE)) {
+        java.util.List<String> present = java.util.stream.Stream.of(DLI, AGGREGATE, MODEL)
+                .filter(beans::containsBeanDefinition)
+                .toList();
+        if (present.size() < 2) {
             return;
         }
-        String choice = environment.getProperty(PROPERTY, "aggregate");
-        boolean aggregate;
-        switch (choice.trim().toLowerCase(java.util.Locale.ROOT)) {
-            case "aggregate" -> aggregate = true;
-            case "dli" -> aggregate = false;
+        String choice = environment
+                .getProperty(PROPERTY, present.contains(MODEL) ? "model" : "aggregate")
+                .trim()
+                .toLowerCase(java.util.Locale.ROOT);
+        String chosen = switch (choice) {
+            case "aggregate" -> AGGREGATE;
+            case "dli" -> DLI;
+            case "model" -> MODEL;
             default ->
-                throw new IllegalArgumentException(PROPERTY + " is '" + choice + "': it must be aggregate or dli");
+                throw new IllegalArgumentException(
+                        PROPERTY + " is '" + choice + "': it must be aggregate, dli or model");
+        };
+        if (!present.contains(chosen)) {
+            throw new IllegalArgumentException(PROPERTY + " is '" + choice + "': there is no such manager here");
         }
-        BeanDefinition dli = beans.getBeanDefinition(DLI);
-        BeanDefinition agg = beans.getBeanDefinition(AGGREGATE);
-        dli.setPrimary(!aggregate);
-        agg.setPrimary(aggregate);
+        present.forEach(n -> beans.getBeanDefinition(n).setPrimary(n.equals(chosen)));
     }
 }

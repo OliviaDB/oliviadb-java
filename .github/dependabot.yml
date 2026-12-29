@@ -17,6 +17,16 @@ updates:
     ignore:
       - dependency-name: "org.liquibase:liquibase-core"
         update-types: ["version-update:semver-major"]
+      # The Kafka connectors are compiled against 3.9 so that they run on Connect workers of
+      # 3.9 and 4.x; compiling against 4.x would stop promising the former.
+      - dependency-name: "org.apache.kafka:*"
+        update-types: ["version-update:semver-major"]
+      # The Flyway module is built against 11 so that it does not require a newer Flyway.
+      - dependency-name: "org.flywaydb:flyway-core"
+        update-types: ["version-update:semver-major"]
+      # The boot3 modules stay on Spring Boot 3.5; Spring Boot 4 has its own modules.
+      - dependency-name: "org.springframework.boot:spring-boot-dependencies"
+        update-types: ["version-update:semver-major"]
     groups:
       maven:
         patterns: ["*"]

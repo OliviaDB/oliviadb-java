@@ -49,6 +49,9 @@ public interface NodeKey {
             var it = wire.elements();
             while (it.hasNext()) {
                 var p = it.next();
+                if (p.isTextual() && p.textValue().isEmpty()) {
+                    throw com.oliviadb.client.internal.Refusals.emptyKey(k.tpath());
+                }
                 if (level.length() > 0) {
                     level.append(',');
                 }

@@ -14,6 +14,7 @@ import org.springframework.dao.NonTransientDataAccessException;
  * OliviaDbException.OutcomeUnknownException}. OliviaDB/oliviadb#249.
  */
 public class OutcomeUnknownDataAccessException extends NonTransientDataAccessException {
+    /** Creates an outcome-unknown exception wrapping {@code cause}. */
     public OutcomeUnknownDataAccessException(String message, OliviaDbException cause) {
         super(message, cause);
     }

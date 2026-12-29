@@ -23,6 +23,7 @@ import jp.osscons.opensourcecobol.libcobj.data.CobolDecimal;
 public final class Runner {
     private Runner() {}
 
+    /** Entry point: expects four arguments ({@code STORE LIBRARY PSB PROGRAM}) and exits with the COBOL {@code RETURN-CODE}. */
     public static void main(String[] args) {
         if (args.length != 4) {
             System.err.println("usage: Runner STORE-DIRECTORY LIBRARY-DIRECTORY PSB-NAME PROGRAM");

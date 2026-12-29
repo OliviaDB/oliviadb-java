@@ -13,6 +13,16 @@ import java.util.function.Function;
  * synchronous index serves. Send {@link #typePath()}, {@link #by()} and {@link #key()} with {@code
  * NativeClient.find} (or {@code GET /v1/find}) and give the answer to {@link #answer(JsonNode)}.
  *
+ * {@snippet :
+ * import com.fasterxml.jackson.databind.ObjectMapper;
+ * import com.oliviadb.client.v2.Find;
+ * import java.util.List;
+ * var q = new Find<String>("Customer", List.of("email"), List.of("ann@example.com"), n -> n.get("key").get("id").asText());
+ * var ans = q.answer(new ObjectMapper().readTree(
+ *         "{\"index\":\"customer_by_email\",\"items\":[{\"path\":\"Customer/C1\",\"record\":\"Customer/C1\",\"node\":{\"key\":{\"id\":\"C1\"}}}]}"));
+ * System.out.println(ans.index() + " " + ans.hits().get(0).root());
+ * }
+ *
  * @param <T> the generated model of the record's root
  */
 public final class Find<T> {
@@ -41,6 +51,7 @@ public final class Find<T> {
     private final List<String> key;
     private final Function<JsonNode, T> root;
 
+    /** Creates a typed {@code find} query for {@code typePath} filtering fields {@code by} against encoded {@code key} values. */
     public Find(String typePath, List<String> by, List<String> key, Function<JsonNode, T> root) {
         if (by.isEmpty() || by.size() != key.size()) {
             throw new WireException("find: one value in key for each field in by");
@@ -66,15 +77,25 @@ public final class Find<T> {
         return key;
     }
 
-    /** Reads the JSON answer of the request. */
+    /**
+     * Reads the JSON answer of the request, in either the canonical {@code shape=v2} form
+     * ({@code items}/{@code node}) or the deprecated v1 form ({@code results}/{@code root}).
+     */
     public Answer<T> answer(JsonNode v) {
-        var results = v.get("results");
-        if (results == null || !results.isArray()) {
-            throw new WireException("find answer: results is missing");
+        JsonNode raw = v.get("results");
+        String nodeKey;
+        if (raw != null && raw.isArray()) {
+            nodeKey = "root";
+        } else {
+            raw = v.get("items");
+            if (raw == null || !raw.isArray()) {
+                throw new WireException("find answer: results or items is missing");
+            }
+            nodeKey = "node";
         }
         var hits = new ArrayList<Hit<T>>();
-        for (var r : results) {
-            var node = r.get("root");
+        for (var r : raw) {
+            var node = r.get(nodeKey);
             hits.add(new Hit<>(
                     text(r, "path"), text(r, "record"), node == null || node.isNull() ? null : root.apply(node)));
         }

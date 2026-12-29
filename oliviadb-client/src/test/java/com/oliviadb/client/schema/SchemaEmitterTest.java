@@ -164,6 +164,18 @@ class SchemaEmitterTest {
 
     // docs/schema-language.md "Optional fields": the keyword follows the type, before pii.
     @Test
+    void aValueOfSeveralPartsIsNamedAsNotAFieldType() {
+        record Money(java.math.BigDecimal amount, String currency) {}
+        @Aggregate
+        record Priced(
+                @Key(type = "string(8)") String id,
+                @Field(number = 1) Money price) {}
+
+        SchemaException e = assertThrows(SchemaException.class, () -> SchemaEmitter.emit("p", 1, Priced.class));
+        assertTrue(e.getMessage().contains("Priced.price: Money is not a field type"), e.getMessage());
+    }
+
+    @Test
     void optionalFieldsAreWrittenWithTheKeyword() {
         @Aggregate
         record P(
@@ -440,5 +452,29 @@ class SchemaEmitterTest {
         assertTrue(log.contains("cannot replace the deployed schema"), log);
         Process c = start(bank(2));
         assertTrue(ready(c), "the server did not start with the compatible schema");
+    }
+
+    @Test
+    void refusesAnUnannotatedClass() {
+        // OliviaDB/oliviadb#627: passing a class without @Aggregate/@Child must fail, not emit an empty schema.
+        record Plain(String id) {}
+        SchemaException e = assertThrows(SchemaException.class, () -> SchemaEmitter.emit("x", 1, Plain.class));
+        assertTrue(e.getMessage().contains("Plain"), e.getMessage());
+    }
+
+    @Test
+    void aMarkedSchemaTakesUnmarkedValuesAndProjectionsButNoUnmarkedNode() {
+        record Money(String currency) {}
+        @com.oliviadb.client.schema.Projection(Account.class)
+        record Part(@Field(number = 1) String name) {}
+        record Forgotten(@Key(type = "string(8)") String id) {}
+        @Aggregate(name = "Account")
+        record Owner(@Key(type = "string(8)") String id) {}
+        String alone = SchemaEmitter.emit("x", 1, Owner.class);
+        assertEquals(alone, SchemaEmitter.emit("x", 1, Owner.class, Money.class));
+        assertEquals(alone, SchemaEmitter.emit("x", 1, Owner.class, Part.class));
+        SchemaException e =
+                assertThrows(SchemaException.class, () -> SchemaEmitter.emit("x", 1, Owner.class, Forgotten.class));
+        assertTrue(e.getMessage().contains("Forgotten"), e.getMessage());
     }
 }

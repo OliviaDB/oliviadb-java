@@ -10,16 +10,26 @@ import org.apache.kafka.common.config.types.Password;
 
 /** Configuration of {@link OliviaDbSourceConnector}; every key is documented in the module README. */
 public final class OliviaDbSourceConfig extends AbstractConfig {
+    /** Base URL of the OliviaDB server (required). */
     public static final String URL = OliviaDbSinkConfig.URL;
+    /** API key secret with a watch grant on every configured path. */
     public static final String API_KEY = OliviaDbSinkConfig.API_KEY;
+    /** Path to a PEM certificate authority bundle for TLS verification. */
     public static final String CA_FILE = OliviaDbSinkConfig.CA_FILE;
+    /** Comma-separated list of OliviaDB change-stream paths to watch (required). */
     public static final String PATHS = "oliviadb.source.paths";
+    /** Target Kafka topic template (default {@code "{aggregate}"}). */
     public static final String TOPIC = "oliviadb.source.topic";
+    /** Initial stream position when no offset is stored ({@code "now"} or {@code "start"}; default {@code "now"}). */
     public static final String FROM = "oliviadb.source.from";
+    /** Maximum change records returned per Connect poll (1 to 10,000; default {@code 500}). */
     public static final String BATCH = "oliviadb.source.batch.size";
+    /** Maximum milliseconds a poll waits for the first change (default {@code 500}). */
     public static final String POLL_MS = "oliviadb.source.poll.ms";
+    /** Delay in milliseconds before reconnecting a closed or failed change stream (default {@code 1000}). */
     public static final String RECONNECT_MS = "oliviadb.source.reconnect.backoff.ms";
 
+    /** Kafka Connect {@link ConfigDef} describing and validating all source properties. */
     public static final ConfigDef DEF = new ConfigDef()
             .define(
                     URL,
@@ -93,19 +103,23 @@ public final class OliviaDbSourceConfig extends AbstractConfig {
                     ConfigDef.Importance.LOW,
                     "Pause before the stream is opened again after it ended or failed.");
 
+    /** Parses and validates source connector properties; throws {@link ConfigException} on invalid settings. */
     public OliviaDbSourceConfig(Map<String, String> props) {
         super(DEF, props, false);
     }
 
+    /** Returns the configured OliviaDB server base URL. */
     public String url() {
         return getString(URL);
     }
 
+    /** Returns the configured API key secret, or {@code null} if unset. */
     public String apiKey() {
         Password p = getPassword(API_KEY);
         return p == null ? null : p.value();
     }
 
+    /** Returns the trimmed, non-empty list of watched change-stream paths. */
     public List<String> paths() {
         return getList(PATHS).stream()
                 .map(String::trim)

@@ -73,6 +73,18 @@ class OliviaDbClientTest {
     }
 
     @Test
+    void stateDeleteOfOneVisibility() {
+        OliviaDbClient c = client(System.getenv("OLIVIADB_API_KEY"));
+        List<String> ns = List.of("java-visibility", Long.toString(System.nanoTime()));
+        for (String visibility : List.of("private", "tenant")) {
+            c.statePut(
+                    Map.of("namespace", ns, "key", "k", "value", Map.of("of", visibility), "visibility", visibility));
+        }
+        assertEquals(1, c.stateDelete(ns, "k", false, "tenant"));
+        assertEquals("private", c.stateGet(ns, "k").path("value").path("of").asText());
+    }
+
+    @Test
     void stateUpdateCountsConcurrentIncrements() throws Exception {
         List<String> ns = List.of("java-tally", Long.toString(System.nanoTime()));
         List<Map<String, ?>> inc = List.of(Map.of("op", "inc", "path", "/n", "by", 1));

@@ -3,6 +3,7 @@ package com.oliviadb.client.dsl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.oliviadb.client.model.Outcome;
 import java.util.Map;
 
 /**
@@ -33,6 +34,25 @@ public record Change<C>(
         C before,
         C after,
         boolean erased) {
+    /** What happened to the node, in the words of a write's result: {@code replace} is updated. */
+    public Outcome outcome() {
+        return Outcome.of(op);
+    }
+
+    /**
+     * The changed node's typed key ({@code sdk-dsl.md} 3.10).
+     *
+     * @param <K> the generated key of API 2
+     * @param type the key's type ({@code Note.Key.TYPE})
+     * @param read its read function ({@code Note.Key::fromWire})
+     * @return the key
+     */
+    public <K extends com.oliviadb.client.v2.NodeKey> K nodeKey(
+            com.oliviadb.client.v2.KeyType<K> type,
+            java.util.function.Function<com.fasterxml.jackson.databind.JsonNode, K> read) {
+        return type.read(path, read);
+    }
+
     /** A change that is not an erasure. */
     public Change(String key, String position, String path, String type, String op, long version, C before, C after) {
         this(key, position, path, type, op, version, before, after, false);

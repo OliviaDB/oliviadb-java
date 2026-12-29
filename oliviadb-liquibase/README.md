@@ -80,7 +80,7 @@ bring is your choice; we recommend 5.0.5, for the advisory below:
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-liquibase</artifactId>
-  <version>0.7.0</version>
+  <version>0.7.1</version>
 </dependency>
 <dependency>
   <groupId>org.liquibase</groupId>

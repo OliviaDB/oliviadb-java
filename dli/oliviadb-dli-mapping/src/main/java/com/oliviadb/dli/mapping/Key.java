@@ -11,5 +11,6 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.RECORD_COMPONENT, ElementType.FIELD, ElementType.PARAMETER, ElementType.METHOD})
 public @interface Key {
+    /** Explicit DBD {@code FIELD} name when different from {@link Field#name()}, or empty to reuse it. */
     String value() default "";
 }

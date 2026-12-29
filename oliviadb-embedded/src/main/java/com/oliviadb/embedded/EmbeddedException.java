@@ -9,6 +9,7 @@ package com.oliviadb.embedded;
 public class EmbeddedException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
+    /** Creates an embedded-library exception with the given diagnostic message. */
     public EmbeddedException(String message) {
         super(message);
     }
