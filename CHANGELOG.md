@@ -17,6 +17,19 @@ and [upgrading to 0.7.1](https://docs.olivia-db.com/latest/upgrade-0.7.1/).
 
 ### Fixed
 
+- The native client's timeout now covers the time before a request is on the wire. A call waiting for
+  a stream (`max_streams` requests in flight) or for another request to be written waited without
+  limit; it now fails with `UnavailableException` ("timed out before the request was sent"). A write
+  the server does not read ends the connection when the timeout passes.
+- A write whose thread was interrupted while it waited for the answer threw `IllegalStateException`,
+  although the server may have applied it. It now throws `OutcomeUnknownException` (HTTP and native),
+  and the thread stays interrupted. An interrupted read throws as before.
+- A transaction, `save`, `update`, `insert` or `delete` that the server committed is no longer reported
+  as failed when a returned value cannot be read (an enum value the class does not know, a converter or a
+  constructor that throws): a caller who repeated it made the change twice. The call returns, every receipt
+  has its version, and `receipt.value()` (`Bound.value()` in the typed layer) throws the `DecodeException`,
+  which says that the change is committed and must not be repeated. The object that was saved is stale.
+  `txnResult` and a repeat under your own key answer as for a readable transaction.
 - Every read of a reference to a node whose key holds `:` (`urn:isbn:1`, a time) failed with
   "key text has the raw character ':'", and so did the replay of a keyed `runTxn` that wrote such
   a key. Key text now keeps `:` as the server writes it; `%3A`, which earlier clients wrote, is

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.oliviadb.client.model;
 
+import com.oliviadb.client.dsl.DecodeException;
 import com.oliviadb.client.v2.Version;
 import java.util.Optional;
 
@@ -26,6 +27,7 @@ public final class Receipt<T> {
     private Outcome outcome;
     private boolean replayed;
     private Object value;
+    private Throwable unreadable;
 
     Receipt(Address<?> address) {
         this.address = address;
@@ -43,6 +45,11 @@ public final class Receipt<T> {
         this.value = value;
     }
 
+    /** The answer of the committed write could not be read for this receipt: {@link #value} says so. */
+    void unreadable(Throwable why) {
+        this.unreadable = why;
+    }
+
     private void filled() {
         if (!done) {
             throw new NotLoadedException("the transaction of this write has not committed");
@@ -57,6 +64,9 @@ public final class Receipt<T> {
     public Address<T> address() {
         if (address == null) {
             filled();
+            if (unreadable != null) {
+                throw new Unread(version, unreadable);
+            }
         }
         return (Address<T>) address;
     }
@@ -79,10 +89,36 @@ public final class Receipt<T> {
         return replayed;
     }
 
-    /** The node as the write left it, when the server returned it whole. */
+    /**
+     * The node as the write left it, when the server returned it whole.
+     *
+     * @throws DecodeException when the returned node cannot be read (a value this class does not know, a converter or
+     *     constructor that throws). The change is committed all the same and must not be repeated.
+     */
     @SuppressWarnings("unchecked")
     public Optional<T> value() {
         filled();
+        if (unreadable != null) {
+            throw new Unread(version, unreadable);
+        }
         return Optional.ofNullable((T) value);
+    }
+
+    /** A {@link DecodeException} of a committed write, with what failed as its cause. */
+    private static final class Unread extends DecodeException {
+        private static final long serialVersionUID = 1L;
+        private final Throwable why;
+
+        Unread(Version version, Throwable why) {
+            super("the change is committed" + (version == null ? "" : " at version " + version)
+                    + " and must not be repeated; its returned value cannot be read: "
+                    + (why.getMessage() == null ? why.getClass().getName() : why.getMessage()));
+            this.why = why;
+        }
+
+        @Override
+        public synchronized Throwable getCause() {
+            return why;
+        }
     }
 }

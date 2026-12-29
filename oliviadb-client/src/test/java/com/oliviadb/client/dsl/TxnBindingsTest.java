@@ -104,6 +104,42 @@ class TxnBindingsTest {
         }
     }
 
+    /** The transaction is committed: a bound value that cannot be read is said by value(), not by the commit. */
+    @Test
+    void aBoundValueThatCannotBeReadDoesNotFailTheCommittedTransaction() throws Exception {
+        for (String values : new String[] {",\"values\":{\"next_seq\":\"many\"}", ""}) {
+            AtomicInteger requests = new AtomicInteger();
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/v1/txn", x -> {
+                x.getRequestBody().readAllBytes();
+                requests.incrementAndGet();
+                byte[] answer = ("{\"version\":10,\"results\":[{\"op\":\"update\"" + values + "}]}")
+                        .getBytes(StandardCharsets.UTF_8);
+                x.sendResponseHeaders(200, answer.length);
+                x.getResponseBody().write(answer);
+                x.close();
+            });
+            server.start();
+            try (OliviaDbClient client = OliviaDbClient.builder(
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                    .apiKey("test")
+                    .build()) {
+                var account = new AccountPath(Path.root("Account").key("A1"));
+                var done = new Db(client).txnValue(tx -> tx.updateAs(account, p -> p.addNextSeq(1), NEXT_SEQ));
+                assertEquals(10, done.written().version());
+                var e = assertThrows(DecodeException.class, () -> done.value().value());
+                assertTrue(
+                        e.getMessage()
+                                .startsWith("the change is committed at version 10 and must not be repeated; "
+                                        + "its returned value cannot be read: "),
+                        e.getMessage());
+                assertEquals(1, requests.get());
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
     @Test
     void checkAndBoundInsertUseOneTransactionAndCheckFailuresAreNotRetried() throws Exception {
         AtomicReference<JsonNode> asked = new AtomicReference<>();

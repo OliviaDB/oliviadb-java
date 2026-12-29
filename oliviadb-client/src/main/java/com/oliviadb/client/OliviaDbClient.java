@@ -488,7 +488,35 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
     }
 
     private JsonNode send(String method, String path, Object body) {
-        return Async.await(requestAsync(method, path, body));
+        return await(method, path, body, null, null, requestAsync(method, path, body));
+    }
+
+    /**
+     * {@link Async#await} for a request: a thread interrupted while it waits for a write's answer
+     * learns that the outcome is unknown, not only that it was interrupted.
+     */
+    private static <T> T await(
+            String method,
+            String path,
+            Object body,
+            String key,
+            String txnId,
+            java.util.concurrent.CompletableFuture<T> answer) {
+        try {
+            return Async.await(answer);
+        } catch (IllegalStateException e) {
+            if (!(e.getCause() instanceof InterruptedException interrupted)
+                    || isRead(method, path, key != null || retrySafe(method, path, body), key)) {
+                throw e;
+            }
+            var unknown = OliviaDbException.outcomeUnknown(
+                    method + " " + RetryEvent.pathTemplate(path)
+                            + ": interrupted while waiting for the answer; the request may have been applied: read"
+                            + " before you write again",
+                    interrupted);
+            TxnId.carry(unknown, txnId);
+            throw unknown;
+        }
     }
 
     /**
@@ -503,7 +531,8 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
 
     @Override
     public JsonNode requestHandled(String method, String path, Object body, String txnId) {
-        return Async.await(requestAsync(method, path, body, null, Objects.requireNonNull(txnId)));
+        return await(
+                method, path, body, null, txnId, requestAsync(method, path, body, null, Objects.requireNonNull(txnId)));
     }
 
     /**
@@ -645,7 +674,7 @@ public final class OliviaDbClient implements AutoCloseable, JsonTransport {
         if (!key.chars().allMatch(c -> c >= 0x20 && c < 0x7f)) {
             throw new IllegalArgumentException("idempotency key: printable ASCII over HTTP (it is sent as a header)");
         }
-        return Async.await(requestAsync(method, path, body, key, null));
+        return await(method, path, body, key, null, requestAsync(method, path, body, key, null));
     }
 
     /** Whether a request writes nodes: {@code POST /v1/txn} (not a lookup) or a write of one node. */

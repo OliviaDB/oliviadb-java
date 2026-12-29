@@ -1207,29 +1207,55 @@ public final class EntityDb {
         for (int i = checks; i < ops.size(); i++) {
             Op o = ops.get(i);
             JsonNode result = alone ? answer : results.path(i);
-            // An inserted node's path says which of the nodes with its key it is.
-            String path = result.path("path").asText("");
-            if (o.address == null
-                    || (o.kind == Op.Kind.INSERT
-                            && o.address.twin == null
-                            && path.lastIndexOf('~') > path.lastIndexOf('/'))) {
-                o.address = addressOf(path);
-                o.receipt.at(o.address);
-            }
             Outcome outcome = alone
                     ? (o.kind == Op.Kind.INSERT ? Outcome.INSERTED : Outcome.DELETED)
                     : Outcome.of(result.path("op").asText(o.json.path("op").asText()));
             spoil(o.old);
             Object value = null;
-            if (o.kind == Op.Kind.DELETE) {
-                spoil(o.entity);
-            } else if (o.kind != Op.Kind.CHECK && o.kind != Op.Kind.REQUIRE) {
-                value = refresh(o, result.get("values"), at);
-            } else if (o.kind == Op.Kind.REQUIRE) {
-                spoil(o.entity);
+            Throwable unreadable = null;
+            // The change is committed: what cannot be read is said by the receipt, nothing is thrown from here.
+            try {
+                // An inserted node's path says which of the nodes with its key it is.
+                String path = result.path("path").asText("");
+                if (o.address == null
+                        || (o.kind == Op.Kind.INSERT
+                                && o.address.twin == null
+                                && path.lastIndexOf('~') > path.lastIndexOf('/'))) {
+                    o.address = addressOf(path);
+                    o.receipt.at(o.address);
+                }
+                if (o.kind == Op.Kind.DELETE || o.kind == Op.Kind.REQUIRE) {
+                    spoil(o.entity);
+                } else if (o.kind != Op.Kind.CHECK) {
+                    value = refresh(o, result.get("values"), at);
+                }
+            } catch (VirtualMachineError e) {
+                throw e;
+            } catch (Throwable e) {
+                unreadable = e;
+                unread(o, at);
             }
             o.receipt.fill(at, outcome, replayed, value);
+            o.receipt.unreadable(unreadable);
         }
+    }
+
+    /** The written object could not be given the node's new state: it is stale. */
+    private void unread(Op o, Version at) {
+        Object entity = o.entity;
+        if (entity == null) {
+            return;
+        }
+        State s = state(entity);
+        if (s == null) {
+            if (o.address == null) {
+                return;
+            }
+            s = new State(this, o.address, at, null);
+            Tracking.put(entity, s);
+        }
+        s.txn = null;
+        s.stale = true;
     }
 
     /** The written object with every field as the node now is, or stale. */
@@ -1517,13 +1543,22 @@ public final class EntityDb {
             if ("unchanged".equals(op) || "check".equals(op) || "read".equals(op)) {
                 continue;
             }
-            Address<?> a = r.has("path") ? addressOf(r.get("path").asText()) : null;
+            Address<?> a = null;
             Object value = null;
-            if (a != null && fields != null && whole(a.info, fields)) {
-                value = build(a.info, a, fields(fields), at.toString(), null);
+            Throwable unreadable = null;
+            try {
+                a = r.has("path") ? addressOf(r.get("path").asText()) : null;
+                if (a != null && fields != null && whole(a.info, fields)) {
+                    value = build(a.info, a, fields(fields), at.toString(), null);
+                }
+            } catch (VirtualMachineError e) {
+                throw e;
+            } catch (Throwable e) {
+                unreadable = e;
             }
             Receipt<?> receipt = new Receipt<>(a);
             receipt.fill(at, Outcome.of(op), true, value);
+            receipt.unreadable(unreadable);
             receipts.add(receipt);
         }
         return Optional.of(new TxnResult(at, List.copyOf(receipts)));

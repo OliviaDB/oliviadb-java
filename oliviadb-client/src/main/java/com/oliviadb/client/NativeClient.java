@@ -2276,12 +2276,18 @@ public final class NativeClient implements NativeTransport {
 
     private int send(int route, String path, Map<String, String> params, byte[] body, BlockingQueue<Received> q) {
         int s = nextStream.getAndAdd(2);
-        sendFrame(s, route, path, traced(params), body, q::add);
+        sendFrame(s, route, path, traced(params), body, q::add, deadline());
         return s;
     }
 
     private void sendFrame(
-            int s, int route, String path, Map<String, String> params, byte[] body, Consumer<Received> receive) {
+            int s,
+            int route,
+            String path,
+            Map<String, String> params,
+            byte[] body,
+            Consumer<Received> receive,
+            long until) {
         java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
         b.write(route);
         putLp(b, path.getBytes(StandardCharsets.UTF_8));
@@ -2310,10 +2316,13 @@ public final class NativeClient implements NativeTransport {
                             .put("retryable", false));
         }
         // At most max_streams requests in flight: wait for a slot (the wait ends with the
-        // connection) rather than have the server answer 429.
+        // connection, or with the call's timeout) rather than have the server answer 429.
         try {
             while (closed.get() == null && !slots.tryAcquire(50, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 // waiting for a request in flight to end
+                if (until != 0 && System.nanoTime() - until >= 0) {
+                    throw notSentInTime("the server's max_streams requests are in flight");
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2327,11 +2336,66 @@ public final class NativeClient implements NativeTransport {
             return;
         }
         try {
-            writeFrame(out, writeLock, frame(REQUEST, s, payload));
+            writeRequest(frame(REQUEST, s, payload), until);
+        } catch (OliviaDbException e) {
+            endStream(s);
+            throw e;
         } catch (IOException e) {
             // Part of the frame may have reached the server.
             endStream(s);
             throw lost(at + "the request could not be sent: " + e.getMessage(), mutating(route, params), e);
+        }
+    }
+
+    /** The {@link System#nanoTime} at which the call of this thread times out; 0: it has no limit. */
+    private long deadline() {
+        java.time.Duration call = CALL_TIMEOUT.get();
+        long ms = call != null ? call.toMillis() : timeoutMs;
+        return ms <= 0 ? 0 : System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms);
+    }
+
+    private OliviaDbException notSentInTime(String why) {
+        return OliviaDbException.unavailable(at + "timed out before the request was sent: " + why, null);
+    }
+
+    /**
+     * Writes a request within the call's time. A request still waiting for another one to be written
+     * then is not sent. A write that does not end by then ends the connection, which is the only way
+     * to end a blocked socket write.
+     */
+    private void writeRequest(byte[] frame, long until) throws IOException {
+        if (until == 0) {
+            writeFrame(out, writeLock, frame);
+            return;
+        }
+        boolean locked;
+        try {
+            locked = writeLock.tryLock(Math.max(0, until - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        if (!locked) {
+            throw notSentInTime("another request is still being written");
+        }
+        var written = new CompletableFuture<Void>();
+        try {
+            AutoCloseable socket = conn;
+            AtomicReference<String> end = closed;
+            Object woken = wake;
+            written.orTimeout(Math.max(1, until - System.nanoTime()), TimeUnit.NANOSECONDS)
+                    .whenCompleteAsync(
+                            (v, failure) -> {
+                                if (failure != null) {
+                                    shut(socket, end, woken, "a request could not be written within its timeout");
+                                }
+                            },
+                            Async.SOCKET_IO);
+            out.write(frame);
+            out.flush();
+        } finally {
+            written.complete(null);
+            writeLock.unlock();
         }
     }
 
@@ -2433,6 +2497,10 @@ public final class NativeClient implements NativeTransport {
             r = ms <= 0 ? q.take() : q.poll(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            cancel(stream);
+            if (mutating) {
+                throw lost(at + "interrupted while waiting for the answer", true, e);
+            }
             throw new IllegalStateException(e);
         }
         if (r == null) {
@@ -2553,6 +2621,17 @@ public final class NativeClient implements NativeTransport {
         boolean write = mutating(route, params);
         java.time.Duration call = CALL_TIMEOUT.get();
         long ms = call != null ? call.toMillis() : timeoutMs;
+        long until = deadline();
+        // Waiting for the requests written before this one counts: whoever claims it first decides.
+        var claimed = new java.util.concurrent.atomic.AtomicBoolean();
+        var queued = new CompletableFuture<Void>();
+        if (ms > 0) {
+            queued.orTimeout(ms, TimeUnit.MILLISECONDS).whenCompleteAsync((v, failure) -> {
+                if (failure != null && claimed.compareAndSet(false, true)) {
+                    answer.completeExceptionally(notSentInTime("another request is still being written"));
+                }
+            });
+        }
         Runnable stop = () -> sent.thenAcceptAsync(
                 onWire -> {
                     if (onWire && endStream(stream)) {
@@ -2574,47 +2653,56 @@ public final class NativeClient implements NativeTransport {
             }
         });
         writer.execute(() -> {
-            if (answer.isDone()) {
+            if (answer.isDone() || !claimed.compareAndSet(false, true)) {
+                queued.complete(null);
                 sent.complete(false);
                 return;
             }
+            queued.complete(null);
             try {
-                sendFrame(stream, route, path, wire, body, r -> {
-                    List<Received> frames;
-                    synchronized (received) {
-                        if (r.op == ROWS && rows && (r.flags & MORE) != 0) {
-                            received.add(r);
-                            return;
-                        }
-                        if (!endStream(stream)) {
-                            return;
-                        }
-                        received.add(r);
-                        frames = List.copyOf(received);
-                    }
-                    CompletableFuture.runAsync(() -> {
-                        if (answer.isDone()) {
-                            return;
-                        }
-                        try {
-                            if (r.op == -2) {
-                                throw neverSent(at + r.closed);
+                sendFrame(
+                        stream,
+                        route,
+                        path,
+                        wire,
+                        body,
+                        r -> {
+                            List<Received> frames;
+                            synchronized (received) {
+                                if (r.op == ROWS && rows && (r.flags & MORE) != 0) {
+                                    received.add(r);
+                                    return;
+                                }
+                                if (!endStream(stream)) {
+                                    return;
+                                }
+                                received.add(r);
+                                frames = List.copyOf(received);
                             }
-                            if (r.op == -1) {
-                                throw lost(at + "the connection ended: " + r.closed, write, null);
-                            }
-                            if (r.op == ERROR) {
-                                throw problem(r.body, 0);
-                            }
-                            answer.complete(decode.apply(frames));
-                        } catch (RuntimeException e) {
-                            answer.completeExceptionally(e);
-                        }
-                    });
-                });
+                            CompletableFuture.runAsync(() -> {
+                                if (answer.isDone()) {
+                                    return;
+                                }
+                                try {
+                                    if (r.op == -2) {
+                                        throw neverSent(at + r.closed);
+                                    }
+                                    if (r.op == -1) {
+                                        throw lost(at + "the connection ended: " + r.closed, write, null);
+                                    }
+                                    if (r.op == ERROR) {
+                                        throw problem(r.body, 0);
+                                    }
+                                    answer.complete(decode.apply(frames));
+                                } catch (RuntimeException e) {
+                                    answer.completeExceptionally(e);
+                                }
+                            });
+                        },
+                        until);
                 sent.complete(true);
                 if (ms > 0) {
-                    timer.orTimeout(ms, TimeUnit.MILLISECONDS);
+                    timer.orTimeout(Math.max(1, until - System.nanoTime()), TimeUnit.NANOSECONDS);
                 }
             } catch (RuntimeException e) {
                 endStream(stream);
@@ -3023,15 +3111,18 @@ public final class NativeClient implements NativeTransport {
         return json(0x0f, "", Map.of(), OliviaDbClient.JSON.createObjectNode());
     }
 
+    /** Sends CANCEL off the caller's thread: a caller whose time is up does not wait behind a write. */
     private void cancel(int stream) {
-        try {
-            writeFrame(
-                    out,
-                    writeLock,
-                    frame(CANCEL, 0, ByteBuffer.allocate(4).putInt(stream).array()));
-        } catch (IOException e) {
-            // the connection is gone; nothing to cancel
-        }
+        var to = out;
+        var lock = writeLock;
+        byte[] cancel = frame(CANCEL, 0, ByteBuffer.allocate(4).putInt(stream).array());
+        Async.SOCKET_IO.execute(() -> {
+            try {
+                writeFrame(to, lock, cancel);
+            } catch (IOException e) {
+                // the connection is gone; nothing to cancel
+            }
+        });
     }
 
     /**
@@ -3066,18 +3157,25 @@ public final class NativeClient implements NativeTransport {
         }
         int s = nextStream.getAndAdd(2);
         AtomicBoolean overflowed = new AtomicBoolean();
-        sendFrame(s, 0x06, "", traced(params), new byte[0], frame -> {
-            if (overflowed.get()) {
-                return;
-            }
-            if (!credit && frame.closed == null && q.size() >= CHANGE_BUFFER_WITHOUT_CREDIT) {
-                overflowed.set(true);
-                q.add(bufferFull());
-                writer.execute(() -> cancel(s));
-                return;
-            }
-            q.add(frame);
-        });
+        sendFrame(
+                s,
+                0x06,
+                "",
+                traced(params),
+                new byte[0],
+                frame -> {
+                    if (overflowed.get()) {
+                        return;
+                    }
+                    if (!credit && frame.closed == null && q.size() >= CHANGE_BUFFER_WITHOUT_CREDIT) {
+                        overflowed.set(true);
+                        q.add(bufferFull());
+                        writer.execute(() -> cancel(s));
+                        return;
+                    }
+                    q.add(frame);
+                },
+                deadline());
         String start = null;
         if (changeStarted) {
             // The server fixes the start before it answers: a write made after this returns is on
@@ -3182,15 +3280,22 @@ public final class NativeClient implements NativeTransport {
                 watch.grantWith(n -> writer.execute(() -> grant(stream, n)));
             }
             try {
-                sendFrame(stream, 0x06, "", params, new byte[0], frame -> {
-                    if (frame.op == CHANGE) {
-                        watch.offer(frame);
-                    } else if (frame.op == STARTED) {
-                        return; // the acknowledgement of the start: not a record
-                    } else if (endStream(stream)) {
-                        watch.finish(frame);
-                    }
-                });
+                sendFrame(
+                        stream,
+                        0x06,
+                        "",
+                        params,
+                        new byte[0],
+                        frame -> {
+                            if (frame.op == CHANGE) {
+                                watch.offer(frame);
+                            } else if (frame.op == STARTED) {
+                                return; // the acknowledgement of the start: not a record
+                            } else if (endStream(stream)) {
+                                watch.finish(frame);
+                            }
+                        },
+                        deadline());
                 watch.closeWith(() -> writer.execute(() -> {
                     if (endStream(stream)) {
                         cancel(stream);

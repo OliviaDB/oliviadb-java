@@ -12,6 +12,7 @@ public final class Bound<T extends Number> {
     private volatile T value;
     private volatile boolean resultsOmitted;
     private volatile long committedVersion;
+    private volatile Throwable unreadable;
 
     Bound(Txn txn, String name, int operation, AddedField<?, T> field) {
         this.txn = txn;
@@ -27,8 +28,14 @@ public final class Bound<T extends Number> {
      * @throws OliviaDbException.OutcomeUnknownException when the transaction committed but the
      *     server left its per-operation results out of the answer ({@code results_omitted}): the
      *     write is applied and must not be sent again; read the data back for the value
+     * @throws DecodeException when the returned value cannot be read; the write is applied all the same and
+     *     must not be sent again
      */
     public T value() {
+        Throwable why = unreadable;
+        if (why != null) {
+            throw new Unread(committedVersion, why);
+        }
         T result = value;
         if (result == null && resultsOmitted) {
             throw OliviaDbException.committedResultsUnknown(
@@ -57,13 +64,42 @@ public final class Bound<T extends Number> {
             resultsOmitted = true;
             return;
         }
-        T decoded = operation >= answer.results().size()
-                ? null
-                : field.decode(
-                        answer.results().get(operation).json().path("values").path(field.name()));
-        if (decoded == null) {
-            throw new DecodeException("update " + (operation + 1) + ": no bound value for " + field.name());
+        // The write is committed: what cannot be read is said by value(), nothing is thrown from here.
+        try {
+            T decoded = operation >= answer.results().size()
+                    ? null
+                    : field.decode(answer.results()
+                            .get(operation)
+                            .json()
+                            .path("values")
+                            .path(field.name()));
+            if (decoded == null) {
+                throw new DecodeException("update " + (operation + 1) + ": no bound value for " + field.name());
+            }
+            value = decoded;
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            committedVersion = answer.version();
+            unreadable = e;
         }
-        value = decoded;
+    }
+
+    /** A {@link DecodeException} of a committed write, with what failed as its cause. */
+    private static final class Unread extends DecodeException {
+        private static final long serialVersionUID = 1L;
+        private final Throwable why;
+
+        Unread(long version, Throwable why) {
+            super("the change is committed" + (version == 0 ? "" : " at version " + version)
+                    + " and must not be repeated; its returned value cannot be read: "
+                    + (why.getMessage() == null ? why.getClass().getName() : why.getMessage()));
+            this.why = why;
+        }
+
+        @Override
+        public synchronized Throwable getCause() {
+            return why;
+        }
     }
 }
