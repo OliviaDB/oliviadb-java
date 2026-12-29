@@ -22,6 +22,29 @@ import java.util.stream.Stream;
  * server ends with an {@code error} event (it shuts down, or the credential no longer authenticates) makes
  * {@link #hasNext()} throw that problem as an {@link OliviaDbException}; open the stream again after the last
  * position when it is retryable.
+ *
+ * <p>A change stream never ends by itself. A connection that is lost or closed by anything but {@link #close} makes
+ * {@link #hasNext()} throw a retryable {@link OliviaDbException.UnavailableException}: open the stream again after the
+ * last position. {@link #hasNext()} returns {@code false} only after {@link #close}, or after the problem has been
+ * thrown.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.ChangeEvents;
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.client.WatchEvent;
+ * import java.net.URI;
+ * import java.util.List;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *                 .apiKey("dev-key")
+ *                 .build();
+ *         ChangeEvents stream = client.changeStream(List.of("Shelf/*"), "now")) {
+ *     System.out.println(stream.startPosition() + " " + stream.startConfirmed());
+ *     if (stream.hasNext()) {
+ *         WatchEvent ev = stream.next();
+ *         System.out.println(ev.id() + " " + ev.data());
+ *     }
+ * }
+ * }
  */
 public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
     private record Item(String id, String event, String data) {}
@@ -82,15 +105,15 @@ public final class ChangeEvents implements Iterator<WatchEvent>, AutoCloseable {
                 }
             }
         } catch (RuntimeException e) {
-            if (!closed) {
-                // Not the end the server or the caller chose: open again from the last position.
-                queue.add(
-                        new Item(
-                                "",
-                                "error",
-                                "{\"type\":\"unavailable\",\"status\":503,\"retryable\":true,"
-                                        + "\"detail\":\"the change stream was dropped: open it again from the last position\"}"));
-            }
+            // A dropped connection: the same as one that ended, below.
+        }
+        if (!closed) {
+            // The stream never ends by itself: open it again from the last position (OliviaDB/oliviadb#1167).
+            queue.add(new Item(
+                    "",
+                    "error",
+                    "{\"type\":\"unavailable\",\"status\":503,\"retryable\":true,"
+                            + "\"detail\":\"the change stream was dropped: open it again from the last position\"}"));
         }
         queue.add(END);
     }

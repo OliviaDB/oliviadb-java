@@ -3,7 +3,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.7.0</version></parent>
+  <parent><groupId>com.olivia-db</groupId><artifactId>oliviadb-java-parent</artifactId><version>0.7.1</version></parent>
   <artifactId>oliviadb-spring-boot3-starter</artifactId>
   <name>OliviaDB Spring Boot 3 starter</name>
   <description>The OliviaDB Spring Boot starter for Spring Boot 3.5 (Spring Framework 6.2): the same sources and packages as oliviadb-spring-boot-starter, which is for Spring Boot 4</description>
@@ -17,7 +17,7 @@
   <dependencyManagement>
     <dependencies>
       <!-- Before the Spring Boot BOM, so that Jackson 2 is the version of dli/pom.xml here too. -->
-      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId><version>2.23.1</version><type>pom</type><scope>import</scope></dependency>
       <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId><version>${spring-boot3.version}</version><type>pom</type><scope>import</scope></dependency>
     </dependencies>
   </dependencyManagement>
@@ -31,6 +31,8 @@
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><optional>true</optional></dependency>
     <dependency><groupId>com.olivia-db</groupId><artifactId>oliviadb-testcontainers</artifactId><version>${project.version}</version><optional>true</optional></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId><optional>true</optional></dependency>
+    <!-- oliviadb.client.oauth2-registration-id: the token from Spring Security's OAuth2 client (#1153). -->
+    <dependency><groupId>org.springframework.security</groupId><artifactId>spring-security-oauth2-client</artifactId><optional>true</optional></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId><scope>test</scope></dependency>
   </dependencies>

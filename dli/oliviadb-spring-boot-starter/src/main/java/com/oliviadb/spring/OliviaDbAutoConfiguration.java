@@ -39,6 +39,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 @ConditionalOnProperty(prefix = "oliviadb", name = "data-dir")
 @EnableConfigurationProperties(OliviaDbProperties.class)
 public class OliviaDbAutoConfiguration {
+    /** Opens and configures the {@link OliviaDbSystem} bean from {@code oliviadb.*} properties. */
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
     public OliviaDbSystem oliviaDbSystem(OliviaDbProperties p) throws IOException {
@@ -83,6 +84,7 @@ public class OliviaDbAutoConfiguration {
         return Runtime.valueOf(p.getRuntime().toUpperCase());
     }
 
+    /** Creates the {@link DliTemplate} bean using the configured runtime and lock-wait settings. */
     @Bean
     @ConditionalOnMissingBean
     public DliTemplate dliTemplate(OliviaDbSystem sys, OliviaDbProperties p) {
@@ -101,6 +103,7 @@ public class OliviaDbAutoConfiguration {
         return new OliviaDbTransactionManager(sys);
     }
 
+    /** Creates the {@link DliExceptionTranslator} bean mapping DL/I errors to Spring {@code DataAccessException}. */
     @Bean
     public DliExceptionTranslator dliExceptionTranslator() {
         return new DliExceptionTranslator();

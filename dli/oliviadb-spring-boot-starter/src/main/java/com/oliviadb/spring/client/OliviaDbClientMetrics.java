@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 public class OliviaDbClientMetrics implements RequestObserver {
     private final MeterRegistry reg;
 
+    /** Creates a Micrometer request observer recording client request timings and outcomes into {@code reg}. */
     public OliviaDbClientMetrics(MeterRegistry reg) {
         this.reg = reg;
     }

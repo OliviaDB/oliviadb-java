@@ -105,6 +105,7 @@ public class PartTreeOliviaDbQuery implements RepositoryQuery {
     private final boolean keyEquals;
     private final Charset cs;
 
+    /** Compiles a Spring Data derived query {@code method} into an executable DL/I query backed by {@code t}. */
     public PartTreeOliviaDbQuery(OliviaDbQueryMethod method, OliviaDbTemplate t, ProjectionFactory pf) {
         this.method = method;
         this.t = t;

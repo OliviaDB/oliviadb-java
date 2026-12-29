@@ -26,6 +26,7 @@ import org.apache.kafka.connect.sink.SinkRecord;
 public final class RecordMapper {
     /** What to send. {@code fields} is null for a delete. */
     public record Write(String path, Map<String, Object> fields) {
+        /** Returns {@code true} when this write represents a node deletion ({@code fields == null}). */
         public boolean delete() {
             return fields == null;
         }
@@ -41,6 +42,7 @@ public final class RecordMapper {
     private final String deleteField;
     private final String deleteValue;
 
+    /** Creates a record mapper from the validated sink connector configuration. */
     public RecordMapper(OliviaDbSinkConfig c) {
         this.defaultTemplate = (String) c.originals().get(OliviaDbSinkConfig.PATH);
         this.topicTemplates = c.topicPaths();
@@ -51,6 +53,7 @@ public final class RecordMapper {
         this.deleteValue = c.getString(OliviaDbSinkConfig.DELETE_VALUE);
     }
 
+    /** Converts one Kafka Connect {@link SinkRecord} into an OliviaDB upsert or delete {@link Write}; throws {@link DataException} if the template or record cannot be mapped. */
     public Write map(SinkRecord r) {
         String template = topicTemplates.getOrDefault(r.topic(), defaultTemplate);
         if (template == null) {

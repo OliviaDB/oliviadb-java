@@ -89,7 +89,9 @@ class DslTest {
                         .level("")
                         .ordinal("02")
                         .text());
-        assertEquals("~0a@2", Twin.ord("0a").suffix() + Twin.at(2).suffix());
+        @SuppressWarnings("deprecation") // still works
+        Twin byPosition = Twin.at(2);
+        assertEquals("~0a@2", Twin.ord("0a").suffix() + byPosition.suffix());
     }
 
     @Test

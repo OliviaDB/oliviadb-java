@@ -44,9 +44,25 @@ import java.util.function.Supplier;
  *
  * <p>The pool does not keep connections busy: it opens one only when a request needs it. Its
  * default size is 1 (one connection carries many concurrent requests; see {@link NativeClient}).
+ *
+ * {@snippet :
+ * import com.oliviadb.client.NativePool;
+ * import java.time.Duration;
+ * import java.util.List;
+ * try (NativePool pool = NativePool.tcp(List.of("127.0.0.1:7655"), "api-key", "dev-key", 2)
+ *         .backoff(Duration.ofMillis(50), Duration.ofSeconds(1))
+ *         .retry(Duration.ofSeconds(10), 3)
+ *         .timeout(Duration.ofSeconds(5))) {
+ *     pool.onReconnect(ev -> System.out.println(ev));
+ *     pool.onRetry(ev -> System.out.println(ev.cause()));
+ * }
+ * }
  */
 public final class NativePool implements NativeTransport {
     private final Supplier<NativeClient> connector;
+    /** The token function of the pool, null with a credential given as it is. */
+    private TokenSource tokens;
+
     private final AtomicReferenceArray<CompletableFuture<NativeClient>> slots;
     private final AtomicInteger next = new AtomicInteger();
     private volatile boolean closed;
@@ -211,6 +227,70 @@ public final class NativePool implements NativeTransport {
                 size);
     }
 
+    /**
+     * As {@link #tcp(List, String, String, int)} with the function that gives the token (OliviaDB/oliviadb#1153). The
+     * token is kept and shared by the connections; shortly before a JWT's {@code exp} the pool opens new ones and
+     * leaves the old to the requests and streams in flight; a request refused with 401 is sent once more on a new
+     * connection when the function gives another token.
+     */
+    public static NativePool tcp(List<String> nodes, String scheme, Supplier<String> credential, int size) {
+        TokenSource source = new TokenSource(credential);
+        return ofNodes(
+                        nodes,
+                        hp -> renewing(
+                                source,
+                                t -> NativeClient.connectTcp(
+                                        host(hp), port(hp), scheme, t, NativeClient.CONNECT_TIMEOUT)),
+                        size)
+                .with(source);
+    }
+
+    /** As {@link #tcp(List, String, Supplier, int)}, over TLS. */
+    public static NativePool tls(
+            List<String> nodes, NativeClient.TlsOptions tls, String scheme, Supplier<String> credential, int size) {
+        try {
+            tls.factory();
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalArgumentException("TLS: " + e.getMessage(), e);
+        } catch (java.io.IOException e) {
+            throw new UncheckedIOException(e.getMessage(), e);
+        }
+        TokenSource source = new TokenSource(credential);
+        return ofNodes(
+                        nodes,
+                        hp -> renewing(
+                                source,
+                                t -> NativeClient.connectTls(
+                                        host(hp), port(hp), tls, scheme, t, NativeClient.CONNECT_TIMEOUT)),
+                        size)
+                .with(source);
+    }
+
+    private NativePool with(TokenSource source) {
+        this.tokens = source;
+        return this;
+    }
+
+    /** A connection with the token; refused with 401, once more with another one when the function gives it. */
+    private static NativeClient renewing(TokenSource source, Function<String, NativeClient> connect) {
+        String token = source.get();
+        try {
+            return connect.apply(token);
+        } catch (OliviaDbException.AuthenticationException refused) {
+            source.rejected(token);
+            String fresh = source.get();
+            if (fresh.equals(token)) {
+                throw refused;
+            }
+            return connect.apply(fresh);
+        }
+    }
+
+    /** Whether {@code c} holds a token that is no longer the one to send. */
+    private boolean outdated(NativeClient c) {
+        return tokens != null && !tokens.get().equals(c.credential);
+    }
+
     private static String host(String hp) {
         int i = hp.lastIndexOf(':');
         return i < 0 ? hp : hp.substring(0, i);
@@ -270,12 +350,13 @@ public final class NativePool implements NativeTransport {
             CompletableFuture<NativeClient> existing = slots.get(i);
             if (existing != null && !existing.isCompletedExceptionally()) {
                 NativeClient current = awaitConnection(existing);
-                if (!current.isClosed()) {
+                if (!current.isClosed() && !outdated(current)) {
                     return current;
                 }
             }
             CompletableFuture<NativeClient> attempt = new CompletableFuture<>();
             if (slots.compareAndSet(i, existing, attempt)) {
+                retire(existing);
                 connect(attempt, i);
                 return awaitConnection(attempt);
             }
@@ -289,7 +370,7 @@ public final class NativePool implements NativeTransport {
             if (existing != null && !existing.isCompletedExceptionally()) {
                 try {
                     NativeClient current = existing.getNow(null);
-                    if (current == null || !current.isClosed()) {
+                    if (current == null || !current.isClosed() && !outdated(current)) {
                         return existing;
                     }
                 } catch (CompletionException racedFailure) {
@@ -298,11 +379,20 @@ public final class NativePool implements NativeTransport {
             }
             var attempt = new CompletableFuture<NativeClient>();
             if (slots.compareAndSet(i, existing, attempt)) {
+                retire(existing);
                 com.oliviadb.client.internal.Async.SOCKET_IO.execute(() -> connect(attempt, i));
                 return attempt;
             }
         }
         return CompletableFuture.failedFuture(poolClosed());
+    }
+
+    /** A replaced connection is closed once the requests and streams on it have ended. */
+    private static void retire(CompletableFuture<NativeClient> replaced) {
+        NativeClient old = connected(replaced);
+        if (old != null) {
+            old.closeWhenIdle();
+        }
     }
 
     private static OliviaDbException poolClosed() {
@@ -487,29 +577,82 @@ public final class NativePool implements NativeTransport {
         private final boolean keyed;
         private final long deadline = System.nanoTime() + retryForNanos;
         private int attempt;
-        /** A keyed write whose answer was lost: what the call ends with if no later attempt is answered. */
-        private OliviaDbException unknown;
+        /** The call was sent once more with a new token after a 401. */
+        private boolean renewed;
+        /**
+         * A keyed write whose answer was lost or 504 outcome-unknown: what the call ends with if no
+         * later attempt is answered.
+         */
+        private OliviaDbException.OutcomeUnknownException unknown;
 
         Tries(boolean keyed) {
             this.keyed = keyed;
         }
 
+        private static OliviaDbException.OutcomeUnknownException stillUnknown(
+                OliviaDbException.OutcomeUnknownException first, OliviaDbException then) {
+            if (then instanceof OliviaDbException.OutcomeUnknownException u) {
+                return u;
+            }
+            if (then == null) {
+                return first;
+            }
+            String head = first.detail() == null || first.detail().isEmpty() ? first.getMessage() : first.detail();
+            String tail = then.detail() == null || then.detail().isEmpty() ? then.getMessage() : then.detail();
+            if (tail.equals(head)) {
+                return first;
+            }
+            var p = first.problem().isObject()
+                    ? ((com.fasterxml.jackson.databind.node.ObjectNode) first.problem()).deepCopy()
+                    : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+            p.put("type", "outcome-unknown")
+                    .put("detail", head + "; then " + tail)
+                    .put("retryable", false);
+            return (OliviaDbException.OutcomeUnknownException) OliviaDbException.of(504, p);
+        }
+
         /** The pause before the next attempt; throws what the call ends with when there is none. */
         long failed(OliviaDbException e, NativeClient c, int slot) {
+            // A 401 is answered before any work, a write's too; the server closes the connection (OliviaDB#1153).
+            if (tokens != null && c != null && e instanceof OliviaDbException.AuthenticationException && !closed) {
+                tokens.rejected(c.credential);
+                if (!renewed) {
+                    boolean another = false;
+                    try {
+                        another = !tokens.get().equals(c.credential);
+                    } catch (RuntimeException ignored) {
+                        // the function gives no token: the 401 is the answer
+                    }
+                    if (another) {
+                        renewed = true;
+                        var held = slots.get(slot);
+                        if (held != null && connected(held) == c && slots.compareAndSet(slot, held, null)) {
+                            c.closeWhenIdle();
+                        }
+                        return 0;
+                    }
+                }
+                throw unknown != null ? stillUnknown(unknown, e) : e;
+            }
             boolean lost = keyed && e instanceof OliviaDbException.OutcomeUnknownException;
             // A connection that ended takes a new one; a refusal is sent again only where the server
             // marked it retryable.
-            boolean refused = e instanceof OliviaDbException.UnavailableException
+            boolean refused = (e instanceof OliviaDbException.UnavailableException
+                            || e instanceof OliviaDbException.RateLimitedException)
                     && (e.retryable() || e instanceof OliviaDbException.ConnectionClosedException);
             if (!(lost || refused) || closed) {
-                throw unknown != null && e instanceof OliviaDbException.UnavailableException ? unknown : e;
+                boolean unsettled = e instanceof OliviaDbException.UnavailableException
+                        || e instanceof OliviaDbException.RateLimitedException
+                        || e instanceof OliviaDbException.AuthenticationException
+                        || e.retryable();
+                throw unknown != null && unsettled ? stillUnknown(unknown, e) : e;
             }
-            if (lost) {
-                unknown = e;
+            if (lost && unknown == null) {
+                unknown = (OliviaDbException.OutcomeUnknownException) e;
             }
             attempt++;
             if (attempt > retries * nodes && System.nanoTime() - deadline >= 0) {
-                throw unknown != null ? unknown : e;
+                throw unknown != null ? stillUnknown(unknown, e) : e;
             }
             if (!retryHooks.isEmpty() && e instanceof OliviaDbException.UnavailableException u) {
                 tell(retryHooks, new RetryEvent(u));
@@ -623,6 +766,11 @@ public final class NativePool implements NativeTransport {
     @Override
     public NativeClient.Ack layoutGet(String id) {
         return call(c -> c.layoutGet(id));
+    }
+
+    @Override
+    public NativeClient.Ack catalog() {
+        return call(NativeClient::catalog);
     }
 
     @Override

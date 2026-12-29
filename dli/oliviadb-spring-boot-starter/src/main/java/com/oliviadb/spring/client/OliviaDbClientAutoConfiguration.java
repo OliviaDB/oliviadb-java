@@ -17,8 +17,10 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import org.springframework.aop.support.StaticMethodMatcherPointcutAdvisor;
@@ -31,6 +33,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.health.actuate.endpoint.AdditionalHealthEndpointPath;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroup;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroups;
@@ -45,6 +49,7 @@ import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
+import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.StringUtils;
 
@@ -73,17 +78,27 @@ public class OliviaDbClientAutoConfiguration {
         return StringUtils.hasText(context.getEnvironment().getProperty("oliviadb.client." + name));
     }
 
+    /** The entries of {@code oliviadb.client.url}: a comma-separated string or a list. */
+    private static List<String> urls(Environment environment) {
+        return Binder.get(environment)
+                .bind("oliviadb.client.url", Bindable.listOf(String.class))
+                .orElse(List.of())
+                .stream()
+                .filter(StringUtils::hasText)
+                .toList();
+    }
+
     static class PropertiesConfigured implements Condition {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return configured(context, "url") || configured(context, "native-address");
+            return !urls(context.getEnvironment()).isEmpty() || configured(context, "native-address");
         }
     }
 
     static class HttpPropertyConfigured implements Condition {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return configured(context, "url");
+            return !urls(context.getEnvironment()).isEmpty();
         }
     }
 
@@ -131,15 +146,17 @@ public class OliviaDbClientAutoConfiguration {
     }
 
     private static OliviaDbConnectionDetails connectionDetails(
-            OliviaDbClientProperties p, ObjectProvider<OliviaDbConnectionDetails> provider) {
-        return provider.getIfAvailable(() -> new PropertiesOliviaDbConnectionDetails(p));
+            OliviaDbClientProperties p, ObjectProvider<OliviaDbConnectionDetails> provider, Environment environment) {
+        return provider.getIfAvailable(() -> new PropertiesOliviaDbConnectionDetails(p, environment));
     }
 
-    private record PropertiesOliviaDbConnectionDetails(OliviaDbClientProperties p)
+    private record PropertiesOliviaDbConnectionDetails(OliviaDbClientProperties p, Environment environment)
             implements OliviaDbConnectionDetails {
         @Override
         public String getUrl() {
-            return p.getUrl();
+            // A YAML list does not bind to the String property.
+            List<String> nodes = p.getUrl() != null ? List.of() : urls(environment);
+            return nodes.isEmpty() ? p.getUrl() : String.join(",", nodes);
         }
 
         @Override
@@ -168,20 +185,50 @@ public class OliviaDbClientAutoConfiguration {
         }
     }
 
+    /**
+     * The function the clients ask for their token, or null when they are given a fixed token or key: the
+     * application's {@link OliviaDbTokenSupplier}, else the {@code getToken()} of its own connection details, asked
+     * again whenever a new token is needed.
+     */
+    private static Supplier<String> tokens(OliviaDbConnectionDetails d, ObjectProvider<OliviaDbTokenSupplier> source) {
+        OliviaDbTokenSupplier bean = source.getIfAvailable();
+        if (bean != null) {
+            return bean;
+        }
+        return d instanceof PropertiesOliviaDbConnectionDetails || !StringUtils.hasText(d.getToken())
+                ? null
+                : d::getToken;
+    }
+
+    /** Builds the configured HTTP {@link OliviaDbClient} bean when an HTTP URL is set. */
     @Bean
     @ConditionalOnMissingBean
     @Conditional(HttpConfigured.class)
     public OliviaDbClient oliviaDbClient(
             OliviaDbClientProperties p,
             ObjectProvider<OliviaDbConnectionDetails> details,
-            ObjectProvider<OliviaDbClientCustomizer> customizers) {
-        OliviaDbConnectionDetails d = connectionDetails(p, details);
+            ObjectProvider<OliviaDbClientCustomizer> customizers,
+            ObjectProvider<OliviaDbTokenSupplier> tokenSupplier,
+            Environment environment) {
+        OliviaDbConnectionDetails d = connectionDetails(p, details, environment);
         if (!StringUtils.hasText(d.getUrl())) {
             return null;
         }
-        OliviaDbClient.Builder b = OliviaDbClient.builder(URI.create(d.getUrl()));
+        OliviaDbClient.Builder b =
+                OliviaDbClient.builder(Arrays.stream(StringUtils.tokenizeToStringArray(d.getUrl(), ","))
+                        .map(URI::create)
+                        .toList());
+        if (p.getRetryFor() != null) {
+            b.retryFor(p.getRetryFor());
+        }
+        if (p.getTimeout() != null) {
+            b.timeout(p.getTimeout());
+        }
         customizers.orderedStream().forEach(c -> c.customize(b));
-        if (StringUtils.hasText(d.getToken())) {
+        Supplier<String> tokens = tokens(d, tokenSupplier);
+        if (tokens != null) {
+            b.tokenSupplier(tokens);
+        } else if (StringUtils.hasText(d.getToken())) {
             b.token(d.getToken());
         } else if (StringUtils.hasText(d.getApiKey())) {
             b.apiKey(d.getApiKey());
@@ -219,14 +266,17 @@ public class OliviaDbClientAutoConfiguration {
         }
     }
 
+    /** Builds the auto-reconnecting {@link NativePool} bean when a native address is set. */
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(NativeTransport.class)
     @Conditional(NativeConfigured.class)
     public NativePool oliviaDbNativeClient(
             OliviaDbClientProperties p,
             ObjectProvider<OliviaDbConnectionDetails> details,
-            ObjectProvider<OliviaDbClientCustomizer> customizers) {
-        OliviaDbConnectionDetails d = connectionDetails(p, details);
+            ObjectProvider<OliviaDbClientCustomizer> customizers,
+            ObjectProvider<OliviaDbTokenSupplier> tokenSupplier,
+            Environment environment) {
+        OliviaDbConnectionDetails d = connectionDetails(p, details, environment);
         String a = d.getNativeAddress();
         if (!StringUtils.hasText(a)) {
             return null;
@@ -239,9 +289,19 @@ public class OliviaDbClientAutoConfiguration {
         if (StringUtils.hasText(d.getServerName())) {
             tls.serverName(d.getServerName());
         }
-        String scheme = StringUtils.hasText(d.getToken()) ? "bearer" : "token";
-        String credential = StringUtils.hasText(d.getToken()) ? d.getToken() : d.getApiKey();
-        NativePool pool = NativePool.tls(List.of(a), tls, scheme, credential, 1);
+        Supplier<String> tokens = tokens(d, tokenSupplier);
+        String scheme = tokens != null || StringUtils.hasText(d.getToken()) ? "bearer" : "token";
+        NativePool pool = tokens != null
+                ? NativePool.tls(List.of(a), tls, scheme, tokens, 1)
+                : NativePool.tls(
+                        List.of(a), tls, scheme, StringUtils.hasText(d.getToken()) ? d.getToken() : d.getApiKey(), 1);
+        if (p.getRetryFor() != null) {
+            // Three rounds over the nodes is the pool's default.
+            pool.retry(p.getRetryFor(), 3);
+        }
+        if (p.getTimeout() != null) {
+            pool.timeout(p.getTimeout());
+        }
         customizers.orderedStream().forEach(c -> c.customize(pool));
         if (p.isConnectOnStart()) {
             try {
@@ -354,6 +414,7 @@ public class OliviaDbClientAutoConfiguration {
         return new AggregateExceptionTranslator();
     }
 
+    /** Creates the {@link AggregateTemplate} bean backed by {@code db}. */
     @Bean
     @ConditionalOnMissingBean
     public AggregateTemplate<Db> aggregateTemplate(Db db) {

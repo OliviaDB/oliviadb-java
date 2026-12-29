@@ -30,6 +30,7 @@ import tools.jackson.databind.ser.std.StdSerializer;
 public final class OliviaDbJackson3Module extends SimpleModule {
     private static final long serialVersionUID = 1L;
 
+    /** Creates the Jackson 3 module registering serializers and deserializers for OliviaDB value types. */
     public OliviaDbJackson3Module() {
         super("oliviadb");
         addSerializer(Path.class, new StdSerializer<>(Path.class) {

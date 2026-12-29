@@ -6,6 +6,7 @@ import java.util.Objects;
 
 /** A readable numeric field that a generated patch can add to. */
 public record AddedField<M, T extends Number>(String name, FieldType<T> type) {
+    /** Validates that {@code name} and {@code type} are non-null. */
     public AddedField {
         Objects.requireNonNull(name);
         Objects.requireNonNull(type);

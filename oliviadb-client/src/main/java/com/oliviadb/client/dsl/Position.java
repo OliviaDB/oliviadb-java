@@ -14,13 +14,17 @@ public final class Position {
         this.ordinal = ordinal;
     }
 
+    /** Insert after all existing twins with the same key. */
     public static final Position LAST = new Position("last", null);
+    /** Insert before all existing twins with the same key. */
     public static final Position FIRST = new Position("first", null);
 
+    /** Insert immediately before the twin identified by raw {@code ordinal}. */
     public static Position before(String ordinal) {
         return new Position("before", ordinal);
     }
 
+    /** Insert immediately after the twin identified by raw {@code ordinal}. */
     public static Position after(String ordinal) {
         return new Position("after", ordinal);
     }

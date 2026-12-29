@@ -8,6 +8,8 @@ package com.oliviadb.dli;
 @FunctionalInterface
 public interface CallObserver {
     /**
+     * Records one completed DL/I call.
+     *
      * @param psb the program's PSB
      * @param pcb the PCB's DBD name ("IOPCB" for the I/O PCB)
      * @param function the function code ("GU", "ISRT", ...)

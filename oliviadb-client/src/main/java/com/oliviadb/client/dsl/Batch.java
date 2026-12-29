@@ -23,6 +23,7 @@ public record Batch<M>(List<Item<M>> items, long version) {
      *     would throw it; null when the node was read
      */
     public record Item<M>(String path, M node, OliviaDbException error) {
+        /** Returns {@code true} when reading this path succeeded ({@code error == null}). */
         public boolean ok() {
             return error == null;
         }

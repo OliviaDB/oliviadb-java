@@ -10,7 +10,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
-/** Internal composition helpers. Cancellation of a derived future follows the active exchange. */
+/**
+ * Internal composition helpers. Cancellation of a derived future follows the active exchange.
+ *
+ * @hidden
+ */
 public final class Async {
     private Async() {}
 

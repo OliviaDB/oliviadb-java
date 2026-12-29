@@ -9,6 +9,7 @@ package com.oliviadb.client.dsl;
  * @param <T> the value's type ({@code Integer}, {@code Long} or {@code BigInteger})
  */
 public final class IntegerField<M, T extends Comparable<? super T>> extends OrderedField<M, T> {
+    /** Creates an ordered integer field descriptor with schema {@code name} and {@code type}. */
     public IntegerField(String name, FieldType<?> type) {
         super(name, type);
     }

@@ -45,6 +45,7 @@ public final class ProgramCatalog implements SmartInitializingSingleton {
     private final List<PcbSpec> pcbs = new ArrayList<>();
     private boolean frozen;
 
+    /** Creates a catalog generating and caching PSBs prefixed with {@code prefix} (1 to 7 IMS name characters) on {@code sys}. */
     public ProgramCatalog(OliviaDbSystem sys, Runtime rt, String prefix) {
         if (prefix.isEmpty() || prefix.length() > 7 || !prefix.matches("[A-Z@#$][A-Z0-9@#$]*")) {
             throw new IllegalArgumentException(

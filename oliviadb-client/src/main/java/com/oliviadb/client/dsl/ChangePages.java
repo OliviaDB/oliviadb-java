@@ -22,6 +22,8 @@ final class ChangePages<C> implements Flow.Subscription {
     private CompletableFuture<?> active;
     /** Failed batches in a row. */
     private int failures;
+    /** Asked again after a 401 and nothing delivered since. */
+    private boolean renewing;
 
     ChangePages(
             Flow.Subscriber<? super Change<C>> subscriber,
@@ -111,6 +113,7 @@ final class ChangePages<C> implements Flow.Subscription {
                 return;
             }
             failures = 0;
+            renewing = false;
             if (batch.changes().isEmpty()) {
                 finish(null);
                 return;
@@ -151,9 +154,14 @@ final class ChangePages<C> implements Flow.Subscription {
      * (a retryable 503 or a lost connection), five times in a row at most; else ends with it.
      */
     private void retry(Throwable failure, String from) {
-        if (failure instanceof OliviaDbException.UnavailableException u
-                && (u.retryable() || u instanceof OliviaDbException.ConnectionClosedException)
-                && failures < 5) {
+        boolean again = failure instanceof OliviaDbException.UnavailableException u
+                && (u.retryable() || u instanceof OliviaDbException.ConnectionClosedException);
+        if (!renewing && failure instanceof OliviaDbException.AuthenticationException) {
+            // The token the batch was asked with ended (OliviaDB/oliviadb#1153): once more.
+            renewing = true;
+            again = true;
+        }
+        if (again && failures < 5) {
             failures++;
             CompletableFuture.delayedExecutor(50L << failures, java.util.concurrent.TimeUnit.MILLISECONDS)
                     .execute(() -> {

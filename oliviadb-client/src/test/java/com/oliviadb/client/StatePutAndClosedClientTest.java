@@ -46,7 +46,7 @@ class StatePutAndClosedClientTest {
                     .build();
             long rev = client.statePut(List.of("ns"), "k1", Map.of("x", 1), StatePut.expectedRevision(999L));
             assertEquals(4L, rev);
-            assertTrue(seen.get().contains("\"expected_revision\":999"), seen.get());
+            assertTrue(seen.get().contains("\"expected_version\":999"), seen.get());
             assertFalse(seen.get().contains("ttl_ms"), seen.get());
         } finally {
             srv.stop(0);

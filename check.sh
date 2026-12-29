@@ -43,6 +43,8 @@ else echo "reuse not installed: skipped here (CI runs it)"; fi
 # At release preparation (a release-* branch): no CHANGELOG entry of the next trunk was carried into the
 # section being released without its change (tools/check_carried_entries.py).
 python3 -m unittest tools/test_check_carried_entries.py
+# The release SBOM describes the built packages (tools/release-sbom.py, OliviaDB/oliviadb#1123).
+python3 -B tools/test_release_sbom.py
 case "$(git rev-parse --abbrev-ref HEAD)" in release-*) git fetch -q origin && python3 tools/check_carried_entries.py ;; esac
 echo "== style (Spotless, Checkstyle)"
 # The first Maven call of a fresh machine fetches its plugins: one lost request ("No plugin found
@@ -56,9 +58,10 @@ for try in 1 2 3; do
   update=-U
   sleep 30
 done
-python3 -m unittest tools/test_free_port.py tools/test_spawn_server.py tools/test_release_version.py tools/test_check_large_files.py tools/test_release_guard.py
+python3 -m unittest tools/test_free_port.py tools/test_spawn_server.py tools/test_release_version.py tools/test_check_large_files.py tools/test_release_guard.py tools/test_check_api_docs.py
 python3 tools/check_large_files.py
 python3 tools/check_deployed_modules.py
+java tools/CheckApiDocs.java --stats
 . tools/test-server.sh
 if [ -z "${OLIVIADB_JNI_LIB:-}" ] || [ -z "${OLIVIADB_SQL_SERVER:-}" ]; then
   OLIVIADB_NATIVE=${OLIVIADB_NATIVE:-${OLIVIADB_CORE:-../oliviadb}}
@@ -86,6 +89,12 @@ mkdir -p "dli/oliviadb-dli/natives/$os-$arch"
 cp "$OLIVIADB_JNI_LIB" "dli/oliviadb-dli/natives/$os-$arch/liboliviadb_dli_jni.${OLIVIADB_JNI_LIB##*.}"
 export OLIVIADB_REQUIRE_NATIVE_JAR=1
 mvn -B -q install
+echo "== Javadoc examples compile"
+_excp=$(mktemp -d)
+mvn -B -q dependency:copy-dependencies -DoutputDirectory="$_excp" -DincludeScope=runtime -pl oliviadb-client,oliviadb-embedded,oliviadb-otel,oliviadb-testcontainers,dli/oliviadb-dli,adapters/langchain4j,adapters/spring-ai
+_cp=$(find oliviadb-client/target oliviadb-embedded/target oliviadb-otel/target oliviadb-testcontainers/target dli/oliviadb-dli/target adapters/langchain4j/target adapters/spring-ai/target "$_excp" -maxdepth 1 -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-tests.jar' ! -name '*-slim.jar' ! -name 'original-*.jar' | paste -sd: -)
+java tools/CheckApiDocs.java --stats --compile-examples "$_cp"
+rm -rf "$_excp"
 echo "== Liquibase changelog from the built jar, against a live server"
 sh tools/liquibase-jar-test.sh
 # The newest release a user may bring (README, "Dependency").

@@ -64,6 +64,11 @@ class BasicScenarioTest {
         try (OliviaDbSystem sys = OliviaDbSystem.connect(addr, o)) {
             assertTrue(sys.isRemote());
             scenario(sys);
+            // A commit point that changed data, asked about by its program, also once ended.
+            DliProgram p = sys.schedule("LOADPSB", Runtime.ASCII_BE);
+            assertEquals(DliStatus.OK, p.pcb(1).call("ISRT", b("C00009OUTCOME   XXXX"), "CUST     "));
+            p.close();
+            assertTrue(p.outcome());
             IllegalStateException e =
                     assertThrows(IllegalStateException.class, () -> sys.define(DBD.replace("BYTES=20", "BYTES=24")));
             assertTrue(e.getMessage().contains("BANKDB"), e.getMessage());

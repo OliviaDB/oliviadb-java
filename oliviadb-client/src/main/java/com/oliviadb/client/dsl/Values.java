@@ -43,7 +43,9 @@ public final class Values {
     /** {@code uint64}. */
     public static final Function<JsonNode, Object> UINT64 = Values::integer;
 
+    /** {@code float64} decoder reading a JSON number as {@link Double}. */
     public static final Function<JsonNode, Object> FLOAT64 = v -> v.isNumber() ? v.doubleValue() : null;
+    /** {@code bool} decoder reading a JSON boolean as {@link Boolean}. */
     public static final Function<JsonNode, Object> BOOL = v -> v.isBoolean() ? v.booleanValue() : null;
     /** {@code decimal(p,s)}: exact, from the text the network API writes. */
     public static final Function<JsonNode, Object> DECIMAL = v -> {
@@ -51,6 +53,7 @@ public final class Values {
         return s != null && DEC.matcher(s).matches() ? new BigDecimal(s) : null;
     };
 
+    /** {@code date} decoder reading ISO {@code YYYY-MM-DD} text as {@link LocalDate}. */
     public static final Function<JsonNode, Object> DATE = v -> {
         try {
             return v.isTextual() && v.textValue().length() == 10 ? LocalDate.parse(v.textValue()) : null;
@@ -58,9 +61,15 @@ public final class Values {
             return null;
         }
     };
-    /** {@code timestamp}: an instant, microseconds at most. */
+    /**
+     * {@code timestamp}: a UTC instant holding microseconds at most. When writing through {@link #toJson(Object)}
+     * (used by {@code com.oliviadb.client.dsl} and {@code com.oliviadb.client.model}), an {@link Instant} with
+     * sub-microsecond nanoseconds (such as {@code Instant.now()} on JDK 17+) is refused with
+     * {@link IllegalArgumentException}; truncate with {@code instant.truncatedTo(ChronoUnit.MICROS)} first.
+     */
     public static final Function<JsonNode, Object> TIMESTAMP = v -> v.isTextual() ? instant(v.textValue()) : null;
 
+    /** {@code bytes} decoder reading hexadecimal text as {@code byte[]}. */
     public static final Function<JsonNode, Object> BYTES = v -> {
         try {
             return v.isTextual() ? HexFormat.of().parseHex(v.textValue()) : null;
@@ -68,6 +77,7 @@ public final class Values {
             return null;
         }
     };
+    /** {@code ref} decoder wrapping wire reference text in a {@link Ref}. */
     public static final Function<JsonNode, Object> REF = v -> v.isTextual() ? new Ref<>(v.textValue()) : null;
 
     /** A generated enum: its member whose schema name the value is. */
@@ -135,7 +145,11 @@ public final class Values {
         }
     }
 
-    /** A value as the network API's JSON writes it. */
+    /**
+     * A value as the network API's JSON writes it. An {@link Instant} must have microsecond precision at most
+     * ({@code t.getNano() % 1000 == 0}); sub-microsecond nanoseconds are refused with
+     * {@link IllegalArgumentException} before sending (truncate with {@code truncatedTo(ChronoUnit.MICROS)}).
+     */
     public static JsonNode toJson(Object v) {
         if (v == null) {
             return F.nullNode();

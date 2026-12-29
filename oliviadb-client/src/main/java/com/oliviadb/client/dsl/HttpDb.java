@@ -10,6 +10,7 @@ import java.util.List;
  * a subclass of each for a profile that grants a watch.
  */
 public class HttpDb extends Db {
+    /** Creates an HTTP-backed typed database facade wrapping {@code client}. */
     public HttpDb(OliviaDbClient client) {
         super(client);
     }

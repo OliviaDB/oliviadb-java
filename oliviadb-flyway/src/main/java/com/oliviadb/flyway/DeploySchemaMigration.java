@@ -29,6 +29,7 @@ public final class DeploySchemaMigration extends OliviaDbMigration {
     private final boolean allowBreaking;
     private final boolean checkProfiles;
 
+    /** Creates a Flyway migration deploying the given inline {@code .olv} schema text. */
     public DeploySchemaMigration(
             String version,
             String description,

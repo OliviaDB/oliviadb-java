@@ -6,13 +6,21 @@ recall), agent state, paths, native aggregates, change streams, with failover to
 of a high-availability pair; and the native protocol (`NativeClient`: one connection, many
 requests from several threads, rows decoded only when a field is read). Java 17 or later.
 
+## Your classes as the model
+
+[Ten minutes to a first object](https://docs.olivia-db.com/latest/sdk2/java/start/) is the guide.
+
+`com.oliviadb.client.model` reads and writes the application's own records and classes, with tracked saves and
+transactions that depend on what they read: see [the model](https://docs.olivia-db.com/latest/sdk2/java/model/),
+[repositories](https://docs.olivia-db.com/latest/sdk2/java/repositories/), [transactions](https://docs.olivia-db.com/latest/sdk2/java/transactions/) and [errors](https://docs.olivia-db.com/latest/sdk2/java/errors/).
+
 ## Install
 
 ```xml
 <dependency>
   <groupId>com.olivia-db</groupId>
   <artifactId>oliviadb-client</artifactId>
-  <version>0.7.0</version>
+  <version>0.7.1</version>
 </dependency>
 ```
 
@@ -180,6 +188,29 @@ A listing's `limit(n)` must be between 1 and 1000 and not exceed the profile's g
 For request metrics or tracing, use `addObserver` and `removeObserver`; `observe`
 still sets a separate, replaceable observer. Observers must not throw.
 
+`AsyncV2Db` is the handle of `--api 2` code for asynchronous code: the methods of `V2Db` under
+the same names, each result a `CompletableFuture`; `all(listing)` gives an item at a time, and
+`changes(..).publisher()` the change stream.
+
+```java
+var db = new AsyncV2Db(new V2Db(client));          // or (handle, executor)
+db.get(Account::fromWire, customer, account)
+  .thenCompose(a -> db.update(patch, Keys.of(customer, account), guards));
+```
+
+A cancelled or timed-out future sends no further request: `insertMany` stops after the
+transaction in flight and `runTxn` does not run again. A write already sent has an **unknown
+outcome**: it may be committed. Under an idempotency key `txnResult(key)` says whether it is,
+and the same call again cannot write it twice.
+
+A result of a version 2 write and a change record say what happened in one set of words
+(`com.oliviadb.client.model.Outcome`): `result.outcome()`, `change.outcome()`.
+
+A result and a change record give the node's key as the generated key record, so no code takes a
+path apart: `int step = t.lastStep()` after a step of the transaction, then
+`written.results().get(step).nodeKey(Note.Key.TYPE, Note.Key::fromWire)`, also for a key the server
+assigned and for a twin's identity; `change.nodeKey(..)` takes the same arguments.
+
 ## Typed transactions
 
 An empty transaction returns a `Written` with no results and version zero without
@@ -209,6 +240,11 @@ With generated code, use `t.check(path, where -> where.status(AccountStatus.OPEN
 field precondition. Unlike a version check, it needs no read and a failure is returned to the
 caller without rerunning the callback. The generated predicates cover only fields the profile
 can read unmasked. Numbers, strings, dates and timestamps also support ordered comparisons.
+`timestamp` fields store UTC microseconds: `com.oliviadb.client.dsl` and `com.oliviadb.client.model`
+refuse an `Instant` with sub-microsecond nanoseconds (such as `Clock.instant()` on JDK 17+) with
+`IllegalArgumentException` when encoding before sending (naming the field in `model`), so truncate
+with `instant.truncatedTo(ChronoUnit.MICROS)`; `com.oliviadb.client.v2.Codecs.TIMESTAMP` formats to
+six fractional digits for 0.7 compatibility.
 
 For a generated numeric add result, call
 `t.updateAs(path, patch -> patch.addNextSeq(1), Account.Added.NEXT_SEQ)`. The returned
@@ -325,9 +361,27 @@ Over HTTP it is a paged pull of `GET /v1/changes` (`poll(..)`, 500 ms, is the wa
 server holds nothing for it. The typed `publisher()` is the same stream for a `Flow.Subscriber` (over HTTP the
 generated `HttpDb.watch(..).publisher()` is a catch-up that completes at the first empty batch, and asks a failed
 batch again). `NativeClient.changes`, `NativeClient.changesPublisher` and `OliviaDbClient.changeStream` are the raw
-streams, not resumed. A server older than 0.6 does no credit: a native stream then keeps at most 65,536 frames
+streams, not resumed: a lost connection makes their
+`hasNext()` throw a retryable `UnavailableException`, and the stream is opened again after the last position. A server older than 0.6 does no credit: a native stream then keeps at most 65,536 frames
 and fails with `change-buffer-full`. `startPosition()` and `startConfirmed()` say what the server fixed (empty
 over the native protocol against a server older than 0.6).
+
+## A token that expires
+
+An access token is valid for minutes. Give the function that gets one instead of the token:
+
+```java
+Supplier<String> tokens = () -> identityProvider.accessToken();
+OliviaDbClient http = OliviaDbClient.builder(uri).tokenSupplier(tokens).build();
+NativePool pool = NativePool.tls(List.of("db.example.com:7655"), tls, "bearer", tokens, 4);
+```
+
+The token is kept, and the function is asked again when a fifth of its lifetime (30 s at most) is left before
+the JWT's `exp`, and after a 401; threads that wait share one call. The server answers 401 before it does any
+work, so the refused request is sent once more with the new token, a write too. The pool opens new connections
+before `exp` and leaves the old ones to the requests on them. `NativeClient.connectTls` with a function asks once:
+one connection holds one token. A change stream the SDK resumes is resumed after a 401 too, once; a raw stream
+(`changeStream`, `changes`, `events`) ends with the 401.
 
 ## Busy servers
 

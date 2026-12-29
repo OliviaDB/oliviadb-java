@@ -18,10 +18,24 @@ import io.opentelemetry.api.trace.Tracer;
  * become its children) and ends with the request: status error and the exception recorded when it
  * failed. Attributes: {@code db.system.name=oliviadb}, {@code db.operation.name}, {@code
  * oliviadb.outcome}. A key or path is never an attribute.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.client.dsl.Db;
+ * import com.oliviadb.otel.OtelRequestInstrumentation;
+ * import java.net.URI;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     Db db = new Db(client).instrument(OtelRequestInstrumentation.global());
+ *     System.out.println(db);
+ * }
+ * }
  */
 public final class OtelRequestInstrumentation implements RequestInstrumentation {
     private final Tracer tracer;
 
+    /** Creates request instrumentation using the {@code com.oliviadb.client} tracer from {@code openTelemetry}. */
     public OtelRequestInstrumentation(OpenTelemetry openTelemetry) {
         this.tracer = openTelemetry.getTracer("com.oliviadb.client");
     }

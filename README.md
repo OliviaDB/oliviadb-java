@@ -27,11 +27,11 @@ DL/I API for Java with its Spring Boot starter and Spring Data module. Apache-2.
 ## Quick start
 
 A server from the core image, its generated API key and certificate (in a trust store for
-Java), and the client (`com.olivia-db:oliviadb-client:0.7.0` on Maven Central; here built from
+Java), and the client (`com.olivia-db:oliviadb-client:0.7.1` on Maven Central; here built from
 this repository, so the example runs with plain `java`):
 
 ```sh
-docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.7.0
+docker run -d --name oliviadb -p 8443:8443 -v oliviadb-data:/data ghcr.io/oliviadb/oliviadb:0.7.1
 until curl -fsk https://localhost:8443/readyz; do sleep 1; done
 docker cp oliviadb:/data/tls/server.pem oliviadb-ca.pem
 keytool -importcert -noprompt -alias oliviadb -file oliviadb-ca.pem -keystore oliviadb-ca.p12 -storetype PKCS12 -storepass changeit
@@ -57,12 +57,12 @@ public class QuickStart {
 }
 JAVA
 java -Djavax.net.ssl.trustStore=../oliviadb-ca.p12 -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "oliviadb-client/target/oliviadb-client-0.7.0.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
+  -cp "oliviadb-client/target/oliviadb-client-0.7.1.jar:$(cat oliviadb-client/cp.txt)" QuickStart.java
 ```
 
 `OliviaDbClient.builder(List.of(nodeA, nodeB))` takes every node of a high-availability
 pair and follows the primary; `.sslContext(...)` replaces the trust store properties.
-The DL/I API, the starter and Spring Data: [`docs/java.md`](docs/java.md),
+Your own classes as the model: [below](#your-classes-as-the-model). The DL/I API, the starter and Spring Data: [`docs/java.md`](docs/java.md),
 [`docs/spring-data.md`](docs/spring-data.md).
 
 ## Native protocol
@@ -86,6 +86,10 @@ try (NativeClient db = NativeClient.connectTls("localhost", 7655, tls, "token", 
 `connectTls` and `NativePool.tls` take the time to wait as a last argument (`Duration`, 30 s by default): it
 bounds the connect, the TLS handshake and the protocol handshake of each node, so a node that accepts the
 connection and says nothing is given up after that time (OliviaDB/oliviadb#296).
+
+## Your classes as the model
+
+Read and write objects of your own classes, with no generated code. Guides: [ten minutes to a first object](https://docs.olivia-db.com/latest/sdk2/java/start/), and Spring Boot, Quarkus and Kotlin, on [the model's pages](https://docs.olivia-db.com/latest/sdk2/).
 
 ## Typed models and queries
 
@@ -179,7 +183,7 @@ A listing takes `ListReq.descending()` (reverse key order), `ListReq.from(parts)
 | `oliviadb-kafka-connect/` | `com.olivia-db:oliviadb-kafka-connect`, [Kafka Connect sink and source connectors](oliviadb-kafka-connect/README.md): `OliviaDbSinkConnector` writes topic records into aggregates (`PUT`, delete on tombstone or marker) and `OliviaDbSourceConnector` publishes the change stream to Kafka topics | Apache-2.0 (`LICENSE`) |
 | `adapters/langchain4j/`, `adapters/spring-ai/` | LangChain4j and Spring AI memory backed by OliviaDB | Apache-2.0 |
 | `dli/` | the DL/I API for Java over the native library (JNI), segment mapping, `oliviadb-cobol4j`, the Spring Boot starter and its test support, [Spring Data for typed aggregates and DL/I](dli/spring-data-oliviadb/README.md), the code generator Maven plugin, the JDBC tests of the SQL projection | Apache-2.0 (`LICENSE`) |
-| `docs/` | `java.md` (DL/I API, starter, mapping), `spring-data.md`, `spring-aggregates.md`, `spring-boot-versions.md` | as the part they describe |
+| `docs/` | `java-model.md` (classes as the model), `java.md` (DL/I API, starter, mapping), `spring-data.md`, `spring-aggregates.md`, `spring-boot-versions.md` | as the part they describe |
 
 Everything in this repository is Apache-2.0 (`LICENSE`); `dli/` binds to the DL/I native library of the OliviaDB core, which is Apache-2.0 too. The published jar `com.olivia-db:oliviadb-dli` contains that native library and is `Apache-2.0` as a whole ([its README](dli/oliviadb-dli/README.md)). OliviaDB Enterprise is a separate commercial product; the name "OliviaDB" is not licensed by Apache-2.0 (the core's `TRADEMARKS.md`).
 
@@ -187,6 +191,28 @@ The network client's contract is the network API of the specification repository
 (`oliviadb-spec`, `oliviadb-api.openapi.json`); the DL/I modules' contract is the C ABI of the
 native library (`oliviadb_dli.h`, ABI version checked at load). `COMPATIBILITY.md` in
 `oliviadb-spec` lists which versions work together.
+
+## Loading many rows with the typed layer
+
+`V2Db.insertMany(rows)` takes `V2Db.Row`s of a draft and the keys of its node, and
+`insertManyAuto(drafts, Entry.TYPE, parents)` nodes whose last key part the server assigns.
+**It is not one transaction**: the rows are cut into transactions of at most `chunk` (default 100),
+each all or none, and the first that fails stops the rest. For all or nothing use `transaction`.
+
+```java
+var answer = db.insertMany(rows, V2Db.InsertOptions.DEFAULT.withIdempotencyKey("load-2026-12-25"));
+if (!answer.allInserted()) {
+    answer.transactions().forEach(System.out::println); // committed, replayed, refused, unknown, not sent
+}
+```
+
+With an idempotency key the call can be run again after a lost connection: with the same key, rows
+and `chunk`, what committed is replayed and the rest runs, so no row is stored twice, also not with
+assigned keys. Other rows or another `chunk` under the key are refused (409
+`idempotency-conflict`). The rows are then also cut where the root changes. If the server still
+refuses a transaction as too large, the call stops and `advice()` says how to go on. The profile
+must say `idempotency keep`, and a repeat is safe only within that time. Without a key a repeat
+after a failure inserts again.
 
 ## Testing
 
@@ -197,13 +223,13 @@ NDJSON fixtures and a Spring Boot `@ServiceConnection`. Three ways to a server i
 
 ```java
 // 1. A container: data survives restartWith(...), for tests of a schema's evolution.
-@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.0")
+@Container static OliviaDbContainer db = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.1")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of());
 
-// 2. An ephemeral container (server 0.5.0 or newer): the same, with the store in a temporary directory,
+// 2. An ephemeral container (server 0.6.0 or newer): the same, with the store in a temporary directory,
 //    no syncs, thrown away when the server ends. restartWith is refused.
-@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.0")
+@Container static OliviaDbContainer fast = new OliviaDbContainer("ghcr.io/oliviadb/oliviadb:0.7.1")
         .withSchema(Path.of("src/main/resources/ledger.olv"))
         .withKey("teller", Map.of())
         .ephemeral();

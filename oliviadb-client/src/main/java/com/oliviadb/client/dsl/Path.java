@@ -36,7 +36,11 @@ public final class Path {
     public static String levelOf(Object... parts) {
         List<String> p = new ArrayList<>();
         for (Object x : parts) {
-            p.add(enc(Values.keyText(x)));
+            String text = enc(Values.keyText(x));
+            if (text.isEmpty()) {
+                throw com.oliviadb.client.internal.Refusals.emptyKey("a path");
+            }
+            p.add(text);
         }
         return String.join(",", p);
     }
@@ -49,6 +53,7 @@ public final class Path {
         return new Path(encoded);
     }
 
+    /** Creates a root path for aggregate type {@code aggregate}. */
     public static Path root(String aggregate) {
         return new Path(enc(aggregate));
     }
@@ -135,6 +140,7 @@ public final class Path {
         return this;
     }
 
+    /** Returns the encoded slash-separated path text sent on the wire. */
     public String text() {
         return text;
     }

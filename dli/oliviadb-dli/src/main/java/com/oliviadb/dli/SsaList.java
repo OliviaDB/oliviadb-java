@@ -9,6 +9,16 @@ import java.util.List;
  * Segment search arguments, built from segment names, command codes and qualifications
  * (field, operator, value), in the program's character set. Values given as text are
  * encoded in it; values given as bytes are used as they are (packed, binary keys).
+ *
+ * {@snippet :
+ * import com.oliviadb.dli.Runtime;
+ * import com.oliviadb.dli.SsaList;
+ * byte[][] ssas = SsaList.of("PART")
+ *         .commands("D")
+ *         .qualify("PARTNO", SsaList.Op.EQ, "P001")
+ *         .bytes(Runtime.ASCII_BE);
+ * System.out.println(ssas.length);
+ * }
  */
 public final class SsaList {
     /**
@@ -17,11 +27,17 @@ public final class SsaList {
      * not sign, which has no ASCII character.
      */
     public enum Op {
+        /** Equal ({@code = }). */
         EQ("= "),
+        /** Not equal ({@code NE}). */
         NE("NE"),
+        /** Greater than ({@code > }). */
         GT("> "),
+        /** Greater than or equal ({@code >=}). */
         GE(">="),
+        /** Less than ({@code < }). */
         LT("< "),
+        /** Less than or equal ({@code <=}). */
         LE("<=");
         final String text;
 
@@ -46,6 +62,7 @@ public final class SsaList {
 
     private SsaList() {}
 
+    /** Returns an empty SSA list for unqualified calls. */
     public static SsaList none() {
         return new SsaList();
     }
@@ -67,22 +84,27 @@ public final class SsaList {
         return this;
     }
 
+    /** Adds a text-encoded qualification term on {@code field} to the last SSA. */
     public SsaList qualify(String field, Op op, String value) {
         return term(field, op, value, null);
     }
 
+    /** Adds a raw-byte qualification term on {@code field} to the last SSA. */
     public SsaList qualify(String field, Op op, byte[] value) {
         return term(field, op, value, null);
     }
 
+    /** Appends an AND ({@code &}) text-encoded qualification term to the last SSA. */
     public SsaList and(String field, Op op, String value) {
         return term(field, op, value, "&");
     }
 
+    /** Appends an AND ({@code &}) raw-byte qualification term to the last SSA. */
     public SsaList and(String field, Op op, byte[] value) {
         return term(field, op, value, "&");
     }
 
+    /** Appends an OR ({@code |}) text-encoded qualification term to the last SSA. */
     public SsaList or(String field, Op op, String value) {
         return term(field, op, value, "|");
     }

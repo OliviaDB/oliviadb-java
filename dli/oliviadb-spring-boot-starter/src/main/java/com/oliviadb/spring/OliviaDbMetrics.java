@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 public class OliviaDbMetrics implements CallObserver {
     private final MeterRegistry reg;
 
+    /** Creates a Micrometer DL/I call observer recording timers and lock-wait counters into {@code reg}. */
     public OliviaDbMetrics(MeterRegistry reg) {
         this.reg = reg;
     }

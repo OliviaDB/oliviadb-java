@@ -38,6 +38,7 @@ public final class Codecs {
         return new WireException(what + ": cannot read " + v);
     }
 
+    /** Wire codec for UTF-8 {@link String} values. */
     public static final Codec<String> STRING = new Fn<>(
             "string",
             v -> {
@@ -48,6 +49,7 @@ public final class Codecs {
             },
             F::textNode);
 
+    /** Wire codec for JSON {@link Boolean} values. */
     public static final Codec<Boolean> BOOL = new Fn<>(
             "bool",
             v -> {
@@ -58,6 +60,7 @@ public final class Codecs {
             },
             F::booleanNode);
 
+    /** Wire codec for 64-bit IEEE-754 {@link Double} numbers. */
     public static final Codec<Double> F64 = new Fn<>(
             "f64",
             v -> {
@@ -79,6 +82,7 @@ public final class Codecs {
             },
             d -> F.textNode(d.toPlainString()));
 
+    /** Wire codec for ISO-8601 calendar dates ({@code YYYY-MM-DD}). */
     public static final Codec<LocalDate> DATE = new Fn<>(
             "date",
             v -> {
@@ -93,7 +97,11 @@ public final class Codecs {
             },
             d -> F.textNode(d.toString()));
 
-    /** RFC 3339 with an offset (lower-case {@code t} and {@code z} allowed), normalised to UTC. */
+    /**
+     * RFC 3339 with an offset (lower-case {@code t} and {@code z} allowed), normalised to UTC. Encoding formats
+     * to six fractional digits (truncating sub-microsecond nanoseconds, kept for 0.7 compatibility); decoding
+     * cuts off digits past the sixth.
+     */
     public static final Codec<Instant> TIMESTAMP = new Fn<>(
             "timestamp",
             v -> {
@@ -110,6 +118,7 @@ public final class Codecs {
                     .withZone(java.time.ZoneOffset.UTC)
                     .format(t)));
 
+    /** Wire codec for raw byte arrays encoded as lower-case hexadecimal strings. */
     public static final Codec<byte[]> BYTES = new Fn<>(
             "bytes",
             v -> {
@@ -122,6 +131,7 @@ public final class Codecs {
             },
             b -> F.textNode(HexFormat.of().formatHex(b)));
 
+    /** Read-only wire codec for profile-masked display text; encoding throws {@link WireException}. */
     public static final Codec<Masked> MASKED = new Fn<>(
             "masked",
             v -> {

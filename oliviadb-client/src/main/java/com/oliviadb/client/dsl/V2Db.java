@@ -39,6 +39,18 @@ import java.util.stream.Stream;
  * finds. Every write is one operation of {@code POST /v1/txn} (spec {@code native-protocol.md} 4.11), so conditions,
  * {@code returning} and the idempotency key are the same on a single write and in a transaction. A node is named by
  * the keys of its levels, root first.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.client.dsl.V2Db;
+ * import java.net.URI;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     V2Db db = new V2Db(client);
+ *     System.out.println(db);
+ * }
+ * }
  */
 public final class V2Db {
     /**
@@ -249,6 +261,23 @@ public final class V2Db {
         return new Db.StreamReq<>(conn, List.of(paths));
     }
 
+    /** Set on a thread of {@link AsyncV2Db} whose caller may stop waiting. */
+    private static final ThreadLocal<java.util.function.BooleanSupplier> ABANDONED = new ThreadLocal<>();
+
+    static void abandoned(java.util.function.BooleanSupplier test) {
+        if (test == null) {
+            ABANDONED.remove();
+        } else {
+            ABANDONED.set(test);
+        }
+    }
+
+    private static void check(java.util.function.BooleanSupplier abandoned) {
+        if (abandoned != null && abandoned.getAsBoolean()) {
+            throw new java.util.concurrent.CancellationException("the call was cancelled: not sent");
+        }
+    }
+
     /**
      * Over the HTTP client.
      *
@@ -399,9 +428,11 @@ public final class V2Db {
      * @return the answer
      */
     public Written send(Txn txn) {
+        txn.seal();
         if (txn.ops().isEmpty()) {
             throw new com.oliviadb.client.v2.WireException("a transaction has no operation to send");
         }
+        check(ABANDONED.get());
         ObjectNode body = JsonNodeFactory.instance.objectNode();
         var ops = body.putArray("ops");
         txn.ops().forEach(ops::add);
@@ -459,7 +490,7 @@ public final class V2Db {
         } catch (OliviaDbException.NotFoundException e) {
             return Optional.empty();
         } catch (OliviaDbException.InvalidRequestException e) {
-            throw Db.lookupRefused(e);
+            throw Db.lookupRefused(conn, e);
         }
     }
 
@@ -471,7 +502,11 @@ public final class V2Db {
      */
     public Written transaction(Consumer<Txn> build) {
         Txn t = new Txn(reader(), 1);
-        build.accept(t);
+        try {
+            build.accept(t);
+        } finally {
+            t.seal(); // the run is over, however it ended: a kept t takes no more
+        }
         return send(t);
     }
 
@@ -507,7 +542,11 @@ public final class V2Db {
         OliviaDbException refusal = null;
         for (int attempt = 1; ; attempt++) {
             Txn t = new Txn(reader(), attempt);
-            f.accept(t);
+            try {
+                f.accept(t);
+            } finally {
+                t.seal();
+            }
             if (refused != null && t.ops().equals(refused)) {
                 // The refused request again: it cannot succeed.
                 throw refusal;
@@ -601,6 +640,284 @@ public final class V2Db {
         var h = new java.util.concurrent.atomic.AtomicReference<Written.Handle<T>>();
         Written w = transaction(t -> h.set(t.insertAuto(draft, type, parents, read)));
         return new Returned<>(w, w.get(h.get()));
+    }
+
+    // ---- many inserts (spec sdk-dsl.md 3.9) ----
+
+    /** The most bytes of operations one transaction of a keyed {@link #insertMany} holds. */
+    static final int LOAD_BYTES = 1_048_576;
+
+    /**
+     * One row of {@link #insertMany}: a draft and the keys of its node, root first.
+     *
+     * @param draft the generated draft
+     * @param keys the keys of the levels, root first
+     */
+    public record Row(Fields draft, Keys<? extends CanInsert> keys) {}
+
+    /**
+     * How {@link #insertMany} sends.
+     *
+     * @param chunk the most rows of one transaction (at most 1000)
+     * @param concurrency how many transactions are in flight
+     * @param idempotencyKey the key under which the call can be repeated, or null
+     */
+    public record InsertOptions(int chunk, int concurrency, String idempotencyKey) {
+        /** Chunks of 100, one after another, no key. */
+        public static final InsertOptions DEFAULT = new InsertOptions(100, 1, null);
+
+        /** These options with chunks of {@code chunk} rows. */
+        public InsertOptions withChunk(int chunk) {
+            return new InsertOptions(chunk, concurrency, idempotencyKey);
+        }
+
+        /** These options with {@code concurrency} transactions in flight. */
+        public InsertOptions withConcurrency(int concurrency) {
+            return new InsertOptions(chunk, concurrency, idempotencyKey);
+        }
+
+        /** These options under the idempotency key {@code key}. */
+        public InsertOptions withIdempotencyKey(String key) {
+            return new InsertOptions(chunk, concurrency, key);
+        }
+    }
+
+    /** What became of one transaction of {@link #insertMany}. */
+    public enum PartState {
+        /** Committed by this call. */
+        COMMITTED,
+        /** Committed by an earlier call under the same key: the stored result was answered. */
+        REPLAYED,
+        /** Refused: nothing of it was applied. */
+        REFUSED,
+        /** Sent, with no answer: read before writing again, or repeat the call under its key. */
+        UNKNOWN,
+        /** Not sent: an earlier transaction failed. */
+        NOT_SENT
+    }
+
+    /**
+     * One transaction of {@link #insertMany}.
+     *
+     * @param first its first row, counted from 0
+     * @param last its last row
+     * @param state what became of it
+     * @param version the version it was committed at, or null
+     * @param error why it failed, or null
+     */
+    public record Part(
+            int first, int last, PartState state, com.oliviadb.client.v2.Version version, RuntimeException error) {}
+
+    /**
+     * The answer of {@link #insertMany}.
+     *
+     * @param items an outcome per row, in the order given
+     * @param transactions one entry per transaction
+     * @param advice how to go on when a keyed load stopped at a transaction too large, else null
+     */
+    public record InsertedRows(List<InsertedMany.Item> items, List<Part> transactions, String advice) {
+        /** How many rows are inserted. */
+        public long inserted() {
+            return items.stream().filter(InsertedMany.Item::inserted).count();
+        }
+
+        /** Whether every row is inserted. */
+        public boolean allInserted() {
+            return items.stream().allMatch(InsertedMany.Item::inserted);
+        }
+    }
+
+    /** {@link #insertMany(List, InsertOptions)} with {@link InsertOptions#DEFAULT}. */
+    public InsertedRows insertMany(List<Row> rows) {
+        return insertMany(rows, InsertOptions.DEFAULT);
+    }
+
+    /**
+     * Insert many nodes. <b>Not one transaction</b>: the rows are cut into transactions of at most {@code chunk},
+     * each all or none, sent one after another; the first that fails stops the rest. With {@code concurrency}
+     * above 1 that many are in flight, every one is sent and the order is not kept. For all or nothing use
+     * {@link #transaction}.
+     *
+     * <p>With an idempotency key the call can be repeated: the same key, rows and {@code chunk} replay what
+     * committed and run the rest; other rows or another {@code chunk} are a 409 {@code idempotency-conflict}. The
+     * rows are then also cut where the root changes, and a transaction refused as too large is not cut again
+     * ({@link InsertedRows#advice}). Without a key a transaction refused for its size or for writing several
+     * aggregates is sent again in smaller ones (spec {@code sdk-dsl.md} 3.9).
+     *
+     * @param rows the rows
+     * @param options how to send
+     * @return the outcome of every row and transaction
+     */
+    public InsertedRows insertMany(List<Row> rows, InsertOptions options) {
+        Txn t = new Txn();
+        rows.forEach(r -> t.insert(r.draft(), r.keys()));
+        return load(List.copyOf(t.ops()), options);
+    }
+
+    /** {@link #insertManyAuto(List, KeyType, List, InsertOptions)} with {@link InsertOptions#DEFAULT}. */
+    public InsertedRows insertManyAuto(
+            List<? extends Fields> drafts, KeyType<? extends CanInsert> type, List<? extends NodeKey> parents) {
+        return insertManyAuto(drafts, type, parents, InsertOptions.DEFAULT);
+    }
+
+    /**
+     * {@link #insertMany} of nodes of one collection whose last key part the server assigns, {@code type} and
+     * {@code parents} as for {@link #insertAuto}. Without an idempotency key a repeat after a failure stores the
+     * committed rows twice.
+     */
+    public InsertedRows insertManyAuto(
+            List<? extends Fields> drafts,
+            KeyType<? extends CanInsert> type,
+            List<? extends NodeKey> parents,
+            InsertOptions options) {
+        Txn t = new Txn();
+        drafts.forEach(d -> t.insertAuto(d, type, parents));
+        return load(List.copyOf(t.ops()), options);
+    }
+
+    /**
+     * The transactions of a keyed load, cut by what the client knows before it sends: another root, more than
+     * {@code chunk} rows, more than {@link #LOAD_BYTES} of compact JSON. A repeat cuts at the same places.
+     */
+    static List<int[]> cutKeyed(List<? extends JsonNode> ops, int chunk) {
+        List<int[]> parts = new java.util.ArrayList<>();
+        int start = 0;
+        long size = 0;
+        String root = "";
+        for (int i = 0; i < ops.size(); i++) {
+            String[] segments = ops.get(i).path("path").asText().split("/");
+            // A root whose key the server assigns is a record of its own.
+            String here = segments[1].equals("+") ? "+" + i : segments[0] + "/" + segments[1];
+            int n = ops.get(i).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (i > start && (!here.equals(root) || i - start >= chunk || size + n > LOAD_BYTES)) {
+                parts.add(new int[] {start, i});
+                start = i;
+                size = 0;
+            }
+            size += n;
+            root = here;
+        }
+        if (!ops.isEmpty()) {
+            parts.add(new int[] {start, ops.size()});
+        }
+        return parts;
+    }
+
+    private InsertedRows load(List<? extends JsonNode> ops, InsertOptions o) {
+        int size = Math.max(1, Math.min(o.chunk(), 1000));
+        String key = o.idempotencyKey();
+        List<int[]> units;
+        if (key == null) {
+            units = new java.util.ArrayList<>();
+            for (int a = 0; a < ops.size(); a += size) {
+                units.add(new int[] {a, Math.min(a + size, ops.size())});
+            }
+        } else {
+            com.oliviadb.client.dsl.Txn.checkKey(key);
+            units = cutKeyed(ops, size);
+            if (!units.isEmpty() && (key + "." + (units.size() - 1)).length() > 255) {
+                throw new IllegalArgumentException("the idempotency key is too long for " + units.size()
+                        + " transactions: 255 characters at most");
+            }
+        }
+        List<String> paths = new java.util.ArrayList<>();
+        ops.forEach(op -> paths.add(op.path("path").asText()));
+        boolean ordered = o.concurrency() <= 1;
+        var byRoot = new java.util.concurrent.atomic.AtomicBoolean();
+        var next = new java.util.concurrent.atomic.AtomicInteger();
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        Map<Integer, Written> answers = new java.util.concurrent.ConcurrentHashMap<>();
+        List<Part> parts = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        var abandoned = ABANDONED.get();
+        java.util.function.BiConsumer<int[], String> send = (range, under) -> {
+            check(abandoned);
+            ObjectNode body = JsonNodeFactory.instance.objectNode();
+            var array = body.putArray("ops");
+            ops.subList(range[0], range[1]).forEach(array::add);
+            if (under != null) {
+                body.put("idempotency_key", under);
+            }
+            answers.put(range[0], Written.fromWire(conn.txn(body)));
+        };
+        Runnable worker = () -> {
+            for (int i = next.getAndIncrement(); i < units.size(); i = next.getAndIncrement()) {
+                int a = units.get(i)[0];
+                int b = units.get(i)[1];
+                if (ordered && stop.get()) {
+                    parts.add(part(a, b, false, null, answers));
+                    continue;
+                }
+                List<com.oliviadb.client.RootBatches.Result> out;
+                if (key == null) {
+                    out = com.oliviadb.client.RootBatches.send(
+                            paths, a, b, (s, e) -> send.accept(new int[] {s, e}, null), byRoot, ordered);
+                } else {
+                    RuntimeException failure = null;
+                    try {
+                        send.accept(units.get(i), key + "." + i);
+                    } catch (RuntimeException e) {
+                        failure = e; // the outcome of these rows, not of the call
+                    }
+                    out = List.of(new com.oliviadb.client.RootBatches.Result(a, b, true, failure));
+                }
+                for (var r : out) {
+                    if (r.error() != null) {
+                        stop.set(true);
+                    }
+                    parts.add(part(r.start(), r.end(), r.sent(), r.error(), answers));
+                }
+            }
+        };
+        List<Thread> started = new java.util.ArrayList<>();
+        for (int k = 1; k < Math.min(o.concurrency(), units.size()); k++) {
+            Thread thread = new Thread(worker, "oliviadb-insert-many");
+            thread.setDaemon(true);
+            thread.start();
+            started.add(thread);
+        }
+        worker.run();
+        for (Thread thread : started) {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while inserting", e);
+            }
+        }
+        List<Part> done = new java.util.ArrayList<>(parts);
+        done.sort(java.util.Comparator.comparingInt(Part::first));
+        List<InsertedMany.Item> items = new java.util.ArrayList<>();
+        for (Part p : done) {
+            boolean ok = p.state() == PartState.COMMITTED || p.state() == PartState.REPLAYED;
+            for (int i = p.first(); i <= p.last(); i++) {
+                items.add(new InsertedMany.Item(ok, p.state() != PartState.NOT_SENT, p.error()));
+            }
+        }
+        long inserted = items.stream().filter(InsertedMany.Item::inserted).count();
+        String advice = null;
+        for (Part p : done) {
+            if (key != null && p.error() instanceof OliviaDbException e && e.status() == 413) {
+                advice = "rows " + p.first() + " to " + p.last() + " are more than one transaction may hold; "
+                        + inserted + " rows are committed. Load the rows that are not with a new call, a new"
+                        + " idempotency key and a chunk under " + (p.last() + 1 - p.first()) + ".";
+                break;
+            }
+        }
+        return new InsertedRows(List.copyOf(items), List.copyOf(done), advice);
+    }
+
+    private static Part part(int a, int b, boolean sent, RuntimeException error, Map<Integer, Written> answers) {
+        if (!sent) {
+            return new Part(a, b - 1, PartState.NOT_SENT, null, null);
+        }
+        if (error != null) {
+            PartState state =
+                    error instanceof OliviaDbException.OutcomeUnknownException ? PartState.UNKNOWN : PartState.REFUSED;
+            return new Part(a, b - 1, state, null, error);
+        }
+        Written w = answers.get(a);
+        PartState state = Boolean.TRUE.equals(w.replayed()) ? PartState.REPLAYED : PartState.COMMITTED;
+        return new Part(a, b - 1, state, w.version(), null);
     }
 
     /**

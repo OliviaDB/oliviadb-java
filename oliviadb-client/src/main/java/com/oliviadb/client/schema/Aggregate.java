@@ -28,6 +28,12 @@ public @interface Aggregate {
     /** Duplicate root keys are allowed. */
     boolean duplicate() default false;
 
+    /** The field of a {@code variant on}: the type is sealed and its permitted subclasses are the cases. */
+    String discriminator() default "";
+
+    /** The discriminator's field number; 0 for none. */
+    int discriminatorNumber() default 0;
+
     /** {@code subject KEY}: personal data sealed per data subject; empty for none. */
     String subject() default "";
 
@@ -36,4 +42,10 @@ public @interface Aggregate {
 
     /** {@code removed NAME}: fields gone on purpose (needed when the same change adds a field). */
     String[] removed() default {};
+
+    /** What a 404 of a node of this type becomes in the model: a constructor from {@code Refusal}. */
+    Class<? extends RuntimeException> notFound() default RuntimeException.class;
+
+    /** What a 409 {@code exists} of an insert becomes in the model. */
+    Class<? extends RuntimeException> alreadyExists() default RuntimeException.class;
 }

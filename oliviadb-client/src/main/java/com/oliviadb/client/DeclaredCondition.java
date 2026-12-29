@@ -8,11 +8,15 @@ package com.oliviadb.client;
  */
 public interface DeclaredCondition {
     /**
+     * Returns the condition name declared in the schema.
+     *
      * @return the condition's name in the schema
      */
     String conditionName();
 
     /**
+     * Returns the node type path that declares this condition.
+     *
      * @return the type path of the node type that declares it, as {@code Customer/Account}
      */
     String nodeType();

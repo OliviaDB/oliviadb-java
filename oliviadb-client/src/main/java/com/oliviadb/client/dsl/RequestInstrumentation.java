@@ -41,6 +41,7 @@ public interface RequestInstrumentation {
     /** A current scope; closing it makes the previous one current again. */
     @FunctionalInterface
     interface Scope extends AutoCloseable {
+        /** No-op scope whose {@link #close()} performs nothing. */
         Scope NONE = () -> {};
 
         @Override

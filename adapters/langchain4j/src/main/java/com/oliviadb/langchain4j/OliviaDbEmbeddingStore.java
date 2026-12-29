@@ -42,6 +42,7 @@ public class OliviaDbEmbeddingStore implements EmbeddingStore<TextSegment> {
     private final OliviaDbClient oliviadb;
     private final List<String> ns;
 
+    /** Creates an embedding store persisting vectors and text segments in the given agent-state namespace. */
     public OliviaDbEmbeddingStore(OliviaDbClient oliviadb, List<String> namespace) {
         this.oliviadb = oliviadb;
         this.ns = List.copyOf(namespace);

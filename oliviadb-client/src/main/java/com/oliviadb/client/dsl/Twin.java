@@ -9,10 +9,17 @@ public final class Twin {
         this.suffix = suffix;
     }
 
+    /** Creates a twin selector addressing a duplicate node by its stable server {@code ordinal}. */
     public static Twin ord(String ordinal) {
         return new Twin("~" + Path.enc(ordinal));
     }
 
+    /**
+     * The n-th twin with that key now.
+     *
+     * @deprecated since 0.7.1: it names another node after a concurrent insert or delete; use {@link #ord}
+     */
+    @Deprecated(since = "0.7.1")
     public static Twin at(int n) {
         return new Twin("@" + n);
     }

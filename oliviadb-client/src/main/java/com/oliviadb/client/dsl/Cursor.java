@@ -12,6 +12,7 @@ import java.util.Objects;
  * @param text the server's token
  */
 public record Cursor(String text) {
+    /** Validates that cursor {@code text} is non-null. */
     public Cursor {
         Objects.requireNonNull(text, "text");
     }

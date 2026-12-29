@@ -140,8 +140,9 @@ final class FaultServer implements AutoCloseable {
     private Answer answer() {
         return switch (fault) {
             case "refused-credential" -> new Answer(401, false, "unauthorized");
-            case "503-retry-after", "503-bare" -> new Answer(503, true, "unavailable");
-            case "503-final" -> new Answer(503, false, "unavailable");
+            case "503-retry-after", "503-bare", "lost-then-503", "504-then-503" -> new Answer(503, true, "unavailable");
+            // "lost-then-503-final": the first copy of a request gets no answer, the next one this
+            case "503-final", "lost-then-503-final" -> new Answer(503, false, "unavailable");
             default -> new Answer(404, false, "not-found");
         };
     }
@@ -185,7 +186,29 @@ final class FaultServer implements AutoCloseable {
                 respond(out, 200, "{\"features\":[]}", "");
                 continue;
             }
-            requests.incrementAndGet();
+            int seq = requests.incrementAndGet();
+            if (seq == 1 && ("lost-then-503-final".equals(fault) || "lost-then-503".equals(fault))) {
+                return;
+            }
+            if (seq == 1 && "504-then-503".equals(fault)) {
+                respond(
+                        out,
+                        504,
+                        "{\"type\":\"https://olivia-db.com/problems/outcome-unknown\",\"status\":504,"
+                                + "\"detail\":\"committed on this node, not confirmed by the standby\","
+                                + "\"retryable\":true}",
+                        "Retry-After-Ms: 10\r\n");
+                continue;
+            }
+            if ("504-then-503".equals(fault) || "lost-then-503".equals(fault)) {
+                respond(
+                        out,
+                        503,
+                        "{\"type\":\"https://olivia-db.com/problems/unavailable\",\"status\":503,"
+                                + "\"detail\":\"standby behind: durable writes blocked\",\"retryable\":true}",
+                        "Retry-After-Ms: 10\r\n");
+                continue;
+            }
             switch (fault) {
                 case "reset-after-send" -> {
                     return;
@@ -230,10 +253,14 @@ final class FaultServer implements AutoCloseable {
 
     private void error(OutputStream out, int stream) throws IOException {
         Answer a = answer();
-        byte[] p = problem(a.status(), a.retryable(), a.kind()).getBytes(StandardCharsets.UTF_8);
+        errorRaw(out, stream, a.status(), problem(a.status(), a.retryable(), a.kind()));
+    }
+
+    private void errorRaw(OutputStream out, int stream, int status, String json) throws IOException {
+        byte[] p = json.getBytes(StandardCharsets.UTF_8);
         var body = new ByteArrayOutputStream();
-        body.write(a.status() >> 8);
-        body.write(a.status() & 0xFF);
+        body.write(status >> 8);
+        body.write(status & 0xFF);
         int n = p.length;
         while (n >= 128) {
             body.write((n & 0x7F) | 0x80);
@@ -278,7 +305,29 @@ final class FaultServer implements AutoCloseable {
             if (f[0] != 0x10) {
                 continue;
             }
-            requests.incrementAndGet();
+            int seq = requests.incrementAndGet();
+            if (seq == 1 && ("lost-then-503-final".equals(fault) || "lost-then-503".equals(fault))) {
+                return;
+            }
+            if (seq == 1 && "504-then-503".equals(fault)) {
+                errorRaw(
+                        out,
+                        f[1],
+                        504,
+                        "{\"type\":\"https://olivia-db.com/problems/outcome-unknown\",\"status\":504,"
+                                + "\"detail\":\"committed on this node, not confirmed by the standby\","
+                                + "\"retryable\":true}");
+                continue;
+            }
+            if ("504-then-503".equals(fault) || "lost-then-503".equals(fault)) {
+                errorRaw(
+                        out,
+                        f[1],
+                        503,
+                        "{\"type\":\"https://olivia-db.com/problems/unavailable\",\"status\":503,"
+                                + "\"detail\":\"standby behind: durable writes blocked\",\"retryable\":true}");
+                continue;
+            }
             switch (fault) {
                 case "reset-after-send" -> {
                     return;

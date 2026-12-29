@@ -9,6 +9,249 @@ server releases and native library ABI versions).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-29
+
+`oliviadb-embedded` and `oliviadb-dli` of this release carry the 0.7.1 core: see the
+[release notes](https://docs.olivia-db.com/latest/release-notes/)
+and [upgrading to 0.7.1](https://docs.olivia-db.com/latest/upgrade-0.7.1/).
+
+### Fixed
+
+- Every read of a reference to a node whose key holds `:` (`urn:isbn:1`, a time) failed with
+  "key text has the raw character ':'", and so did the replay of a keyed `runTxn` that wrote such
+  a key. Key text now keeps `:` as the server writes it; `%3A`, which earlier clients wrote, is
+  still read, and text you stored compares unequal to the new form. Refs OliviaDB/oliviadb#344
+- Once a copy of a write was answered 504 `outcome-unknown` or got no answer, retries that
+  subsequently give up on 503/429/401 or transport failures now end as `OutcomeUnknownException`
+  with the last refusal in its text (including `remember` with `step_id`, keyed writes, and
+  transactions with an `idempotency_key` over sync and async HTTP and native transports). Refs
+  OliviaDB/oliviadb#1230.
+- An operation added after the transaction was sent is refused (`IllegalStateException`), as in API 1
+  (`V2Db`). Refs OliviaDB/oliviadb#107
+- `statePut` sends the revision guard as `expected_version`, the name every server release reads;
+  the argument stays `expectedRevision`.
+
+### Refused in words: a broken page cursor, an empty key
+
+- `oliviadb-client`: document UTC microsecond precision for `Instant` on `timestamp` fields across
+  `dsl.Values`, `dsl.FieldType.TIMESTAMP`, `v2.Codecs.TIMESTAMP`, and `oliviadb-client/README.md`
+  (`dsl` and `model` refuse sub-microsecond nanoseconds with `IllegalArgumentException` when encoding
+  before sending—truncate with `ChronoUnit.MICROS`—while `v2.Codecs.TIMESTAMP` keeps six-digit
+  formatting for 0.7 compatibility). Refs OliviaDB/oliviadb#363
+- `oliviadb-testcontainers`: `OliviaDbContainer.withSchema` now accepts several `.olv` files (by
+  calling `withSchema(Path)` repeatedly or `withSchema(Path, Path...)`, joined in order; the same
+  overload was added to `restartWith`), and `withKey` allows registering several keys for the same
+  `(tenant, principal)` with `keys(principal)`, `keys(tenant, principal)`, `key(tenant, principal)`,
+  `httpWithKey(apiKey)`, and `connectWithKey(apiKey)` while keeping `key(principal)`, `http(principal)`,
+  and `connect(principal)` on the first key. Refs OliviaDB/oliviadb#359
+
+- A profile's settings are checked when the schema is written: a statement the schema language
+  does not have (`txn scope cross max 100` without `records`) is refused by the program that declares
+  it, not by the server at its start.
+- A grant whose path ends wrong for its verb (`update Customer/{id}/Order`, `list Customer/{id}`) is
+  refused when the schema is written (the annotation classes and the Maven plugin), in the words the
+  server uses at its start.
+- Spring Boot starter (Boot 3 and 4): `oliviadb.client.retry-for` and `oliviadb.client.timeout` set how
+  long a request that was not done is tried again and how long one request may take, on the HTTPS client
+  and the native pool; unset, the defaults are as before. Editors get the `oliviadb.client.*`
+  properties from the starter's configuration metadata.
+- A page cursor belongs to its listing. Its text carries a mark (`ol1.`) and a checksum of the listing
+  (parent, node, index and its values, `from` and `to`, order, condition) and of itself. A cursor of
+  another listing, and a text that was cut, changed or made up, is refused before anything is sent:
+  `InvalidCursorException` (`com.oliviadb.client.model`, an `IllegalArgumentException`;
+  `com.oliviadb.client.v2`, a `WireException`). A web service answers 400. Listings of
+  `com.oliviadb.client.v2` still take the cursors 0.7.0 gave out. A 0.7.0 client does not read a new
+  cursor: during a rolling upgrade, send the pages of one walk to one version. The checksum is no
+  signature.
+- The typed model's `Ref` gives its target's key with `keys()`, as the other SDKs do. Refs
+  OliviaDB/oliviadb#332.
+- A key part that is empty is refused before anything is sent. A read with an empty key was answered
+  as a listing (403 about listing).
+
+### Added: - `save`, `update` and `delete` of the typed model take an `ifVersion`: the write happens only if the node was not
+  written since a version the caller read earlier, such as the `ETag` of a former request. A node
+  written since it, deleted and made again, or a version older than the server keeps is a
+  concurrent update; a transaction run again keeps the caller's version. The version is that of
+  the read, not a counter of the node: hand it back as it came. Refs OliviaDB/oliviadb#332.
+keyed one-node writes on the embedded database
+
+`EmbeddedClient` now takes a one-node write under an idempotency key or a transaction handle
+(`requestKeyed`, `requestHandled`), which it refused before: a repeat under a key answers the stored
+result, as over HTTP. The engine keeps no receipts, so it refuses a handle and says so.
+
+### Deprecated: a keyed child that says neither unique nor duplicate
+
+0.7 declares such a child `duplicate` and now says so when the schema is emitted; 0.8 will declare it
+`unique`. Write the one you mean (`unique = true` or `duplicate = true`).
+
+A child below a node that is not unique can no longer be sent with an unclear path: inside one
+transaction, inserting it below a node inserted in that transaction is refused with a message that
+says what to do.
+
+### Fixed: children that share a key
+
+A node of a child that is not `unique` (the default), or has no key, has an address of its own: it is
+read, listed, looked up, changed and deleted at that address, and a `Ref` names it. Before, a hit of
+an index failed to parse, saving or deleting such a node was refused (422), and so was inserting a
+child without a key.
+
+### Changed: the schema goal says why a value of several parts is refused
+
+A field whose class is a record (or a class) of your own with several parts is refused with a message
+that says it is not a field type, instead of "give its type".
+
+### Fixed: `listBy` with no value for the last part of an index
+
+`listBy(field)`, and `listBy(fields, values)` with one value fewer than fields, failed with 422 (or,
+on a text field, listed only the empty text). They now read the index: every value, or those between
+`from` and `to`.
+### API 2 `Find.answer`, code-first validation and replaced HTTP clients
+
+- `com.oliviadb.client.v2.Find.answer` reads both the canonical `shape=v2` answer (`items`/`node`)
+  and the deprecated v1 shape (`results`/`root`). Refs OliviaDB/oliviadb#565
+- `SchemaEmitter.emit` throws `SchemaException` for a class with `@Key` or `@Field` members that is
+  not marked as a node, and for classes of which none is an `@Aggregate`, instead of leaving them
+  out without a word. Unmarked values and `@Projection` classes in the list are accepted as before.
+  Refs OliviaDB/oliviadb#627
+- `OliviaDbClient` shuts down a replaced `HttpClient` as soon as its in-flight requests finish,
+  instead of holding its connections open until garbage collection. Refs OliviaDB/oliviadb#1010
+
+### Changed: `oliviadb-flyway` names Jackson
+
+- `oliviadb-flyway` declares `jackson-databind` (2.23.0) itself, so that an application does not run on
+  the older Jackson that `flyway-core` asks for. Where Maven still picks that one, import
+  `com.fasterxml.jackson:jackson-bom` 2.23.0. Refs OliviaDB/oliviadb#975
+
+### Fixed: a test server whose port was taken
+
+- `OliviaDbServer` starts again on other ports, up to three times, when a port it chose was taken before the
+  server bound it; with a range of just two ports it fails at once and says so.
+
+### `state_delete` of one visibility
+
+- `stateDelete(namespace, key, prefix, visibility)` says which of your two documents of one key,
+  `private` or `tenant`, to delete. A server before 0.7.1 refuses it with a 422 and deletes nothing.
+  Refs OliviaDB/oliviadb#1195
+
+- `StoreDamagedException.path()`: the directory or file of a damaged store that the library names. Refs OliviaDB/oliviadb#1053.
+
+### Fixed: a native image of a starter application
+
+- A GraalVM native image of an application with the Spring Boot starter failed at start with a missing
+  reflection registration: the ahead-of-time processing now adds the constructors of the `Db` bean,
+  which the starter calls by reflection. Refs OliviaDB/oliviadb#975
+
+### README examples run as written
+
+- The LangChain4j and Spring AI adapter READMEs give the Maven dependency as XML and a complete
+  program as the first example. CI puts each in a new project and runs it.
+  Refs OliviaDB/oliviadb#1187
+
+### A refused resend keeps the outcome unknown
+
+- A write under an idempotency key whose first copy got no answer, and whose second copy the
+  server refuses (a 503 that is not retryable, say), throws `OutcomeUnknownException` over HTTP,
+  not the refusal: the first copy may have been applied. Refs OliviaDB/oliviadb#659
+
+### A cut watch stream
+
+- `OliviaDbClient.events` raises a retryable `UnavailableException` when the connection is cut, instead
+  of `UncheckedIOException`, as the change streams do. Refs OliviaDB/oliviadb#1167
+
+### `txnResult` against an older server
+
+- A server before 0.7 is `NotSupportedException` whatever its refusal says: the client reads the
+  capability `txn.idempotency-lookup` instead of the answer's text. A 0.6.13 server answered a
+  plain 422. Refs OliviaDB/oliviadb#1193
+
+### Variants in the class model
+
+- The cases of a `variant on` as the permitted subclasses of a sealed `@Aggregate` or `@Child` type:
+  `@Case`, `@UnknownCase`, `@Discriminator`, `discriminator` and `discriminatorNumber`, repositories
+  of a case, `changeCase`, `OtherCaseException`; `SchemaEmitter` writes the variant. Refs
+  OliviaDB/oliviadb#634
+
+### The release's SBOM
+
+- The SPDX document of a release describes the packages of the release: each with its checksums,
+  the runtime dependencies it declares, and the native libraries it holds with the crates linked
+  into them. It no longer lists what is in the repository checkout (test pins, workflows). Refs
+  OliviaDB/oliviadb#1123
+
+### Results and change records
+
+- `Twin.at(n)` is deprecated: a position names another node after a concurrent insert or delete.
+  Name the child by its ordinal. Refs OliviaDB/oliviadb#352
+- Typed node keys: `nodeKey(Note.Key.TYPE, Note.Key::fromWire)` on a result and on a change record,
+  and `Txn.lastStep()` for the place of a step's result. Refs OliviaDB/oliviadb#356
+- `outcome()` on a result of a version 2 write and on a change record: `INSERTED`, `UPDATED`,
+  `DELETED`, `CHECKED`, `READ`, `MOVED`, `COPIED`, or `Outcome.Other` with the word of a newer
+  server. A change's `replace` is `UPDATED`. `op()` is unchanged. Refs OliviaDB/oliviadb#356
+
+### The typed layer in asynchronous code
+
+- `AsyncV2Db`: the methods of `V2Db` under the same names as `CompletableFuture`s. A cancelled
+  future sends no further request; a write in flight has an unknown outcome. Refs
+  OliviaDB/oliviadb#354
+
+### The model and the key's profile
+
+- `EntityDb.open` refuses a class with a field that the key's profile neither reads nor writes, and a
+  masked field that is not a string; an answer that does not give a declared field is a
+  `DecodeException`, never an empty value; `NotFoundException` says when row rules may hide the node;
+  no idempotency key is made where the profile keeps no results. `NativeClient.catalog()` and
+  `NativePool.catalog()` read the data catalog over the native protocol. Refs OliviaDB/oliviadb#626
+### Many inserts with the typed layer
+
+- `V2Db.insertMany` and `insertManyAuto`: rows cut into transactions, an outcome for each row and
+  each transaction, and with an idempotency key a repeat that stores every row once.
+  Refs OliviaDB/oliviadb#354
+
+### The commit point of one program
+
+- `oliviadb-dli`: `DliProgram.outcome()` says whether that program's last commit point committed,
+  for a host with several programs on one system bound to a DL/I server (C ABI 24).
+  `OliviaDbSystem.outcome()` now throws rather than choose between two programs' commit points.
+
+### Embedded database on disk
+
+- `com.olivia-db:oliviadb-embedded`: `Embedded.openAt(directory, schema, mode, durability)` opens a database
+  that stays on disk; `db.admin()` erases data subjects, backs up and releases history;
+  `Embedded.restoreBackup`. Agent memory, agent state and `GET /v1/changes` answer as on a server, also in a
+  temporary store. Refs OliviaDB/oliviadb#980
+
+### Classes as the model, tokens and streams
+
+- `oliviadb.client.url` of the Spring Boot starters takes several nodes, separated by commas or as a list, and
+  `OliviaDbClient.Builder.node(URI)` adds a further node (OliviaDB/oliviadb#1164).
+- A lost change stream is no longer an end of the iteration (OliviaDB/oliviadb#1167): `ChangeEvents.hasNext()` throws a
+  retryable `UnavailableException` also when the answer ends cleanly, and the native `Changes` throws the same type
+  instead of `UncheckedIOException`.
+- A token may be given as a function: `OliviaDbClient.Builder.tokenSupplier`, and `NativePool.tls`/`tcp` and
+  `NativeClient.connectTls`/`connectTcp` with a `Supplier<String>` (OliviaDB/oliviadb#1153). It is asked again shortly
+  before a JWT's `exp` and after a 401; the refused request is sent once more with the new token, a write too. The Spring Boot starters
+  take an `OliviaDbTokenSupplier` bean, `oliviadb.client.oauth2-registration-id` (Spring Security's OAuth2 client),
+  or ask `getToken()` of the application's `OliviaDbConnectionDetails` again.
+- `@DataOliviaDbTest` loads the model too: with `oliviadb.model.schema` the `EntityDb`, its transaction manager and
+  the application's model repositories (OliviaDB/oliviadb#327).
+- GraalVM native image: reachability metadata in the client jar and, from the annotation processor, for the model's
+  classes; Spring ahead-of-time runtime hints in the starters (model classes, `db-class` package, DL/I repositories)
+  (OliviaDB/oliviadb#646).
+- `oliviadb-dli`: a failed library call is a `LibraryException`; a damaged store is a `StoreDamagedException` and a
+  server's 403 a `ForbiddenException` with the missing `scope()` (OliviaDB/oliviadb#1053).
+- Model: a value the schema's types cannot hold (an `Instant` with nanoseconds) is refused naming the field;
+  `NativeClient.busyRetry` refuses a negative duration (OliviaDB/oliviadb#363, #359).
+- The READMEs link the guides for the model. Refs OliviaDB/oliviadb#975.
+- Model: a single insert whose key the server assigns works (it is sent as a transaction); a stored value the
+  class cannot hold is a `DecodeException` naming the field; `open` over the native protocol checks the server's
+  capabilities too (OliviaDB/oliviadb#626).
+- `com.oliviadb.client.model`: the application's own classes as the model. `EntityDb`, repositories, listings,
+  tracked `save` and `update` with receipts, transactions that depend on what they read, refusals as the
+  application's exceptions, and an annotation processor for typed field constants (`Customer_`). New marks in
+  `com.oliviadb.client.schema` (`@ChildCollection`, `@EntityVersion`, `@Condition`, `@Projection`, `@Code`).
+- Spring Boot starter: with `oliviadb.model.schema`, an `EntityDb` bean over the application's classes and a
+  `modelTransactionManager`, so `@Transactional` covers the model's writes and reads.
+
 ## [0.7.0] - 2026-12-25
 `oliviadb-embedded` and `oliviadb-dli` of this release carry the 0.7.0 core: see the
 [release notes](https://docs.olivia-db.com/latest/release-notes/).

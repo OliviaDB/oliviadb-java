@@ -39,6 +39,7 @@ public class OliviaDbTransactionManager extends AbstractPlatformTransactionManag
         }
     }
 
+    /** Creates a Spring transaction manager binding scheduled DL/I programs on {@code sys} to transactions. */
     public OliviaDbTransactionManager(OliviaDbSystem sys) {
         this.sys = sys;
     }

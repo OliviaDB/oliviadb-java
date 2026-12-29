@@ -23,16 +23,19 @@ public interface SegmentLayout {
     /** The DBD the node type belongs to. */
     String database();
 
+    /** Fixed byte length of the segment layout. */
     int length();
 
     /** The fields present in every variant, in offset order. */
     List<LayoutField> fields();
 
+    /** REDEFINES variants defined on this segment layout, in declaration order. */
     List<LayoutVariant> variants();
 
     /** Where the layout comes from: {@code java} and the class name (not part of the identity). */
     String sourceKind();
 
+    /** Fully qualified Java class name that produced this layout. */
     String sourceName();
 
     /**

@@ -39,6 +39,7 @@ public final class FieldType<T> {
         return new FieldType<>(text, Values.STR);
     }
 
+    /** Fixed-length or bounded UTF-8 string type ({@code string(length)}). */
     public static FieldType<String> string(int length) {
         return new FieldType<>("string(" + length + ")", Values.STR);
     }
@@ -58,8 +59,10 @@ public final class FieldType<T> {
         return new FieldType<>("string(" + length + "," + collation + ")", Values.STR);
     }
 
+    /** Variable-length UTF-8 text field type ({@code text}). */
     public static final FieldType<String> TEXT = new FieldType<>("text", Values.STR);
 
+    /** Fixed-length byte-array field type ({@code bytes(length)}). */
     public static FieldType<byte[]> bytes(int length) {
         return new FieldType<>("bytes(" + length + ")", Values.BYTES);
     }
@@ -84,13 +87,24 @@ public final class FieldType<T> {
         return new FieldType<>(text, fitsInt ? Values.INT32 : fitsLong ? Values.INT64 : Values.UINT64);
     }
 
+    /** Signed 32-bit integer field type ({@code int32}). */
     public static final FieldType<Integer> INT32 = new FieldType<>("int32", Values.INT32);
+    /** Signed 64-bit integer field type ({@code int64}). */
     public static final FieldType<Long> INT64 = new FieldType<>("int64", Values.INT64);
+    /** 64-bit IEEE-754 floating-point field type ({@code float64}). */
     public static final FieldType<Double> FLOAT64 = new FieldType<>("float64", Values.FLOAT64);
+    /** Boolean field type ({@code bool}). */
     public static final FieldType<Boolean> BOOL = new FieldType<>("bool", Values.BOOL);
+    /** Proleptic Gregorian calendar date field type ({@code date}). */
     public static final FieldType<LocalDate> DATE = new FieldType<>("date", Values.DATE);
+    /**
+     * UTC microsecond timestamp field type ({@code timestamp}). On writes, {@link Instant} values with
+     * sub-microsecond nanoseconds are refused when encoded; truncate with
+     * {@code instant.truncatedTo(ChronoUnit.MICROS)} before sending.
+     */
     public static final FieldType<Instant> TIMESTAMP = new FieldType<>("timestamp", Values.TIMESTAMP);
 
+    /** Exact base-10 decimal field type ({@code decimal(precision, scale)}). */
     public static FieldType<BigDecimal> decimal(int precision, int scale) {
         return new FieldType<>("decimal(" + precision + "," + scale + ")", Values.DECIMAL);
     }

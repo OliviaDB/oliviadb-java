@@ -28,6 +28,7 @@ public final class Row extends AbstractMap<String, Object> {
      * @param where the node's path (or its type's path when the answer has none)
      * @param schemaNames the schema's name of each field by the language's name (for messages)
      */
+    /** Creates a decoded untyped row backed by {@code values}, diagnostic location {@code where}, and optional {@code schemaNames}. */
     public Row(Map<String, Object> values, String where, Map<String, String> schemaNames) {
         this.values = values;
         this.where = where;
@@ -87,42 +88,52 @@ public final class Row extends AbstractMap<String, Object> {
         return type.cast(v);
     }
 
+    /** Returns required string field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public String str(String name) {
         return req(name, String.class);
     }
 
+    /** Returns required 32-bit integer field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public int int32(String name) {
         return req(name, Integer.class);
     }
 
+    /** Returns required 64-bit integer field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public long int64(String name) {
         return req(name, Long.class);
     }
 
+    /** Returns required boolean field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public boolean bool(String name) {
         return req(name, Boolean.class);
     }
 
+    /** Returns required 64-bit float field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public double float64(String name) {
         return req(name, Double.class);
     }
 
+    /** Returns required arbitrary-precision integer field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public BigInteger bigint(String name) {
         return req(name, BigInteger.class);
     }
 
+    /** Returns required exact decimal field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public BigDecimal decimal(String name) {
         return req(name, BigDecimal.class);
     }
 
+    /** Returns required calendar date field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public LocalDate date(String name) {
         return req(name, LocalDate.class);
     }
 
+    /** Returns required UTC timestamp field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public Instant timestamp(String name) {
         return req(name, Instant.class);
     }
 
+    /** Returns required byte-array field {@code name}; throws {@link DecodeException} if missing or of another type. */
     public byte[] bytes(String name) {
         return req(name, byte[].class);
     }
@@ -133,6 +144,7 @@ public final class Row extends AbstractMap<String, Object> {
         return (Ref<T>) req(name, Ref.class);
     }
 
+    /** Returns optional reference field {@code name}, or {@code null} when absent. */
     @SuppressWarnings("unchecked")
     public <T> Ref<T> optRef(String name) {
         return (Ref<T>) opt(name, Ref.class);

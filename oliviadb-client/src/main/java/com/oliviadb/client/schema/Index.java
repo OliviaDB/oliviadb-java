@@ -14,13 +14,18 @@ import java.lang.annotation.Target;
 @Target(ElementType.TYPE)
 @Repeatable(Indexes.class)
 public @interface Index {
+    /** Unique index name within the schema. */
     String name();
 
     /** The fields or key parts, each optionally followed by {@code " desc"}. */
     String[] fields();
 
+    /** Whether the index enforces uniqueness across indexed nodes (default {@code false}). */
     boolean unique() default false;
 
     /** Brought up to date after the commit instead of in it. */
     boolean async() default false;
+
+    /** What a 409 {@code unique-index} of this index becomes in the model: a constructor from {@code Refusal}. */
+    Class<? extends RuntimeException> raises() default RuntimeException.class;
 }

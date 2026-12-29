@@ -12,5 +12,6 @@ import org.springframework.context.annotation.Import;
 @Target(ElementType.TYPE)
 @Import(DliRepositoriesRegistrar.class)
 public @interface EnableDliRepositories {
+    /** Base packages scanned for {@link DliCrudRepository} interfaces (defaults to the annotated class's package). */
     String[] basePackages() default {};
 }

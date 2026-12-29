@@ -18,6 +18,22 @@ import java.util.concurrent.ConcurrentHashMap;
  * lock for its duration ({@code oliviadb_dli.h}, "Online use"). Each {@link DliProgram} is used by
  * one thread at a time. Close the system when the application stops, after its programs have
  * ended.
+ *
+ * {@snippet :
+ * import com.oliviadb.dli.DliProgram;
+ * import com.oliviadb.dli.OliviaDbSystem;
+ * import com.oliviadb.dli.Runtime;
+ * import com.oliviadb.dli.SsaList;
+ * import java.nio.file.Path;
+ * try (OliviaDbSystem sys = OliviaDbSystem.open(Path.of("store"))) {
+ *     sys.loadLibrary(Path.of("dli"));
+ *     try (DliProgram prog = sys.schedule("PARTPSB", Runtime.ASCII_BE)) {
+ *         var ssa = SsaList.of("PART").qualify("PARTNO", SsaList.Op.EQ, "P001");
+ *         var path = prog.pcb(1).getUnique(ssa);
+ *         System.out.println(path.segment());
+ *     }
+ * }
+ * }
  */
 public final class OliviaDbSystem implements AutoCloseable {
     final Jni.Sys handle;
@@ -34,11 +50,12 @@ public final class OliviaDbSystem implements AutoCloseable {
     public static OliviaDbSystem open(Path dir, boolean sync) {
         Jni.Sys h = Jni.open(dir.toString(), sync ? 1 : 0);
         if (h == null) {
-            throw new IllegalStateException("oliviadb_open: " + Jni.lastError());
+            throw LibraryException.of("oliviadb_open: " + Jni.lastError());
         }
         return new OliviaDbSystem(h);
     }
 
+    /** Opens or creates the store at {@code dir} with durable commits ({@code sync = true}). */
     public static OliviaDbSystem open(Path dir) {
         return open(dir, true);
     }
@@ -51,7 +68,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public static OliviaDbSystem connect(String address, ConnectOptions options) {
         Jni.Sys h = Jni.connect(address, options.json());
         if (h == null) {
-            throw new IllegalStateException("oliviadb_connect: " + Jni.lastError());
+            throw LibraryException.of("oliviadb_connect: " + Jni.lastError());
         }
         return new OliviaDbSystem(h);
     }
@@ -62,8 +79,9 @@ public final class OliviaDbSystem implements AutoCloseable {
     }
 
     /**
-     * Client mode, after a {@link DliException.LostException}: connect again (the same session) and
-     * say whether the last commit point asked for committed.
+     * Client mode, after a {@link DliException.LostException}: whether the last commit point asked
+     * for committed. With several programs ask {@link DliProgram#outcome()}: this one throws
+     * rather than choose between two programs' commit points.
      */
     public boolean outcome() {
         int rc = Jni.outcome(handle);
@@ -71,7 +89,7 @@ public final class OliviaDbSystem implements AutoCloseable {
             throw new DliException.LostException("outcome: " + Jni.lastError());
         }
         if (rc < 0) {
-            throw new IllegalStateException("outcome: " + Jni.lastError());
+            throw LibraryException.of("outcome: " + Jni.lastError());
         }
         return rc == 1;
     }
@@ -81,7 +99,7 @@ public final class OliviaDbSystem implements AutoCloseable {
             throw new DliException.LostException(what + ": " + Jni.lastError());
         }
         if (rc != 0) {
-            throw new IllegalStateException(what + ": " + Jni.lastError());
+            throw LibraryException.of(what + ": " + Jni.lastError());
         }
     }
 
@@ -97,6 +115,7 @@ public final class OliviaDbSystem implements AutoCloseable {
         return this;
     }
 
+    /** Maps database {@code dbd} to the explicit store directory {@code path}. */
     public OliviaDbSystem mapDatabase(String dbd, Path path) {
         check(Jni.mapDatabase(handle, dbd, path.toString()), "map " + dbd);
         return this;
@@ -144,7 +163,7 @@ public final class OliviaDbSystem implements AutoCloseable {
             buf = new byte[Math.toIntExact(need)];
         }
         if (need < 0) {
-            throw new IllegalStateException("read data set " + name + ": " + Jni.lastError());
+            throw LibraryException.of("read data set " + name + ": " + Jni.lastError());
         }
         List<byte[]> records = new ArrayList<>();
         for (int at = 0; at < need; ) {
@@ -158,7 +177,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     /** HALDB partitions as DBRC command text (INIT.DB ... TYPHALDB, INIT.PART ...). */
     public OliviaDbSystem definePartitions(String dbrcText, Runtime rt) {
         if (Jni.definePartitions(handle, dbrcText, rt.code) < 0) {
-            throw new IllegalStateException("partitions: " + Jni.lastError());
+            throw LibraryException.of("partitions: " + Jni.lastError());
         }
         return this;
     }
@@ -199,7 +218,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public DliProgram schedule(String psb, Runtime rt) {
         Jni.Prog p = Jni.schedule(handle, psb, rt.code);
         if (p == null) {
-            throw new IllegalStateException("schedule " + psb + ": " + Jni.lastError());
+            throw LibraryException.of("schedule " + psb + ": " + Jni.lastError());
         }
         return new DliProgram(this, p, rt, psb);
     }
@@ -214,7 +233,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public DliProgram scheduleBatch(String psb, Runtime rt, boolean bko, boolean diskLog) {
         Jni.Prog p = Jni.scheduleBatch(handle, psb, rt.code, bko, diskLog);
         if (p == null) {
-            throw new IllegalStateException("schedule " + psb + ": " + Jni.lastError());
+            throw LibraryException.of("schedule " + psb + ": " + Jni.lastError());
         }
         return new DliProgram(this, p, rt, psb);
     }
@@ -223,7 +242,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public DliProgram scheduleAt(String psb, Runtime rt, long version) {
         Jni.Prog p = Jni.scheduleAt(handle, psb, rt.code, version);
         if (p == null) {
-            throw new IllegalStateException("schedule " + psb + " at " + version + ": " + Jni.lastError());
+            throw LibraryException.of("schedule " + psb + " at " + version + ": " + Jni.lastError());
         }
         return new DliProgram(this, p, rt, psb);
     }
@@ -236,7 +255,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public java.util.OptionalLong versionAt(String dbd, long time) {
         long v = Jni.versionAt(handle, dbd, time);
         if (v == -1) {
-            throw new IllegalStateException("version at " + time + ": " + Jni.lastError());
+            throw LibraryException.of("version at " + time + ": " + Jni.lastError());
         }
         return v == 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(v);
     }
@@ -249,7 +268,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public int registerLayout(String dbd, String json) {
         long n = Jni.registerLayout(handle, dbd, json);
         if (n < 0) {
-            throw new IllegalStateException("register layout: " + Jni.lastError());
+            throw LibraryException.of("register layout: " + Jni.lastError());
         }
         return (int) n;
     }
@@ -273,7 +292,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public long exportJson(String dbd, long version, java.nio.file.Path file) {
         long n = Jni.exportJson(handle, dbd, version, file.toString());
         if (n < 0) {
-            throw new IllegalStateException("JSON export of " + dbd + ": " + Jni.lastError());
+            throw LibraryException.of("JSON export of " + dbd + ": " + Jni.lastError());
         }
         return n;
     }
@@ -291,7 +310,7 @@ public final class OliviaDbSystem implements AutoCloseable {
         }
         long n = Jni.replaceRecords(handle, dbd, names, images, rt.code, checkOnly);
         if (n < 0) {
-            throw new IllegalStateException(what + " " + dbd + ": " + Jni.lastError());
+            throw LibraryException.of(what + " " + dbd + ": " + Jni.lastError());
         }
         return n;
     }
@@ -325,7 +344,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public java.util.List<SegmentRecord> exportRecords(String dbd) {
         Object[] a = Jni.exportRecords(handle, dbd);
         if (a == null) {
-            throw new IllegalStateException("export records " + dbd + ": " + Jni.lastError());
+            throw LibraryException.of("export records " + dbd + ": " + Jni.lastError());
         }
         java.util.List<SegmentRecord> out = new java.util.ArrayList<>(a.length / 2);
         for (int i = 0; i + 1 < a.length; i += 2) {
@@ -341,7 +360,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public long exportDatabase(String dbd, java.nio.file.Path file) {
         long n = Jni.exportDatabase(handle, dbd, file.toString());
         if (n < 0) {
-            throw new IllegalStateException("export of " + dbd + ": " + Jni.lastError());
+            throw LibraryException.of("export of " + dbd + ": " + Jni.lastError());
         }
         return n;
     }
@@ -353,7 +372,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public long importDatabase(String dbd, java.nio.file.Path file, Runtime rt) {
         long n = Jni.importDatabase(handle, dbd, file.toString(), rt.code);
         if (n < 0) {
-            throw new IllegalStateException("import into " + dbd + ": " + Jni.lastError());
+            throw LibraryException.of("import into " + dbd + ": " + Jni.lastError());
         }
         return n;
     }
@@ -366,7 +385,7 @@ public final class OliviaDbSystem implements AutoCloseable {
     public long loadHdUnload(String dbd, byte[] data, Runtime rt) {
         long n = Jni.loadHdUnload(handle, dbd, java.util.Objects.requireNonNull(data, "data"), rt.code);
         if (n < 0) {
-            throw new IllegalStateException("load of HD unload into " + dbd + ": " + Jni.lastError());
+            throw LibraryException.of("load of HD unload into " + dbd + ": " + Jni.lastError());
         }
         return n;
     }

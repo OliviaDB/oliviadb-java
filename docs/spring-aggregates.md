@@ -18,7 +18,39 @@ the default readiness group adds `oliviaDbClient` (as well as
 readiness include or exclude settings take precedence. See the [Spring Boot
 Actuator health groups and probes reference](https://docs.spring.io/spring-boot/reference/actuator/endpoints.html#actuator.endpoints.kubernetes-probes).
 
+## GraalVM native image
+
+The starter's ahead-of-time processing adds the runtime hints for the model's classes (and writes their names, which
+a native image reads instead of scanning the class path), for the classes of the package of
+`oliviadb.client.db-class` and for DL/I repository interfaces. The annotation processor writes GraalVM reachability
+metadata (`META-INF/native-image/oliviadb-model/`) for each `@Aggregate`, `@Child` and `@Projection` class; the
+client jar carries its own. Without the annotation processor or the starter, list the model's classes in your own
+reflection configuration.
+
+## A token that expires
+
+`oliviadb.client.token` is one string and ends when the token does. Give the source of tokens instead, in one of
+three ways; the HTTP client and the native pool then ask it again shortly before a JWT's `exp` and after a 401.
+
+- A bean of `com.oliviadb.spring.client.OliviaDbTokenSupplier` (a `Supplier<String>`).
+- With `spring-security-oauth2-client` on the class path, `oliviadb.client.oauth2-registration-id` names a
+  `client_credentials` registration (`spring.security.oauth2.client.registration.<id>.*`); its token endpoint
+  is asked each time a new token is needed.
+- `getToken()` of an `OliviaDbConnectionDetails` bean of your own is asked again each time.
+
+The source gives the service's own token, never the current user's: the client keeps the token until
+shortly before it expires, or a 401, and shares it between all threads, so a source that reads
+`SecurityContextHolder` would send one user's token with another user's request.
+
+A token bean wins over `token` and `api-key`. `db-class` clients and the health indicator use the same client, so
+readiness stays up when a token ends.
+
 ## Optional settings and HTTP authentication
+
+`oliviadb.client.url` takes the nodes of a high-availability pair, separated by commas or as a YAML list
+(`OliviaDbClient.Builder.node(URI)` adds one in code). A retryable 503 moves the client to the node it names as
+primary when that node is in this list, else to the next one; an address that is not in the list is not followed, so
+the credentials go only where the application is configured to send them.
 
 Empty or whitespace-only client properties are treated as unset. For example,
 `oliviadb.client.native-address=${OLIVIADB_NATIVE_ADDRESS:}` does not enable
@@ -153,7 +185,7 @@ not refused: they read the past.)
 
 ## Spring Data repositories
 
-Add `com.olivia-db:spring-data-oliviadb:0.7.0` alongside the starter.
+Add `com.olivia-db:spring-data-oliviadb:0.7.1` alongside the starter.
 Use `com.oliviadb.data.aggregate.AggregateRepository` for generated aggregate
 roots. This is separate from the DL/I repositories and from the starter's
 template-based base class, which is now `com.oliviadb.spring.client.AggregateTemplateRepository`
@@ -444,6 +476,9 @@ class LedgerRepositoryTests {
     ...
 }
 ```
+
+With `oliviadb.model.schema` the slice also has the model's `EntityDb`, its transaction manager and the
+application's `@Component` classes that extend `com.oliviadb.client.model.Repository`.
 
 The application's `@SpringBootConfiguration` is found and its `@EnableAggregateRepositories`
 registers the repositories. The auto-configuration is limited to the aggregate client (client,

@@ -4,14 +4,23 @@ package com.oliviadb.client;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -79,5 +88,87 @@ class StandbyReconnectTest {
     @Test
     void aBusyNodeKeepsItsConnection() throws IOException {
         assertEquals(List.of("0 503", "0 503", "0 503"), run("busy", "GET", true));
+    }
+
+    @Test
+    void replacedHttpClientsShutDownWithoutWaitingForGc() throws Exception {
+        // OliviaDB/oliviadb#1010: connections of a replaced HttpClient must close once its in-flight
+        // requests finish, without waiting for GC or OliviaDbClient.close().
+        int standbys = 4;
+        CountDownLatch standbyClosed = new CountDownLatch(standbys);
+        AtomicInteger accepted = new AtomicInteger();
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try (ServerSocket server = new ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))) {
+            pool.submit(() -> {
+                while (!server.isClosed()) {
+                    Socket sock;
+                    try {
+                        sock = server.accept();
+                    } catch (IOException e) {
+                        break;
+                    }
+                    int idx = accepted.getAndIncrement();
+                    pool.submit(() -> {
+                        try (Socket s = sock) {
+                            BufferedReader in = new BufferedReader(
+                                    new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+                            String line;
+                            while ((line = in.readLine()) != null && !line.isEmpty()) {
+                                // consume HTTP request headers
+                            }
+                            OutputStream out = s.getOutputStream();
+                            if (idx < standbys) {
+                                byte[] body = "{\"type\":\"unavailable\",\"status\":503,\"retryable\":true}"
+                                        .getBytes(StandardCharsets.UTF_8);
+                                String resp = "HTTP/1.1 503 Service Unavailable\r\n"
+                                        + "Content-Type: application/json\r\n"
+                                        + "Retry-After-Ms: 5\r\n"
+                                        + "Connection: keep-alive\r\n"
+                                        + "Content-Length: " + body.length + "\r\n\r\n";
+                                out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+                                out.write(body);
+                                out.flush();
+                                // Keep socket open until the client shuts down its replaced HttpClient.
+                                s.setSoTimeout(5000);
+                                try {
+                                    while (s.getInputStream().read() != -1) {
+                                        // wait for EOF
+                                    }
+                                } catch (IOException ignored) {
+                                    // client closed or reset
+                                } finally {
+                                    standbyClosed.countDown();
+                                }
+                            } else {
+                                byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+                                String resp = "HTTP/1.1 200 OK\r\n"
+                                        + "Content-Type: application/json\r\n"
+                                        + "Connection: keep-alive\r\n"
+                                        + "Content-Length: " + body.length + "\r\n\r\n";
+                                out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+                                out.write(body);
+                                out.flush();
+                            }
+                        } catch (IOException ignored) {
+                            // socket closed
+                        }
+                    });
+                }
+            });
+            URI url = URI.create("http://127.0.0.1:" + server.getLocalPort());
+            try (OliviaDbClient c = OliviaDbClient.builder(url)
+                    .token("t")
+                    .retries(standbys + 2)
+                    .retryFor(java.time.Duration.ZERO)
+                    .build()) {
+                c.request("GET", "/v1/x", null);
+                // Assert BEFORE c.close() and WITHOUT System.gc().
+                assertTrue(
+                        standbyClosed.await(3, TimeUnit.SECONDS),
+                        "replaced HttpClient connections stayed open (" + standbyClosed.getCount() + " remaining)");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

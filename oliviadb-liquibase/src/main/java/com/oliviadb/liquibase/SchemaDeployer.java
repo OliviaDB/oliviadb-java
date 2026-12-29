@@ -37,6 +37,7 @@ public interface SchemaDeployer {
 
     /** One entry from {@code oliviadb schema plan --json}. */
     record SchemaPlanChange(String what, String change, boolean breaking, boolean warning) {
+        /** Validates that {@code what} and {@code change} are non-null. */
         public SchemaPlanChange {
             Objects.requireNonNull(what, "what");
             Objects.requireNonNull(change, "change");
@@ -45,6 +46,7 @@ public interface SchemaDeployer {
 
     /** Result of planning a candidate {@code .olv} schema against the deployed schema. */
     record SchemaPlanResult(boolean breaking, List<SchemaPlanChange> changes, String rawOutput) {
+        /** Copies {@code changes} defensively and normalizes {@code null} {@code rawOutput} to {@code ""}. */
         public SchemaPlanResult {
             changes = List.copyOf(Objects.requireNonNull(changes, "changes"));
             rawOutput = rawOutput == null ? "" : rawOutput;
@@ -66,18 +68,22 @@ public interface SchemaDeployer {
         private static final long serialVersionUID = 1L;
         private final SchemaPlanResult planResult;
 
+        /** Creates a deployment exception with the given detail message. */
         public SchemaDeploymentException(String message) {
             this(message, null, null);
         }
 
+        /** Creates a deployment exception with the given detail message and cause. */
         public SchemaDeploymentException(String message, Throwable cause) {
             this(message, null, cause);
         }
 
+        /** Creates a deployment exception carrying the refused {@code planResult}. */
         public SchemaDeploymentException(String message, SchemaPlanResult planResult) {
             this(message, planResult, null);
         }
 
+        /** Creates a deployment exception carrying the refused {@code planResult} and underlying cause. */
         public SchemaDeploymentException(String message, SchemaPlanResult planResult, Throwable cause) {
             super(message, cause);
             this.planResult = planResult;

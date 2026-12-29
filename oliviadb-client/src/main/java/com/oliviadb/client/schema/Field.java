@@ -29,15 +29,19 @@ public @interface Field {
     /** {@code renamed from}: the field's former names. */
     String[] renamedFrom() default {};
 
+    /** Explicit OliviaDB schema type text (e.g. {@code "string(80)"}, {@code "decimal(18,2)"}), or empty when inferred from the Java type. */
     String type() default "";
 
     /** Personal data: of class {@link #piiClass()} (class {@code personal} when that is empty). */
     boolean pii() default false;
 
+    /** Personal-data classification name when {@link #pii()} is {@code true} (default {@code "personal"}). */
     String piiClass() default "";
 
+    /** Optional human-readable field label emitted into the schema. */
     String label() default "";
 
+    /** Optional documentation string emitted into the schema. */
     String description() default "";
 
     /** The field may have no value (the schema language's {@code optional}). */

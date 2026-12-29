@@ -23,18 +23,33 @@ import org.springframework.ai.vectorstore.filter.Filter;
  * for half of it), and {@code similarityThreshold} is evaluated on that scale. Filter
  * expressions are translated to OliviaDB's filter (every operator of Spring AI's filter language:
  * AND, OR, NOT, EQ, NE, GT, GTE, LT, LTE, IN, NIN, ISNULL, ISNOTNULL) on the metadata.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.OliviaDbClient;
+ * import com.oliviadb.springai.OliviaDbVectorStore;
+ * import java.net.URI;
+ * import java.util.List;
+ * try (OliviaDbClient client = OliviaDbClient.builder(URI.create("https://localhost:8443"))
+ *         .apiKey("dev-key")
+ *         .build()) {
+ *     var vectors = new OliviaDbVectorStore(client, List.of("docs"));
+ *     System.out.println(vectors.getName());
+ * }
+ * }
  */
 public class OliviaDbVectorStore implements VectorStore {
     private final OliviaDbClient oliviadb;
     private final List<String> ns;
     private final EmbeddingModel embedding;
 
+    /** Creates a vector store that embeds documents and queries with {@code embedding} (or server-side search if {@code null}). */
     public OliviaDbVectorStore(OliviaDbClient oliviadb, List<String> namespace, EmbeddingModel embedding) {
         this.oliviadb = oliviadb;
         this.ns = List.copyOf(namespace);
         this.embedding = embedding;
     }
 
+    /** Creates a vector store using OliviaDB's server-side text and embedding search without a client {@link EmbeddingModel}. */
     public OliviaDbVectorStore(OliviaDbClient oliviadb, List<String> namespace) {
         this(oliviadb, namespace, null);
     }

@@ -9,6 +9,7 @@ import java.math.BigDecimal;
  * @param <M> the model of the listed nodes
  */
 public final class DecimalField<M> extends OrderedField<M, BigDecimal> {
+    /** Creates an ordered decimal field descriptor with schema {@code name} and {@code type}. */
     public DecimalField(String name, FieldType<?> type) {
         super(name, type);
     }

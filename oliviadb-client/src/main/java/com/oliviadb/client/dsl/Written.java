@@ -24,14 +24,17 @@ import java.util.List;
  *     that of this call's own write
  */
 public record Written(long version, String path, List<Result> results, boolean resultsOmitted, Boolean replayed) {
+    /** Creates a write summary without a replay indicator ({@code replayed = null}). */
     public Written(long version, String path, List<Result> results, boolean resultsOmitted) {
         this(version, path, results, resultsOmitted, null);
     }
 
+    /** Creates a write summary assuming all results are present ({@code resultsOmitted = false}). */
     public Written(long version, String path, List<Result> results) {
         this(version, path, results, false, null);
     }
 
+    /** Creates a single-write summary with {@code version} and {@code path} and no per-op result list. */
     public Written(long version, String path) {
         this(version, path, List.of(), false, null);
     }
@@ -55,13 +58,21 @@ public record Written(long version, String path, List<Result> results, boolean r
 
     /** What an operation of a write did, as {@code results[].op} says (spec native-protocol.md 4.11). */
     public enum Op {
+        /** A new node was inserted. */
         INSERT,
+        /** An existing node was updated. */
         UPDATE,
+        /** A node was deleted. */
         DELETE,
+        /** A node was moved. */
         MOVE,
+        /** A node was copied. */
         COPY,
+        /** An unchanged version precondition succeeded. */
         UNCHANGED,
+        /** A field check precondition succeeded. */
         CHECK,
+        /** A node was read inside the transaction. */
         READ,
         /** An op this client does not know: see {@link Result#op()}. */
         OTHER;

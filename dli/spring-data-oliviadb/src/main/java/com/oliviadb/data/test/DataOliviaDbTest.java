@@ -20,7 +20,8 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
  * @DataJpaTest} is for JPA: the application's {@code @SpringBootConfiguration} is found, its
  * {@code @EnableAggregateRepositories} registers the repositories, the OliviaDB client, its Jackson module,
  * the exception translation, the transaction manager and the generated mappings of {@code
- * oliviadb.client.db-class} are configured, and nothing else is: no controllers, services or other
+ * oliviadb.client.db-class} are configured, with {@code oliviadb.model.schema} the model's {@code EntityDb},
+ * its transaction manager and the application's model repositories, and nothing else is: no controllers, services or other
  * {@code @Component}s (add the ones the test needs with {@code @Import} or {@code includeFilters}).
  *
  * <p>The database is the one {@code oliviadb.client.*} names: in a test, a container with {@code

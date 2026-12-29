@@ -59,6 +59,7 @@ public abstract class AggregateTemplateRepository<
         return template.tree(path(id));
     }
 
+    /** Returns {@code true} if an aggregate with key {@code id} exists. */
     public boolean existsById(K id) {
         return findById(id).isPresent();
     }

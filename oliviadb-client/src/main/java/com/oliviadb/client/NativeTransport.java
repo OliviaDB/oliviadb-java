@@ -45,6 +45,14 @@ public interface NativeTransport extends AutoCloseable {
         throw new UnsupportedOperationException("this transport does not find");
     }
 
+    /**
+     * The data catalog ({@code GET /v1/data/catalog}, route {@code CATALOG}, capability {@code catalog.native}). A
+     * transport written before it has none.
+     */
+    default NativeClient.Ack catalog() {
+        throw new UnsupportedOperationException("this transport does not read the data catalog");
+    }
+
     /** A search of an aggregate. */
     NativeClient.Rows search(String aggregate, JsonNode body);
 
@@ -80,19 +88,23 @@ public interface NativeTransport extends AutoCloseable {
         return blocking(() -> get(path, params));
     }
 
+    /** Asynchronously queries secondary index {@code index} with parameters {@code params}. */
     default CompletableFuture<NativeClient.Rows> lookupAsync(String index, Map<String, String> params) {
         return blocking(() -> lookup(index, params));
     }
 
+    /** Asynchronously finds nodes of {@code type} matching fields {@code by} and values {@code key}. */
     default CompletableFuture<NativeClient.Ack> findAsync(
             String type, List<String> by, List<String> key, Map<String, String> params) {
         return blocking(() -> find(type, by, key, params));
     }
 
+    /** Asynchronously executes a full-text search on {@code aggregate}. */
     default CompletableFuture<NativeClient.Rows> searchAsync(String aggregate, JsonNode body) {
         return blocking(() -> search(aggregate, body));
     }
 
+    /** Asynchronously sends a transaction request over the native protocol. */
     default CompletableFuture<NativeClient.Ack> txnAsync(JsonNode body) {
         return blocking(() -> txn(body));
     }

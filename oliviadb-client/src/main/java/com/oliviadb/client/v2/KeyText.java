@@ -10,9 +10,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The key text (design 4.2): each part is the UTF-8 text percent-encoded once, everything except
- * the unreserved characters of RFC 3986 section 2.3 ({@code ~} too, which is the reserved marker of
- * ordered addressing), upper-case hex; parts of a level are joined by {@code ,}, levels by {@code /}.
+ * The key text (design 4.2): each part is the UTF-8 text percent-encoded once, upper-case hex, as
+ * the server writes it in paths and references: {@code A-Z a-z 0-9 - . _ :} stay, everything else
+ * is encoded ({@code ~} too, which is the reserved marker of ordered addressing); parts of a level
+ * are joined by {@code ,}, levels by {@code /}.
  */
 public final class KeyText {
     private KeyText() {}
@@ -23,9 +24,11 @@ public final class KeyText {
                 || (b >= '0' && b <= '9')
                 || b == '-'
                 || b == '.'
-                || b == '_';
+                || b == '_'
+                || b == ':';
     }
 
+    /** Percent-encodes one UTF-8 key part with upper-case hex for every byte but {@code A-Z a-z 0-9 - . _ :}. */
     public static String encodePart(String part) {
         var sb = new StringBuilder();
         for (byte raw : part.getBytes(StandardCharsets.UTF_8)) {
@@ -52,7 +55,8 @@ public final class KeyText {
                             + text.substring(i, Math.min(i + 3, text.length())) + "\"");
                 }
                 int v = Integer.parseInt(h, 16);
-                if (!h.equals(h.toUpperCase(java.util.Locale.ROOT)) || unreserved(v)) {
+                // "%3A": what clients before 0.7.1 wrote for a colon.
+                if (!h.equals(h.toUpperCase(java.util.Locale.ROOT)) || (unreserved(v) && v != ':')) {
                     throw new WireException("key text escape %" + h
                             + " is not canonical (upper-case hex, only for bytes that need it)");
                 }

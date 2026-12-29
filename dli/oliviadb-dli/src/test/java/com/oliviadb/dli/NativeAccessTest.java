@@ -47,7 +47,7 @@ class NativeAccessTest {
             }
         }
         // No public call of the facade takes or gives a pointer as a long, except values that
-        // are not handles (versions, counts, layout numbers).
+        // are not handles (versions, counts, layout numbers, program numbers).
         for (Method m : Jni.class.getDeclaredMethods()) {
             if (!Modifier.isPublic(m.getModifiers())) {
                 continue;
@@ -55,7 +55,7 @@ class NativeAccessTest {
             for (Class<?> p : m.getParameterTypes()) {
                 if (p == long.class) {
                     assertTrue(
-                            java.util.Set.of("scheduleAt", "versionAt", "exportJson")
+                            java.util.Set.of("scheduleAt", "versionAt", "exportJson", "programOutcome")
                                     .contains(m.getName()),
                             "Jni." + m.getName() + " takes a long");
                 }

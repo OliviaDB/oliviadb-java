@@ -39,6 +39,7 @@ class EmbeddedTest {
               insert Shelf
               update Shelf/{id} fields(count, label)
               list Shelf limit 50
+              watch Shelf
             }
             """;
 
@@ -182,23 +183,11 @@ class EmbeddedTest {
     }
 
     @Test
-    void aRouteTheEngineDoesNotHaveNamesTheEmbeddedLimit() {
-        // OliviaDB/oliviadb#623: the change stream and agent memory answered a bare 404 "no native route ...".
+    void theChangeStreamAnswersOneBatch() {
         try (Embedded store = Embedded.open(SCHEMA)) {
-            EmbeddedClient c = store.freshTenant("svc");
-            OliviaDbException changes =
-                    assertThrows(OliviaDbException.class, () -> c.request("GET", "/v1/changes?from=start", null));
-            assertEquals(404, changes.status());
-            assertTrue(changes.detail().contains("change stream"), changes.getMessage());
-            assertTrue(changes.detail().contains("embedded mode")
-                    && changes.detail().contains("server"));
-            OliviaDbException memory = assertThrows(
-                    OliviaDbException.class, () -> c.request("POST", "/v1/memory/recall", Map.of("query", "x")));
-            assertTrue(memory.detail().contains("agent memory"), memory.getMessage());
-            // A node that does not exist keeps the engine's own answer.
-            OliviaDbException node =
-                    assertThrows(OliviaDbException.class, () -> c.request("GET", "/v1/aggregates/Shelf/NOPE", null));
-            assertFalse(node.detail().contains("embedded mode"), node.getMessage());
+            JsonNode batch = store.freshTenant("svc").request("GET", "/v1/changes?path=Shelf&from=now", null);
+            assertEquals(0, batch.path("changes").size());
+            assertTrue(batch.has("position"), batch.toString());
         }
     }
 

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oliviadb.client.OliviaDbException;
 import com.oliviadb.client.Snapshot;
+import com.oliviadb.client.internal.CursorText;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,23 @@ import java.util.function.Function;
  * One listing a profile grants, made by the generated {@code list...} method (spec {@code sdk-dsl.md} 3.2,
  * OliviaDB/oliviadb#353): the options are methods that each return a new listing; {@code V2Db.list} reads a page,
  * {@code V2Db.all} every item.
+ *
+ * {@snippet :
+ * import com.oliviadb.client.dsl.V2Db;
+ * import com.oliviadb.client.v2.Cursor;
+ * import com.oliviadb.client.v2.Listing;
+ * import com.oliviadb.client.v2.NoCond;
+ * import com.oliviadb.client.v2.Page;
+ * import com.oliviadb.client.v2.Version;
+ * V2Db db = null;
+ * Listing<String, String, NoCond> base = null;
+ * if (db != null && base != null) {
+ *     Page<String> p = db.list(base.from("A").to("Z").descending().limit(25).asOf(Version.parse("7")));
+ *     if (p.hasMore()) {
+ *         db.list(base.after(new Cursor(p.cursor().text())).limit(25));
+ *     }
+ * }
+ * }
  *
  * @param <T> what a page holds
  * @param <B> what {@code from} and {@code to} take
@@ -201,7 +219,8 @@ public final class Listing<T, B, C extends Cond> {
         if (after == null) {
             return java.util.Optional.empty();
         }
-        return java.util.Optional.of(after(cursorOf(path, "asc", stateAllowed ? version.toString() : "", after)));
+        return java.util.Optional.of(
+                after(new Cursor(CursorText.write(identity(), stateAllowed ? version.toString() : "", after))));
     }
 
     /** One page, read through {@code reader}; {@code V2Db.list} calls it. */
@@ -214,19 +233,23 @@ public final class Listing<T, B, C extends Cond> {
         put(q, "from", o.from);
         put(q, "to", o.to);
         if (o.after != null) {
-            String[] c = parts(o.after);
-            if (!c[0].equals(id) || !c[1].equals(order)) {
-                throw new WireException("the cursor is of another listing or order (" + c[0] + " " + c[1] + "), not of "
-                        + id + " " + order);
+            String[] c = CursorText.read(identity(), o.after.text()).orElse(null);
+            if (c == null) {
+                String[] older = olderParts(o.after);
+                if (!older[0].equals(id) || !older[1].equals(order)) {
+                    throw new InvalidCursorException("the cursor is of another listing or order (" + older[0] + " "
+                            + older[1] + "), not of " + id + " " + order);
+                }
+                c = new String[] {older[2], older[3]};
             }
-            if (pinned == null && !c[2].isEmpty()) {
-                pinned = c[2];
+            if (pinned == null && !c[0].isEmpty()) {
+                pinned = c[0];
             }
             if (pinned == null && o.snapshot == Snapshot.REQUIRED) {
-                throw new WireException("the cursor carries no state: it is of a listing read without one");
+                throw new InvalidCursorException("the cursor carries no state: it is of a listing read without one");
             }
             oneState = pinned != null;
-            q.put("after", c[3]);
+            q.put("after", c[1]);
         }
         put(q, "limit", o.limit == null ? null : o.limit.toString());
         put(q, "order", o.desc ? "desc" : null);
@@ -256,7 +279,8 @@ public final class Listing<T, B, C extends Cond> {
         if (pinned == null && (stateAllowed || o.snapshot == Snapshot.REQUIRED)) {
             pinned = version.toString();
         }
-        Cursor cursor = next == null ? null : cursorOf(id, order, pinned == null ? "" : pinned, next);
+        Cursor cursor =
+                next == null ? null : new Cursor(CursorText.write(identity(), pinned == null ? "" : pinned, next));
         return new Page<>(List.copyOf(items), cursor, oneState, version, this);
     }
 
@@ -442,17 +466,14 @@ public final class Listing<T, B, C extends Cond> {
         }
     }
 
-    private static Cursor cursorOf(String listing, String order, String version, String after) {
-        try {
-            byte[] raw = JSON.writeValueAsString(List.of(listing, order, version, after))
-                    .getBytes(StandardCharsets.UTF_8);
-            return new Cursor(HexFormat.of().formatHex(raw));
-        } catch (JsonProcessingException e) {
-            throw new WireException("a cursor could not be written: " + e.getMessage());
-        }
+    /** What a cursor is bound to. */
+    private List<String> identity() {
+        return java.util.Arrays.asList(
+                path, index, index == null ? null : indexKey, o.from, o.to, o.desc ? "desc" : "asc", o.where);
     }
 
-    private static String[] parts(Cursor c) {
+    /** {@code [listing, order, state, next]} of a cursor of a 0.7.0 client: hex of a JSON array, no checksum. */
+    private static String[] olderParts(Cursor c) {
         try {
             var bytes = HexFormat.of().parseHex(c.text());
             String[] v = JSON.readValue(new String(bytes, StandardCharsets.UTF_8), String[].class);
@@ -460,8 +481,12 @@ public final class Listing<T, B, C extends Cond> {
                 return v;
             }
         } catch (IllegalArgumentException | JsonProcessingException e) {
-            throw new WireException("this text is not a cursor of a listing");
+            throw new InvalidCursorException(
+                    "this text is not a cursor of this listing: it is of another listing, index, bounds, order or condition,"
+                            + " or it was changed");
         }
-        throw new WireException("this text is not a cursor of a listing");
+        throw new InvalidCursorException(
+                "this text is not a cursor of this listing: it is of another listing, index, bounds, order or condition,"
+                        + " or it was changed");
     }
 }

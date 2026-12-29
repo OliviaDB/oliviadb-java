@@ -11,11 +11,13 @@ module com.oliviadb.client {
     // module names them, with `requires com.oliviadb.client;` alone (OliviaDB/oliviadb#940).
     requires static transitive org.jspecify;
     requires java.net.http;
+    requires static java.compiler;
 
     exports com.oliviadb.client;
     exports com.oliviadb.client.dsl;
     exports com.oliviadb.client.schema;
     exports com.oliviadb.client.v2;
+    exports com.oliviadb.client.model;
 
     // ObjectMapper.findAndRegisterModules() finds the module that reads and writes generated models.
     provides com.fasterxml.jackson.databind.Module with
@@ -27,4 +29,7 @@ module com.oliviadb.client {
             com.fasterxml.jackson.databind;
     opens com.oliviadb.client.dsl to
             com.fasterxml.jackson.databind;
+
+    provides javax.annotation.processing.Processor with
+            com.oliviadb.client.model.processor.ModelProcessor;
 }
